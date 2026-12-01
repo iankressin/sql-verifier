@@ -1,0 +1,100 @@
+# AGENTS.md
+
+This repository is a static SQL verifier written in Rust. It lowers a defined SQL subset and user-declared laws into a relational IR and uses Z3 to either prove a law holds (within a bounded scope) or produce a minimal counterexample.
+
+Read this entire file before modifying any code. Every rule here is mandatory.
+
+---
+
+## 1. Workspace Architecture & Ownership
+
+The workspace is a strict dependency DAG enforced by `Cargo.toml`. Never bypass a boundary.
+
+| Crate | Responsibility | Allowed Internal Deps | Forbidden External Deps |
+| :--- | :--- | :--- | :--- |
+| `crates/ir` | Pure domain types: schemas, axioms, relational IR, laws, counterexamples | None | `sqlparser`, `z3`, `toml`, `clap`, `miette` |
+| `crates/frontend` | SQL parsing (`sqlparser`), TOML law/schema loading, lowering to `ir` | `ir` | `z3`, `clap`, `comfy-table` |
+| `crates/solver` | `ir` to Z3 encoding, bounded model checking, counterexample extraction | `ir` | `sqlparser`, `toml`, `clap` |
+| `crates/cli` | Thin CLI entrypoint and terminal formatting (`clap`, `comfy-table`, `miette`) | `ir`, `frontend`, `solver` | `sqlparser`, `z3` (direct) |
+
+### Human-Owned Files (Hard Stop)
+Do **not** edit any of the following without first presenting a written plan and receiving explicit human approval:
+* Any file under `crates/ir/`
+* Root `Cargo.toml` (especially `[workspace.lints]` and `[workspace.dependencies]`)
+* `clippy.toml`, `deny.toml`, `rustfmt.toml`, `rust-toolchain.toml`
+* `AGENTS.md`, `CODEOWNERS`, `.github/workflows/**`
+
+---
+
+## 2. Mandatory Workflow
+
+1. **Plan first:** Before writing code, state concisely:
+   * The exact files you intend to touch.
+   * The invariant or behavior being added or changed.
+   * How it will be tested.
+2. **Keep diffs small and surgical:** Change one logical unit per task. Do not opportunistically refactor, rename, or reformat unrelated code.
+3. **Never weaken guardrails to make a check pass:** Fix the underlying code instead of relaxing lints, tests, or thresholds.
+4. **Verify before finishing:** Run `just check` and confirm zero errors and zero warnings.
+
+---
+
+## 3. Code Clarity & Rust Standards
+
+Write code optimized for fast human auditing, not cleverness.
+
+* **Domain types over primitives:** Use newtypes and enums (`TableName`, `ColumnName`, `JoinType`) rather than raw `String`, `bool`, or integer flags.
+* **Exhaustive matching:** Never use wildcard `_ =>` arms on project enums (`RelExpr`, `Expr`, `Law`, `SqlType`, etc.). Every variant must be handled explicitly.
+* **Flat control flow:** Prefer early returns (`let ... else { return ...; }`, `?`) over deeply nested `if`/`match` blocks. Keep functions small enough to read on one screen (enforced by `clippy.toml`).
+* **Deterministic collections only:** Use `BTreeMap` and `BTreeSet`. `HashMap` and `HashSet` are forbidden so IR serialization, snapshots, and Z3 constraint ordering remain deterministic.
+* **Zero panics in library and CLI code:** Never use `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, `unimplemented!()`, or direct slice indexing (`slice[i]`) outside `#[cfg(test)]`.
+* **Typed errors only:** Libraries (`ir`, `frontend`, `solver`) must expose structured `thiserror` enums. `anyhow` is forbidden workspace-wide. Use `miette` only at the `cli` presentation boundary.
+* **Testable CLI output:** Do not call `println!` or `eprintln!`. Accept `mut out: impl std::io::Write` and write with `writeln!`.
+* **No lint suppression via `#[allow]`:** `#[allow(...)]` is denied by the compiler. Only if a suppression is genuinely unavoidable, use `#[expect(clippy::..., reason = "...")]` and explicitly flag it in your final summary.
+* **No unapproved dependencies:** Do not add new crates to any `Cargo.toml` without explaining why the standard library or existing workspace crates are insufficient and getting approval.
+* **No `unsafe` code:** `unsafe` is forbidden workspace-wide.
+* **Find the balance between local implementation and importing and external crate**: agents tend to reimplement a problem that already very well-solved by external crates. So you need to reason about the sized of the implementation, the risks for code readability and correctness, and make a decision.
+
+---
+
+## 4. Comment Policy (Strict Ban with One Exception)
+
+**Code comments (`//`, `/* */`) are explicitly banned.** Code must be self-explanatory through clear naming, small functions, and explicit types.
+
+### The Sole Exception
+You may write a concise comment **only** on code that implements SQL semantics or edge cases that would not make sense without explaining the underlying SQL rule.
+
+**Allowed:**
+* `// SQL 3-valued logic: NULL = NULL evaluates to UNKNOWN, not TRUE; WHERE filters out UNKNOWN.`
+* `// LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies the ON predicate.`
+* `// SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.`
+* `// SQL tables use bag (multiset) semantics: identical rows are distinct and must not be deduplicated unless DISTINCT is present.`
+
+**Strictly Forbidden:**
+* Narrating what Rust code does (`// iterate over columns`, `// return error if empty`, `// convert to BTreeMap`).
+* Explaining refactors, fixes, or history (`// fixed bug from earlier`, `// faster than cloning`).
+* Section banners (`// === Helpers ===`), commented-out code, or `// TODO` / `// FIXME` notes.
+* Explaining Rust syntax, lifetimes, or library boilerplate.
+
+If you feel tempted to write a comment outside of non-obvious SQL logic, extract a well-named helper function or enum variant instead.
+
+---
+
+## 5. Testing & Snapshot Discipline
+
+* **Never silently accept snapshot changes:** Tests run with `INSTA_UPDATE=no`. If your change produces `.snap.new` files, do **not** run `cargo insta accept` or commit `.snap.new` files. Report the exact snapshot diff for human review.
+* **Keep property-test regressions:** Never delete or ignore files under `proptest-regressions/`.
+* **Respect SMT timeouts:** Tests run under `cargo-nextest` with strict timeouts. If a Z3 test hits a timeout, treat it as an encoding bug—never raise the timeout to hide it.
+* **Test SQL edge cases explicitly:** Whenever implementing or modifying SQL lowering or Z3 encoding, include tests covering `NULL` values, empty tables, and duplicate rows (bag semantics).
+
+---
+
+## 6. Definition of Done
+
+A task is **not** complete until:
+1. `just check` passes with exit code `0` (`fmt-check`, `lint`, `docs`, `test`, `policy`).
+2. No unapproved changes were made to human-owned files.
+3. No banned comments were introduced.
+4. Your final response summarizes:
+   * Files changed and why.
+   * Any `#[expect(...)]` attributes added (if any).
+   * Any pending `.snap.new` diffs awaiting human review (if any).

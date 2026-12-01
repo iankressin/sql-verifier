@@ -1,0 +1,18 @@
+[package]
+name = "solver"
+description = "Encodes ir values into Z3, runs bounded checks, and extracts counterexamples."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["prebuilt-z3"]
+prebuilt-z3 = ["z3/gh-release"]
+vendored-z3 = ["z3/vendored"]
+
+[dependencies]
+z3.workspace = true
+
+[lints]
+workspace = true

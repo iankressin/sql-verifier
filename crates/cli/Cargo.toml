@@ -1,0 +1,16 @@
+[package]
+name = "cli"
+description = "Thin command-line shell wiring frontend and solver together."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sql-verifier"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+# Guardrails and the domain model require explicit human approval.
+/Cargo.toml             @iankressin
+/Cargo.lock             @iankressin
+/clippy.toml            @iankressin
+/deny.toml              @iankressin
+/rustfmt.toml           @iankressin
+/rust-toolchain.toml    @iankressin
+/justfile               @iankressin
+/AGENTS.md              @iankressin
+/CODEOWNERS             @iankressin
+/.cargo/                @iankressin
+/.config/               @iankressin
+/.github/               @iankressin
+/crates/ir/             @iankressin
+/docs/adr/              @iankressin

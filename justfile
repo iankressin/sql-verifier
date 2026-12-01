@@ -1,0 +1,64 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+default: check
+
+fmt:
+    cargo fmt --all
+
+fmt-check:
+    cargo fmt --all -- --check
+
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+docs:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
+
+test profile="default":
+    INSTA_UPDATE=no cargo nextest run --workspace --profile {{profile}}
+    INSTA_UPDATE=no cargo test --workspace --doc
+
+policy:
+    cargo deny check --deny warnings --allow unused-wrapper
+    cargo machete
+    just source-hygiene
+    just snapshot-hygiene
+    just oracle-isolation
+
+source-hygiene:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    lint_bypass="$(grep -rnE '#!?\[[[:space:]]*(cfg_attr\(.*)?allow\(' crates --include='*.rs' || true)"
+    if [[ -n "$lint_bypass" ]]; then
+        echo "#[allow]/#![allow] is banned; use #[expect(lint, reason = \"...\")] on the narrowest item:" >&2
+        echo "$lint_bypass" >&2
+        exit 1
+    fi
+    process_exit="$(grep -rn 'process::exit' crates --include='*.rs' || true)"
+    if [[ -n "$process_exit" ]]; then
+        echo "std::process::exit skips destructors; return std::process::ExitCode from main instead:" >&2
+        echo "$process_exit" >&2
+        exit 1
+    fi
+
+snapshot-hygiene:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tracked="$(git ls-files '*.snap.new' '*.pending-snap')"
+    if [[ -n "$tracked" ]]; then
+        echo "Unreviewed snapshots are tracked by git:" >&2
+        echo "$tracked" >&2
+        exit 1
+    fi
+
+oracle-isolation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    leaked="$(cargo tree -p cli -e normal,build --prefix none --format '{p}' | grep -E '^(rusqlite|libsqlite3-sys|duckdb|libduckdb-sys) ' || true)"
+    if [[ -n "$leaked" ]]; then
+        echo "SQL oracle crates must stay in [dev-dependencies]; found in the cli runtime graph:" >&2
+        echo "$leaked" >&2
+        exit 1
+    fi
+
+check: fmt-check lint docs test policy

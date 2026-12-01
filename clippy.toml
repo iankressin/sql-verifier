@@ -1,0 +1,16 @@
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 5
+excessive-nesting-threshold = 4
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "Use BTreeMap for deterministic ordering in IR, snapshots, and Z3 constraint generation." },
+  { path = "std::collections::HashSet", reason = "Use BTreeSet for deterministic ordering in IR, snapshots, and Z3 constraint generation." },
+]
