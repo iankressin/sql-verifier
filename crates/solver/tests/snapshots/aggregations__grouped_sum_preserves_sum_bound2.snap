@@ -1,0 +1,60 @@
+---
+source: crates/solver/tests/aggregations.rs
+expression: first
+---
+(declare-fun t_orders__r0__c_order_id__null () Bool)
+(declare-fun t_orders__r0__present () Bool)
+(declare-fun t_orders__r1__c_order_id__null () Bool)
+(declare-fun t_orders__r1__present () Bool)
+(declare-fun t_orders__r1__c_amount__val () Int)
+(declare-fun t_orders__r1__c_amount__null () Bool)
+(declare-fun t_orders__r1__c_customer_id__val () Int)
+(declare-fun t_orders__r0__c_customer_id__val () Int)
+(declare-fun t_orders__r1__c_customer_id__null () Bool)
+(declare-fun t_orders__r0__c_customer_id__null () Bool)
+(declare-fun t_orders__r0__c_amount__val () Int)
+(declare-fun t_orders__r0__c_amount__null () Bool)
+(assert (=> t_orders__r0__present (not t_orders__r0__c_order_id__null)))
+(assert (=> t_orders__r1__present (not t_orders__r1__c_order_id__null)))
+(assert (=> t_orders__r1__present t_orders__r0__present))
+(assert (let ((a!1 (+ (ite (and t_orders__r0__present
+                        (not t_orders__r0__c_amount__null))
+                   t_orders__r0__c_amount__val
+                   0)
+              (ite (and t_orders__r1__present
+                        (not t_orders__r1__c_amount__null))
+                   t_orders__r1__c_amount__val
+                   0)))
+      (a!2 (and t_orders__r1__present
+                (or (and t_orders__r1__c_customer_id__null
+                         t_orders__r0__c_customer_id__null)
+                    (and (not t_orders__r1__c_customer_id__null)
+                         (not t_orders__r0__c_customer_id__null)
+                         (= t_orders__r1__c_customer_id__val
+                            t_orders__r0__c_customer_id__val)))
+                (not t_orders__r1__c_amount__null)))
+      (a!5 (and t_orders__r0__present
+                (or (and t_orders__r0__c_customer_id__null
+                         t_orders__r1__c_customer_id__null)
+                    (and (not t_orders__r0__c_customer_id__null)
+                         (not t_orders__r1__c_customer_id__null)
+                         (= t_orders__r0__c_customer_id__val
+                            t_orders__r1__c_customer_id__val)))))
+      (a!6 (not (not (and t_orders__r1__present
+                          (not t_orders__r1__c_amount__null))))))
+(let ((a!3 (not (or (and t_orders__r0__present
+                         (not t_orders__r0__c_amount__null))
+                    a!2)))
+      (a!4 (+ (ite (and t_orders__r0__present
+                        (not t_orders__r0__c_amount__null))
+                   t_orders__r0__c_amount__val
+                   0)
+              (ite a!2 t_orders__r1__c_amount__val 0)))
+      (a!7 (ite (and t_orders__r1__present (not a!5) a!6)
+                (ite (and t_orders__r1__present
+                          (not t_orders__r1__c_amount__null))
+                     t_orders__r1__c_amount__val
+                     0)
+                0)))
+(let ((a!8 (+ (ite (and t_orders__r0__present true (not a!3)) a!4 0) a!7)))
+  (not (= a!1 a!8))))))

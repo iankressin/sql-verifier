@@ -32,6 +32,42 @@ enum ArithOp {
 }
 
 #[must_use]
+pub(crate) fn z3_and(terms: &[Bool]) -> Bool {
+    match terms {
+        [] => Bool::from_bool(true),
+        [only] => only.clone(),
+        many => {
+            let refs: Vec<&Bool> = many.iter().collect();
+            Bool::and(&refs)
+        }
+    }
+}
+
+#[must_use]
+pub(crate) fn z3_or(terms: &[Bool]) -> Bool {
+    match terms {
+        [] => Bool::from_bool(false),
+        [only] => only.clone(),
+        many => {
+            let refs: Vec<&Bool> = many.iter().collect();
+            Bool::or(&refs)
+        }
+    }
+}
+
+#[must_use]
+pub(crate) fn z3_sum_ints(terms: &[Int]) -> Int {
+    match terms {
+        [] => Int::from_i64(0),
+        [only] => only.clone(),
+        many => {
+            let refs: Vec<&Int> = many.iter().collect();
+            Int::add(&refs)
+        }
+    }
+}
+
+#[must_use]
 pub(crate) fn is_true(b: &SymBool) -> Bool {
     Bool::and(&[&b.is_null.not(), &b.val])
 }
@@ -322,7 +358,7 @@ mod tests {
 
     use super::{
         eval_predicate, eval_scalar, is_false, is_true, kleene_and, kleene_not, kleene_or,
-        sym_is_not_distinct_from,
+        sym_is_not_distinct_from, z3_and, z3_or, z3_sum_ints,
     };
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1179,6 +1215,73 @@ mod tests {
             null_check.assert(&eq_pred);
             null_check.assert(Bool::or(&[&x.is_null, &y.is_null]));
             assert_eq!(null_check.check(), SatResult::Unsat);
+        });
+    }
+
+    #[test]
+    fn z3_and_and_z3_or_handle_empty_singleton_and_multiple_terms() {
+        with_z3_config(&Config::new(), || {
+            let lhs = Bool::new_const("lhs");
+            let mid = Bool::new_const("mid");
+            let rhs = Bool::new_const("rhs");
+
+            assert!(eval_z3_bool(&z3_and(&[])));
+            assert_eq!(z3_and(std::slice::from_ref(&lhs)).to_string(), lhs.to_string());
+            assert!(eval_z3_bool(&z3_and(&[Bool::from_bool(true), Bool::from_bool(true)])));
+            assert!(!eval_z3_bool(&z3_and(&[
+                Bool::from_bool(true),
+                Bool::from_bool(false),
+                Bool::from_bool(true),
+            ])));
+
+            assert!(!eval_z3_bool(&z3_or(&[])));
+            assert_eq!(z3_or(std::slice::from_ref(&lhs)).to_string(), lhs.to_string());
+            assert!(!eval_z3_bool(&z3_or(&[Bool::from_bool(false), Bool::from_bool(false)])));
+            assert!(eval_z3_bool(&z3_or(&[
+                Bool::from_bool(false),
+                Bool::from_bool(true),
+                Bool::from_bool(false),
+            ])));
+
+            let and_check = Solver::new();
+            and_check.assert(
+                z3_and(&[lhs.clone(), mid.clone(), rhs.clone()])
+                    .eq(Bool::and(&[&lhs, &mid, &rhs]))
+                    .not(),
+            );
+            assert_eq!(and_check.check(), SatResult::Unsat);
+
+            let or_check = Solver::new();
+            or_check.assert(
+                z3_or(&[lhs.clone(), mid.clone(), rhs.clone()])
+                    .eq(Bool::or(&[&lhs, &mid, &rhs]))
+                    .not(),
+            );
+            assert_eq!(or_check.check(), SatResult::Unsat);
+        });
+    }
+
+    #[test]
+    fn z3_sum_ints_handles_empty_singleton_and_multiple_terms() {
+        with_z3_config(&Config::new(), || {
+            let first = Int::new_const("first");
+            let second = Int::new_const("second");
+            let third = Int::new_const("third");
+
+            assert_eq!(eval_z3_int(&z3_sum_ints(&[])), 0);
+            assert_eq!(z3_sum_ints(std::slice::from_ref(&first)).to_string(), first.to_string());
+            assert_eq!(eval_z3_int(&z3_sum_ints(&[Int::from_i64(4), Int::from_i64(-9)])), -5);
+            assert_eq!(
+                eval_z3_int(&z3_sum_ints(&[Int::from_i64(1), Int::from_i64(2), Int::from_i64(7)])),
+                10
+            );
+            let sum_check = Solver::new();
+            sum_check.assert(
+                z3_sum_ints(&[first.clone(), second.clone(), third.clone()])
+                    .eq(Int::add(&[&first, &second, &third]))
+                    .not(),
+            );
+            assert_eq!(sum_check.check(), SatResult::Unsat);
         });
     }
 }

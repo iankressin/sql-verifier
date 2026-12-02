@@ -168,27 +168,6 @@ fn assert_single_proven(results: Vec<ir::LawResult>, expected_law: &Law, expecte
     assert_eq!(result.outcome, VerificationOutcome::ProvenUpToBound { bound: expected_bound });
 }
 
-#[cfg(test)]
-fn assert_single_unsupported(results: Vec<ir::LawResult>, expected_law: &Law, keyword: &str) {
-    assert_eq!(results.len(), 1);
-    let result = results.into_iter().next().expect("single law result must exist");
-    assert_eq!(&result.law, expected_law);
-    match result.outcome {
-        VerificationOutcome::Unsupported(reason) => {
-            assert!(
-                reason.contains(keyword),
-                "expected unsupported reason containing `{keyword}`, got `{reason}`"
-            );
-        }
-        VerificationOutcome::ProvenUpToBound { bound } => {
-            panic!("expected Unsupported, got ProvenUpToBound {{ bound: {bound} }}")
-        }
-        VerificationOutcome::Violated(cx) => {
-            panic!("expected Unsupported, got Violated({cx:?})")
-        }
-    }
-}
-
 #[test]
 fn left_join_fan_out_breaks_unique_order_id() {
     let plan = orders_payments_join_plan(JoinKind::Left);
@@ -532,7 +511,7 @@ fn self_join_resolves_qualified_columns_without_collision() {
 }
 
 #[test]
-fn unsupported_distinct_and_aggregate_return_unsupported_outcome() {
+fn distinct_and_aggregate_verify_unique_id() {
     let orders_cat = catalog(vec![table_schema(
         "orders",
         vec![not_null_col("id", SqlType::Int), not_null_col("amount", SqlType::Int)],
@@ -550,11 +529,17 @@ fn unsupported_distinct_and_aggregate_return_unsupported_outcome() {
         laws: vec![unique_id.clone()],
         max_bound: 2,
     };
-    assert_single_unsupported(
-        verify(&distinct_plan, &distinct_spec).expect("Distinct must return Unsupported"),
+    let distinct_cx = unwrap_single_violated(
+        verify(&distinct_plan, &distinct_spec).expect("Distinct verification must succeed"),
         &unique_id,
-        "Distinct",
     );
+    verify_counterexample(
+        "SELECT DISTINCT id, amount FROM orders",
+        &distinct_spec,
+        &unique_id,
+        &distinct_cx,
+    )
+    .expect("DuckDB oracle must validate DISTINCT counterexample");
 
     let agg_plan = RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),
@@ -570,15 +555,15 @@ fn unsupported_distinct_and_aggregate_return_unsupported_outcome() {
         laws: vec![unique_id.clone()],
         max_bound: 2,
     };
-    assert_single_unsupported(
-        verify(&agg_plan, &agg_spec).expect("Aggregate must return Unsupported"),
+    assert_single_proven(
+        verify(&agg_plan, &agg_spec).expect("Aggregate verification must succeed"),
         &unique_id,
-        "Aggregate",
+        2,
     );
 }
 
 #[test]
-fn unsupported_preserves_sum_returns_unsupported_without_blocking_other_laws() {
+fn preserves_sum_and_not_null_prove_together_on_projection() {
     let orders_cat = catalog(vec![table_schema(
         "orders",
         vec![not_null_col("id", SqlType::Int), not_null_col("amount", SqlType::Int)],
@@ -602,15 +587,7 @@ fn unsupported_preserves_sum_returns_unsupported_without_blocking_other_laws() {
     assert_eq!(mixed.len(), 2);
     assert_eq!(mixed[0].outcome, VerificationOutcome::ProvenUpToBound { bound: 2 });
     assert_eq!(mixed[1].law, preserves_sum);
-    match &mixed[1].outcome {
-        VerificationOutcome::Unsupported(reason) => assert!(reason.contains("PreservesSum")),
-        VerificationOutcome::ProvenUpToBound { bound } => {
-            panic!("expected Unsupported, got ProvenUpToBound {{ bound: {bound} }}")
-        }
-        VerificationOutcome::Violated(cx) => {
-            panic!("expected Unsupported, got Violated({cx:?})")
-        }
-    }
+    assert_eq!(mixed[1].outcome, VerificationOutcome::ProvenUpToBound { bound: 2 });
 }
 
 #[test]

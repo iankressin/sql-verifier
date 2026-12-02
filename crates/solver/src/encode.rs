@@ -6,16 +6,11 @@ use ir::{
 };
 use z3::ast::{Bool, Int};
 
+use crate::aggregate::{encode_aggregate, encode_distinct};
 use crate::error::SolverError;
-use crate::logic::{eval_predicate, eval_scalar, sym_is_not_distinct_from};
+use crate::logic::{eval_predicate, eval_scalar, sym_is_not_distinct_from, z3_and, z3_or};
 use crate::sym::{SymBool, SymCol, SymInt, SymRow, SymTable, SymText, SymVal};
 use crate::text_domain::TextDomain;
-
-#[derive(Clone, Debug)]
-pub(crate) enum EncodeOutcome<T> {
-    Encoded(T),
-    Unsupported(String),
-}
 
 struct ForeignKeyRef<'a> {
     child_table: &'a TableName,
@@ -34,30 +29,6 @@ struct LeftJoinContext<'a> {
     on: &'a ScalarExpression,
     text_domain: &'a TextDomain,
     right_null_cols: &'a [SymCol],
-}
-
-#[must_use]
-pub(crate) fn conjunction(terms: &[Bool]) -> Bool {
-    match terms {
-        [] => Bool::from_bool(true),
-        [only] => only.clone(),
-        many => {
-            let refs: Vec<&Bool> = many.iter().collect();
-            Bool::and(&refs)
-        }
-    }
-}
-
-#[must_use]
-pub(crate) fn disjunction(terms: &[Bool]) -> Bool {
-    match terms {
-        [] => Bool::from_bool(false),
-        [only] => only.clone(),
-        many => {
-            let refs: Vec<&Bool> = many.iter().collect();
-            Bool::or(&refs)
-        }
-    }
 }
 
 #[must_use]
@@ -197,7 +168,7 @@ fn encode_fk_axiom(
                 &vals_eq,
             ]));
         }
-        let any_parent = disjunction(&parent_matches);
+        let any_parent = z3_or(&parent_matches);
         // SQL FOREIGN KEY constraints are vacuously satisfied when the child column is NULL.
         let child_active_non_null = Bool::and(&[&c_row.present, &c_col.val.is_null_bool().not()]);
         constraints.push(child_active_non_null.implies(&any_parent));
@@ -225,7 +196,7 @@ pub(crate) fn keys_collide(
         };
         terms.push(col_collides);
     }
-    Ok(conjunction(&terms))
+    Ok(z3_and(&terms))
 }
 
 fn sym_non_null_equal(a: &SymVal, b: &SymVal) -> Result<Bool, SolverError> {
@@ -280,7 +251,7 @@ pub(crate) fn encode_rel(
     plan: &RelationalExpression,
     inputs: &BTreeMap<TableName, SymTable>,
     text_domain: &TextDomain,
-) -> Result<EncodeOutcome<SymTable>, SolverError> {
+) -> Result<SymTable, SolverError> {
     let env = EncodeEnv { inputs, text_domain };
     encode_rel_with_env(plan, &env)
 }
@@ -288,37 +259,29 @@ pub(crate) fn encode_rel(
 fn encode_rel_with_env(
     plan: &RelationalExpression,
     env: &EncodeEnv<'_>,
-) -> Result<EncodeOutcome<SymTable>, SolverError> {
+) -> Result<SymTable, SolverError> {
     match plan {
         RelationalExpression::Scan { table, alias } => {
-            Ok(EncodeOutcome::Encoded(encode_scan(table, alias.as_ref(), env.inputs)?))
+            encode_scan(table, alias.as_ref(), env.inputs)
         }
         RelationalExpression::Filter { input, predicate } => {
-            let input_table = match encode_rel_with_env(input, env)? {
-                EncodeOutcome::Encoded(table) => table,
-                EncodeOutcome::Unsupported(reason) => {
-                    return Ok(EncodeOutcome::Unsupported(reason));
-                }
-            };
-            Ok(EncodeOutcome::Encoded(encode_filter(input_table, predicate, env.text_domain)?))
+            let input_table = encode_rel_with_env(input, env)?;
+            encode_filter(input_table, predicate, env.text_domain)
         }
         RelationalExpression::Project { input, items } => {
-            let input_table = match encode_rel_with_env(input, env)? {
-                EncodeOutcome::Encoded(table) => table,
-                EncodeOutcome::Unsupported(reason) => {
-                    return Ok(EncodeOutcome::Unsupported(reason));
-                }
-            };
-            Ok(EncodeOutcome::Encoded(encode_project(input_table, items, env.text_domain)?))
+            let input_table = encode_rel_with_env(input, env)?;
+            encode_project(input_table, items, env.text_domain)
         }
         RelationalExpression::Join { kind, left, right, on } => {
             encode_join(*kind, left, right, on, env)
         }
-        RelationalExpression::Aggregate { .. } => Ok(EncodeOutcome::Unsupported(String::from(
-            "Aggregate encoding is not yet implemented",
-        ))),
-        RelationalExpression::Distinct { .. } => {
-            Ok(EncodeOutcome::Unsupported(String::from("Distinct encoding is not yet implemented")))
+        RelationalExpression::Aggregate { input, group_by, aggregates } => {
+            let input_table = encode_rel_with_env(input, env)?;
+            encode_aggregate(&input_table, group_by, aggregates)
+        }
+        RelationalExpression::Distinct { input } => {
+            let input_table = encode_rel_with_env(input, env)?;
+            encode_distinct(&input_table)
         }
     }
 }
@@ -329,20 +292,13 @@ fn encode_join(
     right: &RelationalExpression,
     on: &ScalarExpression,
     env: &EncodeEnv<'_>,
-) -> Result<EncodeOutcome<SymTable>, SolverError> {
-    let left_table = match encode_rel_with_env(left, env)? {
-        EncodeOutcome::Encoded(table) => table,
-        EncodeOutcome::Unsupported(reason) => return Ok(EncodeOutcome::Unsupported(reason)),
-    };
-    let right_table = match encode_rel_with_env(right, env)? {
-        EncodeOutcome::Encoded(table) => table,
-        EncodeOutcome::Unsupported(reason) => return Ok(EncodeOutcome::Unsupported(reason)),
-    };
-    let joined = match kind {
-        JoinKind::Inner => encode_inner_join(&left_table, &right_table, on, env.text_domain)?,
-        JoinKind::Left => encode_left_join(&left_table, &right_table, on, env.text_domain)?,
-    };
-    Ok(EncodeOutcome::Encoded(joined))
+) -> Result<SymTable, SolverError> {
+    let left_table = encode_rel_with_env(left, env)?;
+    let right_table = encode_rel_with_env(right, env)?;
+    match kind {
+        JoinKind::Inner => encode_inner_join(&left_table, &right_table, on, env.text_domain),
+        JoinKind::Left => encode_left_join(&left_table, &right_table, on, env.text_domain),
+    }
 }
 
 fn encode_scan(
@@ -464,7 +420,7 @@ fn encode_left_join_row(
         out_rows.push(SymRow { present: Bool::and(&[&l_row.present, &matched]), cols: probe.cols });
     }
     // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
-    let any_match = disjunction(&match_conds);
+    let any_match = z3_or(&match_conds);
     let fallback_present = Bool::and(&[&l_row.present, &any_match.not()]);
     let fallback_cols = combine_cols(&l_row.cols, ctx.right_null_cols);
     out_rows.push(SymRow { present: fallback_present, cols: fallback_cols });
@@ -509,10 +465,7 @@ mod tests {
 
     use crate::text_domain::TextDomain;
 
-    use super::{
-        EncodeOutcome, alloc_input_tables, conjunction, disjunction, encode_axioms, encode_rel,
-        keys_collide,
-    };
+    use super::{alloc_input_tables, encode_axioms, encode_rel, keys_collide};
 
     fn sample_catalog() -> Catalog {
         let mut tables = BTreeMap::new();
@@ -615,11 +568,7 @@ mod tests {
                 }],
             };
             let domain = TextDomain::from_plan(&plan);
-            let EncodeOutcome::Encoded(out) =
-                encode_rel(&plan, &inputs, &domain).expect("project must encode")
-            else {
-                panic!("expected Encoded outcome");
-            };
+            let out = encode_rel(&plan, &inputs, &domain).expect("project must encode");
             let cols = [ColumnName::new("k")];
 
             let not_distinct =
@@ -632,9 +581,6 @@ mod tests {
             let s2 = Solver::new();
             s2.assert(&distinct);
             assert_eq!(s2.check(), SatResult::Unsat);
-
-            assert_eq!(conjunction(&[]).as_bool(), Some(true));
-            assert_eq!(disjunction(&[]).as_bool(), Some(false));
         });
     }
 }

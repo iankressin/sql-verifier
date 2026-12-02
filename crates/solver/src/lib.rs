@@ -3,6 +3,7 @@
 //!
 //! This crate never sees SQL text or TOML; it consumes only `ir` values.
 
+mod aggregate;
 mod encode;
 mod error;
 mod extract;
@@ -19,7 +20,7 @@ use ir::{
 };
 use z3::{Config, SatResult, Solver};
 
-use crate::encode::{EncodeOutcome, alloc_input_tables, encode_axioms, encode_rel};
+use crate::encode::{alloc_input_tables, encode_axioms, encode_rel};
 use crate::extract::{ExtractionContext, extract_counterexample};
 use crate::law::encode_law_violation;
 use crate::sym::SymTable;
@@ -42,7 +43,6 @@ struct EncodedProblem {
 enum BoundOutcome {
     Unsat,
     Violated(Counterexample),
-    Unsupported(String),
 }
 
 /// Verifies every law in `spec` against `plan` using iterative deepening from bound `1` up to
@@ -74,7 +74,7 @@ pub fn verify(
 ///
 /// # Errors
 /// Returns [`SolverError`] if `bound == 0`, `plan`, `spec`, or `law` fails IR validation, or
-/// encoding fails or encounters an unsupported construct.
+/// encoding fails.
 pub fn dump_smt2(
     plan: &RelationalExpression,
     spec: &VerificationSpec,
@@ -93,10 +93,8 @@ pub fn dump_smt2(
         ProblemContext { plan, spec, output_schema: &output_schema, text_domain: &text_domain };
     z3::with_z3_config(&Config::new(), || {
         let solver = Solver::new();
-        match assert_bounded_problem(&solver, &ctx, law, bound)? {
-            EncodeOutcome::Encoded(_) => Ok(solver.to_string()),
-            EncodeOutcome::Unsupported(reason) => Err(SolverError::SolverUnknown { reason }),
-        }
+        assert_bounded_problem(&solver, &ctx, law, bound)?;
+        Ok(solver.to_string())
     })
 }
 
@@ -123,9 +121,6 @@ fn verify_single_law(
     for bound in 1..=ctx.spec.max_bound {
         match check_law_at_bound(ctx, law, bound)? {
             BoundOutcome::Violated(cx) => return Ok(VerificationOutcome::Violated(cx)),
-            BoundOutcome::Unsupported(reason) => {
-                return Ok(VerificationOutcome::Unsupported(reason));
-            }
             BoundOutcome::Unsat => {}
         }
     }
@@ -139,10 +134,7 @@ fn check_law_at_bound(
 ) -> Result<BoundOutcome, SolverError> {
     z3::with_z3_config(&Config::new(), || {
         let solver = Solver::new();
-        let problem = match assert_bounded_problem(&solver, ctx, law, bound)? {
-            EncodeOutcome::Encoded(encoded) => encoded,
-            EncodeOutcome::Unsupported(reason) => return Ok(BoundOutcome::Unsupported(reason)),
-        };
+        let problem = assert_bounded_problem(&solver, ctx, law, bound)?;
         match solver.check() {
             SatResult::Sat => {
                 let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
@@ -171,17 +163,11 @@ fn assert_bounded_problem(
     ctx: &ProblemContext<'_>,
     law: &Law,
     bound: usize,
-) -> Result<EncodeOutcome<EncodedProblem>, SolverError> {
+) -> Result<EncodedProblem, SolverError> {
     let (inputs, schema_constraints) = alloc_input_tables(&ctx.spec.catalog, bound);
     let axiom_constraints = encode_axioms(&ctx.spec.axioms, &inputs)?;
-    let output = match encode_rel(ctx.plan, &inputs, ctx.text_domain)? {
-        EncodeOutcome::Encoded(table) => table,
-        EncodeOutcome::Unsupported(reason) => return Ok(EncodeOutcome::Unsupported(reason)),
-    };
-    let violation = match encode_law_violation(law, &output)? {
-        Ok(formula) => formula,
-        Err(reason) => return Ok(EncodeOutcome::Unsupported(reason)),
-    };
+    let output = encode_rel(ctx.plan, &inputs, ctx.text_domain)?;
+    let violation = encode_law_violation(law, &inputs, &output)?;
     for constraint in schema_constraints {
         solver.assert(&constraint);
     }
@@ -189,5 +175,5 @@ fn assert_bounded_problem(
         solver.assert(&constraint);
     }
     solver.assert(&violation);
-    Ok(EncodeOutcome::Encoded(EncodedProblem { inputs, output }))
+    Ok(EncodedProblem { inputs, output })
 }
