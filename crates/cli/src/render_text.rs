@@ -116,7 +116,7 @@ fn format_cell(value: &CellValue) -> String {
         CellValue::Null => String::from("<NULL>"),
         CellValue::Int(v) => v.to_string(),
         CellValue::Bool(v) => v.to_string(),
-        CellValue::Text(s) => s.clone(),
+        CellValue::Text(s) => format!("{s:?}"),
     }
 }
 
