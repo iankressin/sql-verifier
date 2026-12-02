@@ -52,7 +52,9 @@ deny = [
   { crate = "duckdb", wrappers = ["solver"], reason = "The SQL oracle is a solver dev-dependency only (ADR 0003)." },
   { crate = "rusqlite", reason = "ADR 0003 superseded ADR 0002 and selected duckdb as the SQL oracle." },
 ]
-skip = []
+skip = [
+  { crate = "unicode-width@0.1.14", reason = "miette 7.6.0 requires unicode-width 0.1 while comfy-table 8.0.1 and textwrap 0.16 require 0.2." },
+]
 skip-tree = [
   { crate = "z3-sys", reason = "Build-only download tooling for the prebuilt Z3 (reqwest, zip); never linked into our binaries." },
 ]
