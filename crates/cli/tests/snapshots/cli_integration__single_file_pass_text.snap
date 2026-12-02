@@ -1,0 +1,7 @@
+---
+source: crates/cli/tests/cli_integration.rs
+expression: run.stdout
+---
+==> tests/fixtures/passing_order_totals.sql (bound: 3)
+PASS  unique(order_id)  [proven up to 3 rows/table]
+PASS  not_null(order_id)  [proven up to 3 rows/table]
