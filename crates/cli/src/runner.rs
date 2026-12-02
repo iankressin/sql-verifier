@@ -59,10 +59,13 @@ fn display_path(path: &Path) -> String {
     if cfg!(windows) { display.replace('\\', "/") } else { display.into_owned() }
 }
 
-fn write_miette_report(report: &Report, err_out: &mut dyn Write) {
+fn write_miette_report(report: &Report, source_path: Option<&str>, err_out: &mut dyn Write) {
     let handler =
         GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor()).with_width(100);
     let mut buf = String::new();
+    if let Some(source_path) = source_path {
+        let _ = writeln!(err_out, "source: {source_path}");
+    }
     if handler.render_report(&mut buf, report.as_ref()).is_ok() {
         let trimmed = buf.trim_end_matches('\n');
         let _ = writeln!(err_out, "{trimmed}");
@@ -83,8 +86,8 @@ fn load_schema(path: &Path, err_out: &mut dyn Write) -> Result<LoadedSchema, Exi
     let spec = match frontend::parse_schema_toml(&source_text) {
         Ok(spec) => spec,
         Err(err) => {
-            let report = err.into_miette_report(display, source_text);
-            write_miette_report(&report, err_out);
+            let (report, source_path) = frontend_error_report(err, display, source_text);
+            write_miette_report(&report, source_path.as_deref(), err_out);
             return Err(ExitCode::from(2));
         }
     };
@@ -93,16 +96,12 @@ fn load_schema(path: &Path, err_out: &mut dyn Write) -> Result<LoadedSchema, Exi
 
 fn frontend_error_report(
     err: FrontendError,
-    schema: &LoadedSchema,
-    query_display: String,
-    sql_text: String,
-) -> Report {
-    match err.error_source() {
-        ErrorSource::Schema => {
-            err.into_miette_report(schema.display_path.clone(), schema.source_text.clone())
-        }
-        ErrorSource::Query => err.into_miette_report(query_display, sql_text),
-    }
+    source_path: String,
+    source_text: String,
+) -> (Report, Option<String>) {
+    let explicit_source_path = err.span().is_none().then(|| source_path.clone());
+    let report = err.into_miette_report(source_path, source_text);
+    (report, explicit_source_path)
 }
 
 fn prepare_single_query(
@@ -122,8 +121,13 @@ fn prepare_single_query(
     let prepared = match frontend::prepare_query(&sql_text, &schema.spec, bound) {
         Ok(prepared) => prepared,
         Err(err) => {
-            let report = frontend_error_report(err, schema, query_display, sql_text);
-            write_miette_report(&report, err_out);
+            let (source_path, source_text) = match err.error_source() {
+                ErrorSource::Schema => (schema.display_path.clone(), schema.source_text.clone()),
+                ErrorSource::Query => (query_display, sql_text),
+            };
+            let (report, explicit_source_path) =
+                frontend_error_report(err, source_path, source_text);
+            write_miette_report(&report, explicit_source_path.as_deref(), err_out);
             return Err(ExitCode::from(2));
         }
     };
@@ -205,7 +209,8 @@ mod tests {
     use ir::{ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome};
 
     use super::{
-        FileReport, compute_exit_code, display_path, run, write_miette_report, write_report,
+        FileReport, compute_exit_code, display_path, frontend_error_report, run,
+        write_miette_report, write_report,
     };
     use crate::args::{CheckArgs, Cli, Command, OutputFormat};
 
@@ -286,8 +291,8 @@ mod tests {
 
         let mut first = Vec::new();
         let mut second = Vec::new();
-        write_miette_report(&report, &mut first);
-        write_miette_report(&report, &mut second);
+        write_miette_report(&report, None, &mut first);
+        write_miette_report(&report, None, &mut second);
 
         assert_eq!(first, second);
         let rendered = String::from_utf8(first).expect("miette output should be valid UTF-8");
@@ -297,15 +302,30 @@ mod tests {
         assert!(rendered.ends_with('\n'));
         assert!(!rendered.ends_with("\n\n"));
 
-        let unspanned = FrontendError::EmptyQuery.into_miette_report("queries/empty.sql", "");
+        let (unspanned, source_path) = frontend_error_report(
+            FrontendError::EmptyQuery,
+            String::from("queries/empty.sql"),
+            String::new(),
+        );
         let mut unspanned_buf = Vec::new();
-        write_miette_report(&unspanned, &mut unspanned_buf);
+        write_miette_report(&unspanned, source_path.as_deref(), &mut unspanned_buf);
         let unspanned_rendered =
             String::from_utf8(unspanned_buf).expect("miette output should be valid UTF-8");
         assert!(!unspanned_rendered.contains('\x1b'));
         assert!(unspanned_rendered.contains("query contains no SQL statement"));
+        assert!(unspanned_rendered.contains("source: queries/empty.sql"));
         assert!(unspanned_rendered.ends_with('\n'));
         assert!(!unspanned_rendered.ends_with("\n\n"));
+
+        let (schema_report, schema_path) = frontend_error_report(
+            FrontendError::EmptyCatalog,
+            String::from("schemas/empty.toml"),
+            String::new(),
+        );
+        let mut schema_buf = Vec::new();
+        write_miette_report(&schema_report, schema_path.as_deref(), &mut schema_buf);
+        let schema_rendered = String::from_utf8(schema_buf).expect("stderr should be valid UTF-8");
+        assert!(schema_rendered.contains("source: schemas/empty.toml"));
     }
 
     #[test]
