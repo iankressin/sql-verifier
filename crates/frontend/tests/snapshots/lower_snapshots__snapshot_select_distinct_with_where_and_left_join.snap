@@ -1,0 +1,10 @@
+---
+source: crates/frontend/tests/lower_snapshots.rs
+expression: "format!(\"{}\", lowered.plan)"
+---
+Distinct
+  Project [o.customer_id AS customer_id, p.order_id AS order_id]
+    Filter [o.amount >= 50]
+      Join [LEFT ON o.order_id = p.order_id]
+        Scan orders AS o
+        Scan payments AS p

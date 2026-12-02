@@ -35,6 +35,7 @@ Do **not** edit any of the following without first presenting a written plan and
 2. **Keep diffs small and surgical:** Change one logical unit per task. Do not opportunistically refactor, rename, or reformat unrelated code.
 3. **Never weaken guardrails to make a check pass:** Fix the underlying code instead of relaxing lints, tests, or thresholds.
 4. **Verify before finishing:** Run `just check` and confirm zero errors and zero warnings.
+5. **Use subagents where possible:** Use subagents to parallelize the most amount of work as possible
 
 ---
 

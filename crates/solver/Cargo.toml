@@ -12,7 +12,13 @@ prebuilt-z3 = ["z3/gh-release"]
 vendored-z3 = ["z3/vendored"]
 
 [dependencies]
+ir.workspace = true
+thiserror.workspace = true
 z3.workspace = true
+
+[dev-dependencies]
+duckdb.workspace = true
+insta.workspace = true
 
 [lints]
 workspace = true

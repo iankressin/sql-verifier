@@ -2,3 +2,22 @@
 //! counterexamples.
 //!
 //! This crate has no knowledge of SQL text, TOML, Z3, or terminal rendering.
+
+pub mod display;
+pub mod error;
+pub mod expression;
+pub mod law;
+pub mod names;
+pub mod relational;
+pub mod result;
+pub mod schema;
+pub mod validate;
+
+pub use error::IrError;
+pub use expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
+pub use law::{Law, VerificationSpec};
+pub use names::{ColumnName, ColumnRef, TableName};
+pub use relational::{JoinKind, ProjectionItem, RelationalExpression};
+pub use result::{CellValue, Counterexample, LawResult, Row, TableInstance, VerificationOutcome};
+pub use schema::{Axiom, Catalog, ColumnDef, SqlType, TableSchema};
+pub use validate::{OutputColumn, OutputSchema, validate_plan, validate_spec};

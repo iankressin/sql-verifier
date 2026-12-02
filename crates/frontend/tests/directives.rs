@@ -1,0 +1,449 @@
+use frontend::{
+    ErrorSource, FrontendError, QueryDirectives, SchemaSpec, SpannedLaw, TextSpan,
+    parse_schema_toml, parse_sql_directives, prepare_query,
+};
+use ir::{ColumnName, ColumnRef, IrError, Law, TableName};
+
+fn span_slice(source: &str, offset: usize, len: usize) -> Option<&str> {
+    source.get(offset..(offset + len))
+}
+
+fn assert_error_source(actual: ErrorSource, expected: ErrorSource) {
+    let matched =
+        match (actual, expected) {
+            (ErrorSource::Schema, ErrorSource::Schema)
+            | (ErrorSource::Query, ErrorSource::Query) => true,
+            (ErrorSource::Schema, ErrorSource::Query)
+            | (ErrorSource::Query, ErrorSource::Schema) => false,
+        };
+    assert!(matched, "expected error source {expected:?}, got {actual:?}");
+}
+
+fn orders_schema_toml(max_bound: Option<usize>) -> String {
+    let header = match max_bound {
+        Some(bound) => format!("max_bound = {bound}\n\n"),
+        None => String::new(),
+    };
+    format!(
+        "{header}[[tables]]\n\
+         name = \"orders\"\n\
+         columns = [\n\
+           {{ name = \"id\", type = \"int\", nullable = false }},\n\
+           {{ name = \"amount\", type = \"int\", nullable = false }},\n\
+         ]\n"
+    )
+}
+
+#[test]
+fn parses_all_three_laws_nulls_distinct_options_and_bound() {
+    let sql = "\
+        -- @bound 4\n\
+        -- @law unique(id)\n\
+        -- @law unique(id, amount, nulls_distinct = true)\n\
+        -- @law unique(id, nulls_distinct = false)\n\
+        -- @law not_null(id)\n\
+        -- @law preserves_sum(orders.amount -> total_amount)\n\
+        SELECT id, amount AS total_amount FROM orders\n";
+
+    let directives: QueryDirectives = parse_sql_directives(sql).expect("valid directives");
+    let Some((bound, bound_span)) = directives.bound_override else {
+        panic!("expected @bound override");
+    };
+    assert_eq!(bound, 4);
+    assert_eq!(span_slice(sql, bound_span.offset, bound_span.len), Some("@bound 4"));
+
+    let expected = [
+        (
+            Law::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: false },
+            "@law unique(id)",
+        ),
+        (
+            Law::Unique {
+                columns: vec![ColumnName::new("id"), ColumnName::new("amount")],
+                nulls_distinct: true,
+            },
+            "@law unique(id, amount, nulls_distinct = true)",
+        ),
+        (
+            Law::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: false },
+            "@law unique(id, nulls_distinct = false)",
+        ),
+        (Law::NotNull { column: ColumnName::new("id") }, "@law not_null(id)"),
+        (
+            Law::PreservesSum {
+                input_table: TableName::new("orders"),
+                input_column: ColumnName::new("amount"),
+                output_column: ColumnName::new("total_amount"),
+            },
+            "@law preserves_sum(orders.amount -> total_amount)",
+        ),
+    ];
+    assert_eq!(directives.laws.len(), expected.len());
+    for (actual, (expected_law, expected_slice)) in directives.laws.iter().zip(expected) {
+        let spanned: &SpannedLaw = actual;
+        assert_eq!(spanned.law, expected_law);
+        assert_eq!(span_slice(sql, spanned.span.offset, spanned.span.len), Some(expected_slice));
+    }
+}
+
+#[test]
+fn skips_interleaved_plain_comments_nested_block_comments_and_blank_lines() {
+    let sql = "\n\
+        /* outer /* nested */ header comment */\n\
+        \n\
+        -- plain line comment\n\
+        -- @bound 4\n\
+        \n\
+        /* another\n\
+           block comment */\n\
+        -- @law unique(id)\n\
+        -- another plain comment\n\
+        -- @law not_null(id)\n\
+        \n\
+        SELECT id FROM orders\n";
+
+    let directives = parse_sql_directives(sql).expect("interleaved comments should parse");
+    let Some((bound, bound_span)) = directives.bound_override else {
+        panic!("expected @bound override");
+    };
+    assert_eq!(bound, 4);
+    assert_eq!(span_slice(sql, bound_span.offset, bound_span.len), Some("@bound 4"));
+    assert_eq!(directives.laws.len(), 2);
+}
+
+#[test]
+fn handles_crlf_line_endings_and_trims_trailing_horizontal_whitespace() {
+    let sql = "-- plain comment\r\n\
+               --\t@bound 4  \t\r\n\
+               --   @law not_null(id)  \r\n\
+               SELECT id FROM orders\r\n";
+
+    let directives = parse_sql_directives(sql).expect("CRLF directives should parse");
+    let Some((bound, bound_span)) = directives.bound_override else {
+        panic!("expected @bound override");
+    };
+    assert_eq!(bound, 4);
+    assert_eq!(span_slice(sql, bound_span.offset, bound_span.len), Some("@bound 4"));
+    let [law] = directives.laws.as_slice() else {
+        panic!("expected one law");
+    };
+    assert_eq!(law.law, Law::NotNull { column: ColumnName::new("id") });
+    assert_eq!(span_slice(sql, law.span.offset, law.span.len), Some("@law not_null(id)"));
+}
+
+#[test]
+fn preserves_exact_utf8_byte_spans_after_multibyte_comments() {
+    let sql = "-- café\n-- @bound 2\n-- @law not_null(id)\nSELECT id FROM orders\n";
+    let directives = parse_sql_directives(sql).expect("UTF-8 comments should parse");
+
+    let Some((bound, bound_span)) = directives.bound_override else {
+        panic!("expected @bound override");
+    };
+    assert_eq!(bound, 2);
+    assert_eq!(bound_span, TextSpan { offset: 12, len: 8 });
+    assert_eq!(span_slice(sql, bound_span.offset, bound_span.len), Some("@bound 2"));
+
+    let [law] = directives.laws.as_slice() else {
+        panic!("expected one law");
+    };
+    assert_eq!(law.span, TextSpan { offset: 24, len: 17 });
+    assert_eq!(span_slice(sql, law.span.offset, law.span.len), Some("@law not_null(id)"));
+}
+
+#[test]
+fn folds_unquoted_identifiers_and_unescapes_quoted_identifiers() {
+    let sql = "-- @law unique(ORDER_ID, \"Order\"\"ID\")\n\
+               -- @law not_null(CUSTOMER_Name)\n\
+               -- @law preserves_sum(Orders.\"Line\"\"Amt\" -> \"Total\"\"Amt\")\n\
+               SELECT 1\n";
+
+    let directives = parse_sql_directives(sql).expect("identifier folding and quoting");
+    let laws: Vec<Law> = directives.laws.into_iter().map(|entry| entry.law).collect();
+    assert_eq!(
+        laws,
+        vec![
+            Law::Unique {
+                columns: vec![ColumnName::new("order_id"), ColumnName::new("Order\"ID")],
+                nulls_distinct: false,
+            },
+            Law::NotNull { column: ColumnName::new("customer_name") },
+            Law::PreservesSum {
+                input_table: TableName::new("orders"),
+                input_column: ColumnName::new("Line\"Amt"),
+                output_column: ColumnName::new("Total\"Amt"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn treats_nulls_distinct_as_column_unless_unquoted_option() {
+    let sql = "-- @law unique(nulls_distinct)\n\
+               -- @law unique(\"nulls_distinct\", nulls_distinct = true)\n\
+               -- @law unique(nulls_distinct, nulls_distinct = true)\n\
+               SELECT nulls_distinct FROM t\n";
+
+    let directives = parse_sql_directives(sql).expect("nulls_distinct column names");
+    let laws: Vec<Law> = directives.laws.into_iter().map(|entry| entry.law).collect();
+    assert_eq!(
+        laws,
+        vec![
+            Law::Unique { columns: vec![ColumnName::new("nulls_distinct")], nulls_distinct: false },
+            Law::Unique { columns: vec![ColumnName::new("nulls_distinct")], nulls_distinct: true },
+            Law::Unique { columns: vec![ColumnName::new("nulls_distinct")], nulls_distinct: true },
+        ]
+    );
+}
+
+#[test]
+fn ignores_directive_like_text_in_sql_string_literals_and_plain_body_comments() {
+    let sql = "-- @law unique(id)\n\
+               SELECT id, \"-- @law unique(id)\", \"a\"\"-- @bound 4\"\n\
+               FROM orders\n\
+               WHERE note = '-- @law unique(id)'\n\
+                 AND escaped = 'it''s -- @bound 9'\n\
+                 AND block = '/* @law not_null(id) */'\n\
+               -- @note plain comment in body\n\
+               -- @lawyer not a directive\n\
+               -- @boundary not a directive\n\
+               /* @author reviewer */\n\
+               /* @lawyer not a directive */\n\
+               /* @boundary not a directive */\n";
+
+    let directives = parse_sql_directives(sql).expect("string literals should not fail");
+    assert_eq!(directives.bound_override, None);
+    let [law] = directives.laws.as_slice() else {
+        panic!("expected only the header law");
+    };
+    assert_eq!(
+        law.law,
+        Law::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: false }
+    );
+}
+
+#[test]
+fn parses_quoted_identifiers_containing_delimiters_in_laws() {
+    let sql = "-- @law not_null(\"a.b->c\")\n\
+               -- @law preserves_sum(\"my.tbl\".\"a->b\" -> \"out.col\")\n\
+               SELECT 1\n";
+
+    let directives = parse_sql_directives(sql).expect("quoted identifiers with delimiters");
+    let laws: Vec<Law> = directives.laws.into_iter().map(|entry| entry.law).collect();
+    assert_eq!(
+        laws,
+        vec![
+            Law::NotNull { column: ColumnName::new("a.b->c") },
+            Law::PreservesSum {
+                input_table: TableName::new("my.tbl"),
+                input_column: ColumnName::new("a->b"),
+                output_column: ColumnName::new("out.col"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn rejects_unknown_directives() {
+    let cases = [
+        ("-- @laws unique(id)\nSELECT id FROM orders\n", "laws", "@laws unique(id)"),
+        ("-- @not_null\nSELECT id FROM orders\n", "not_null", "@not_null"),
+        ("-- @not_null(id)\nSELECT id FROM orders\n", "not_null", "@not_null(id)"),
+    ];
+    for (sql, expected_name, expected_slice) in cases {
+        let err = parse_sql_directives(sql).expect_err("unknown directive should fail");
+        assert_error_source(err.error_source(), ErrorSource::Query);
+        let FrontendError::UnknownDirective { name, span } = err else {
+            panic!("expected UnknownDirective for `{sql}`, got {err:?}");
+        };
+        assert_eq!(name, expected_name);
+        assert_eq!(span_slice(sql, span.offset, span.len), Some(expected_slice));
+    }
+}
+
+#[test]
+fn rejects_block_comment_directives_in_header_and_body() {
+    let cases = [
+        ("/* @law */\nSELECT id FROM orders\n", "/* @law */"),
+        ("/* @law unique(id) */\nSELECT id FROM orders\n", "/* @law unique(id) */"),
+        ("/* @law unique(id)", "/* @law unique(id)"),
+        ("SELECT id FROM orders\n/* @law */\n", "/* @law */"),
+        ("SELECT id FROM orders /* @bound 4 */\n", "/* @bound 4 */"),
+        ("SELECT id FROM orders /* @bound 4", "/* @bound 4"),
+    ];
+    for (sql, expected_slice) in cases {
+        let err = parse_sql_directives(sql).expect_err("block-comment directive should fail");
+        assert_error_source(err.error_source(), ErrorSource::Query);
+        let FrontendError::UnsupportedDirectiveStyle { span } = err else {
+            panic!("expected UnsupportedDirectiveStyle for `{sql}`, got {err:?}");
+        };
+        assert_eq!(span_slice(sql, span.offset, span.len), Some(expected_slice));
+    }
+}
+
+#[test]
+fn rejects_misplaced_directives_after_sql() {
+    let cases = [
+        ("SELECT id FROM orders\n-- @law unique(id)\n", "@law unique(id)"),
+        ("SELECT id FROM orders -- @bound 4  \r\n", "@bound 4"),
+        ("SELECT id FROM orders\n-- @law", "@law"),
+        ("SELECT id FROM orders\n-- @bound", "@bound"),
+        ("SELECT id FROM orders\n-- @law(id)", "@law(id)"),
+    ];
+    for (sql, expected_slice) in cases {
+        let err = parse_sql_directives(sql).expect_err("directive after SQL should fail");
+        assert_error_source(err.error_source(), ErrorSource::Query);
+        let FrontendError::DirectiveAfterSql { span } = err else {
+            panic!("expected DirectiveAfterSql for `{sql}`, got {err:?}");
+        };
+        assert_eq!(span_slice(sql, span.offset, span.len), Some(expected_slice));
+    }
+}
+
+#[test]
+fn rejects_duplicate_bound_directive() {
+    let sql = "-- @bound 4\n-- @bound 2\n-- @law unique(id)\nSELECT id FROM orders\n";
+    let err = parse_sql_directives(sql).expect_err("duplicate @bound should fail");
+    assert_error_source(err.error_source(), ErrorSource::Query);
+    let FrontendError::DuplicateBoundDirective { span } = err else {
+        panic!("expected DuplicateBoundDirective, got {err:?}");
+    };
+    assert_eq!(span, TextSpan { offset: 15, len: 8 });
+    assert_eq!(span_slice(sql, span.offset, span.len), Some("@bound 2"));
+}
+
+#[test]
+fn rejects_zero_bound_directive() {
+    let sql = "-- @bound 0\n-- @law unique(id)\nSELECT id FROM orders\n";
+    let err = parse_sql_directives(sql).expect_err("@bound 0 should fail");
+    assert_error_source(err.error_source(), ErrorSource::Query);
+    let FrontendError::InvalidBound { max_bound, source, span } = err else {
+        panic!("expected InvalidBound, got {err:?}");
+    };
+    assert_eq!(max_bound, 0);
+    assert_error_source(source, ErrorSource::Query);
+    let Some(span) = span else {
+        panic!("expected span on @bound 0 error");
+    };
+    assert_eq!(span, TextSpan { offset: 3, len: 8 });
+    assert_eq!(span_slice(sql, span.offset, span.len), Some("@bound 0"));
+}
+
+#[test]
+fn rejects_trailing_tokens_and_invalid_directive_syntax() {
+    let cases = [
+        ("-- @law unique(id) extra", "@law unique(id) extra"),
+        ("-- @bound 4 extra", "@bound 4 extra"),
+        ("-- @law", "@law"),
+        ("-- @law(id)", "@law(id)"),
+        ("-- @bound", "@bound"),
+        ("-- @bound -1", "@bound -1"),
+        ("-- @bound +4", "@bound +4"),
+        ("-- @law unique()", "@law unique()"),
+        ("-- @law unique(nulls_distinct = true)", "@law unique(nulls_distinct = true)"),
+        (
+            "-- @law unique(id, nulls_distinct = true, nulls_distinct = false)",
+            "@law unique(id, nulls_distinct = true, nulls_distinct = false)",
+        ),
+        (
+            "-- @law unique(id, nulls_distinct = true, amount)",
+            "@law unique(id, nulls_distinct = true, amount)",
+        ),
+        ("-- @law unique(id,)", "@law unique(id,)"),
+        ("-- @law unique(\"\")", "@law unique(\"\")"),
+        ("-- @law unique(\"unterminated)", "@law unique(\"unterminated)"),
+        ("-- @law unique(\"nulls_distinct\" = true)", "@law unique(\"nulls_distinct\" = true)"),
+        ("-- @law not_null()", "@law not_null()"),
+        ("-- @law preserves_sum(amount -> total)", "@law preserves_sum(amount -> total)"),
+    ];
+    for (sql, expected_slice) in cases {
+        let err = parse_sql_directives(sql).expect_err("invalid directive syntax should fail");
+        assert_error_source(err.error_source(), ErrorSource::Query);
+        let FrontendError::InvalidDirectiveSyntax { span, .. } = err else {
+            panic!("expected InvalidDirectiveSyntax for `{sql}`, got {err:?}");
+        };
+        assert_eq!(span_slice(sql, span.offset, span.len), Some(expected_slice));
+    }
+}
+
+#[test]
+fn prepare_query_rejects_zero_laws() {
+    let schema: SchemaSpec = parse_schema_toml(&orders_schema_toml(None)).expect("valid schema");
+    let err =
+        prepare_query("SELECT id, amount FROM orders\n", &schema, None).expect_err("zero laws");
+    assert_error_source(err.error_source(), ErrorSource::Query);
+    let FrontendError::NoLawsDeclared = err else {
+        panic!("expected NoLawsDeclared, got {err:?}");
+    };
+}
+
+#[test]
+fn prepare_query_reports_line_three_spanned_ir_and_miette_report() {
+    let schema: SchemaSpec = parse_schema_toml(&orders_schema_toml(None)).expect("valid schema");
+    let sql = "-- verify orders projection\n\
+               -- @law unique(id)\n\
+               -- @law not_null(missing_col)\n\
+               SELECT id, amount FROM orders\n";
+
+    let err = prepare_query(sql, &schema, None).expect_err("missing column should fail");
+    assert_error_source(err.error_source(), ErrorSource::Query);
+    let Some(expected_span) = err.span() else {
+        panic!("expected span on SpannedIr error");
+    };
+    assert_eq!(
+        span_slice(sql, expected_span.offset, expected_span.len),
+        Some("@law not_null(missing_col)")
+    );
+    let line_number =
+        sql.get(..expected_span.offset).map_or(0, |prefix| prefix.matches('\n').count() + 1);
+    assert_eq!(line_number, 3);
+
+    let FrontendError::SpannedIr { source, span } = &err else {
+        panic!("expected SpannedIr, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        &IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("missing_col")))
+    );
+    assert_eq!(span.as_ref(), Some(&expected_span));
+
+    let report = err.into_miette_report("query.sql", sql);
+    let mut rendered = String::new();
+    miette::NarratableReportHandler::new()
+        .render_report(&mut rendered, report.as_ref())
+        .expect("miette narratable report should render");
+    assert!(rendered.contains("query.sql"), "unexpected report:\n{rendered}");
+    assert!(rendered.contains("missing_col"), "unexpected report:\n{rendered}");
+    assert!(rendered.contains("line 3"), "unexpected report:\n{rendered}");
+}
+
+#[test]
+fn prepare_query_applies_bound_precedence_and_rejects_cli_zero() {
+    let default_schema: SchemaSpec =
+        parse_schema_toml(&orders_schema_toml(None)).expect("valid default schema");
+    let schema_five: SchemaSpec =
+        parse_schema_toml(&orders_schema_toml(Some(5))).expect("valid schema with max_bound");
+    let query_without_bound = "-- @law unique(id)\nSELECT id, amount FROM orders\n";
+    let query_with_bound = "-- @bound 7\n-- @law unique(id)\nSELECT id, amount FROM orders\n";
+
+    let from_default =
+        prepare_query(query_without_bound, &default_schema, None).expect("default bound");
+    assert_eq!(from_default.spec.max_bound, 3);
+
+    let from_schema = prepare_query(query_without_bound, &schema_five, None).expect("schema bound");
+    assert_eq!(from_schema.spec.max_bound, 5);
+
+    let from_directive =
+        prepare_query(query_with_bound, &schema_five, None).expect("directive bound");
+    assert_eq!(from_directive.spec.max_bound, 7);
+
+    let from_cli = prepare_query(query_with_bound, &schema_five, Some(9)).expect("cli bound");
+    assert_eq!(from_cli.spec.max_bound, 9);
+
+    let err = prepare_query(query_with_bound, &schema_five, Some(0))
+        .expect_err("cli bound 0 should fail");
+    let FrontendError::InvalidBound { max_bound, span, .. } = err else {
+        panic!("expected InvalidBound for cli=Some(0), got {err:?}");
+    };
+    assert_eq!(max_bound, 0);
+    assert_eq!(span, None);
+}

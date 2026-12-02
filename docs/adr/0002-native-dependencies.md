@@ -1,6 +1,6 @@
 # ADR 0002: Native dependencies — prebuilt Z3 and a bundled SQLite oracle
 
-* Status: Accepted
+* Status: Accepted (SQL oracle section superseded by ADR 0003)
 * Date: 2026-12-01
 
 ## Context

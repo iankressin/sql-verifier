@@ -1,0 +1,161 @@
+use std::ops::Range;
+
+use miette::SourceSpan;
+use sqlparser::tokenizer::{Location, Span};
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct TextSpan {
+    pub offset: usize,
+    pub len: usize,
+}
+
+impl From<TextSpan> for SourceSpan {
+    fn from(span: TextSpan) -> Self {
+        Self::from((span.offset, span.len))
+    }
+}
+
+#[must_use]
+pub fn from_byte_range(range: Range<usize>) -> TextSpan {
+    TextSpan { offset: range.start, len: range.end.saturating_sub(range.start) }
+}
+
+#[must_use]
+pub fn from_sqlparser_span(sql: &str, span: Span) -> Option<TextSpan> {
+    if span == Span::empty() {
+        return None;
+    }
+    let start = location_to_byte_offset(sql, span.start)?;
+    let end = location_to_byte_offset(sql, span.end)?;
+    let len = end.checked_sub(start)?;
+    Some(TextSpan { offset: start, len })
+}
+
+fn location_to_byte_offset(sql: &str, target: Location) -> Option<usize> {
+    if target.line == 0 || target.column == 0 {
+        return None;
+    }
+    let mut line: u64 = 1;
+    let mut column: u64 = 1;
+    for (byte_idx, ch) in sql.char_indices() {
+        if line == target.line && column == target.column {
+            return Some(byte_idx);
+        }
+        if ch == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    if line == target.line && column == target.column {
+        return Some(sql.len());
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use miette::SourceSpan;
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::tokenizer::{Location, Span, Tokenizer};
+
+    use super::{TextSpan, from_byte_range, from_sqlparser_span};
+
+    fn slice_span(sql: &str, span: TextSpan) -> &str {
+        &sql[span.offset..span.offset + span.len]
+    }
+
+    #[test]
+    fn from_byte_range_handles_normal_empty_and_inverted_ranges() {
+        assert_eq!(from_byte_range(3..8), TextSpan { offset: 3, len: 5 });
+        assert_eq!(from_byte_range(4..4), TextSpan { offset: 4, len: 0 });
+        assert_eq!(
+            from_byte_range(std::ops::Range { start: 9, end: 2 }),
+            TextSpan { offset: 9, len: 0 }
+        );
+    }
+
+    #[test]
+    fn converts_text_span_to_miette_source_span() {
+        let span = TextSpan { offset: 12, len: 7 };
+        let source_span = SourceSpan::from(span);
+        assert_eq!(source_span.offset(), 12);
+        assert_eq!(source_span.len(), 7);
+    }
+
+    #[test]
+    fn from_sqlparser_span_rejects_empty_inverted_and_out_of_bounds_spans() {
+        let sql = "SELECT 1";
+        assert_eq!(from_sqlparser_span(sql, Span::empty()), None);
+        assert_eq!(
+            from_sqlparser_span(sql, Span::new(Location::new(0, 1), Location::new(1, 2))),
+            None
+        );
+        assert_eq!(
+            from_sqlparser_span(sql, Span::new(Location::new(1, 0), Location::new(1, 2))),
+            None
+        );
+        assert_eq!(
+            from_sqlparser_span(sql, Span::new(Location::new(1, 5), Location::new(1, 2))),
+            None
+        );
+        assert_eq!(
+            from_sqlparser_span(sql, Span::new(Location::new(1, 1), Location::new(2, 1))),
+            None
+        );
+        assert_eq!(
+            from_sqlparser_span(sql, Span::new(Location::new(1, 1), Location::new(1, 99))),
+            None
+        );
+    }
+
+    #[test]
+    fn from_sqlparser_span_maps_single_line_and_eof_locations() {
+        let sql = "SELECT 1";
+        let select_span = Span::new(Location::new(1, 1), Location::new(1, 7));
+        let select = from_sqlparser_span(sql, select_span).expect("SELECT span should resolve");
+        assert_eq!(select, TextSpan { offset: 0, len: 6 });
+        assert_eq!(slice_span(sql, select), "SELECT");
+
+        let lit_span = Span::new(Location::new(1, 8), Location::new(1, 9));
+        let lit = from_sqlparser_span(sql, lit_span).expect("EOF-terminated span should resolve");
+        assert_eq!(lit, TextSpan { offset: 7, len: 1 });
+        assert_eq!(slice_span(sql, lit), "1");
+
+        let empty_eof = Span::new(Location::new(1, 1), Location::new(1, 1));
+        assert_eq!(from_sqlparser_span("", empty_eof), Some(TextSpan { offset: 0, len: 0 }));
+    }
+
+    #[test]
+    fn from_sqlparser_span_handles_crlf_and_multibyte_utf8() {
+        let sql = "SELECT 'café', '🦀'\r\nFROM orders";
+        let tokens = Tokenizer::new(&GenericDialect, sql)
+            .tokenize_with_location()
+            .expect("SQL should tokenize");
+
+        let cafe_tok = tokens
+            .iter()
+            .find(|tok| tok.to_string() == "'café'")
+            .expect("UTF-8 string literal token should exist");
+        let cafe_span = from_sqlparser_span(sql, cafe_tok.span).expect("cafe span should resolve");
+        assert_eq!(slice_span(sql, cafe_span), "'café'");
+        assert_eq!(cafe_span.len, 7);
+
+        let crab_tok = tokens
+            .iter()
+            .find(|tok| tok.to_string() == "'🦀'")
+            .expect("emoji string literal token should exist");
+        let crab_span = from_sqlparser_span(sql, crab_tok.span).expect("emoji span should resolve");
+        assert_eq!(slice_span(sql, crab_span), "'🦀'");
+        assert_eq!(crab_span.len, 6);
+
+        let orders_tok = tokens
+            .iter()
+            .find(|tok| tok.to_string() == "orders")
+            .expect("orders identifier token should exist");
+        let orders_span = from_sqlparser_span(sql, orders_tok.span)
+            .expect("orders span after CRLF should resolve");
+        assert_eq!(slice_span(sql, orders_span), "orders");
+    }
+}
