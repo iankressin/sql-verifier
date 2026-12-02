@@ -3,7 +3,6 @@ pub mod oracle;
 
 use std::collections::BTreeMap;
 
-use fuzz::duckdb_session::DuckDbSession;
 use fuzz::r#gen::{
     FuzzCase, join_aggregate_case_strategy, join_case_strategy, single_table_case_strategy,
 };
@@ -16,7 +15,8 @@ use ir::{
     validate_plan,
 };
 use oracle::{
-    assert_bag_eq, check_schema_and_axioms, evaluate_law, execute_in_duckdb, verify_counterexample,
+    DuckDbSession, assert_bag_eq, check_schema_and_axioms, evaluate_law, execute_in_duckdb,
+    verify_counterexample,
 };
 use proptest::prelude::{BoxedStrategy, any};
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};

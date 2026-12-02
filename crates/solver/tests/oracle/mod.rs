@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use ir::{Catalog, Counterexample, Law, TableInstance, TableName, VerificationSpec};
 
 pub use bag::assert_bag_eq;
-pub use db::execute_in_duckdb;
+pub use db::{DuckDbSession, execute_in_duckdb};
 pub use error::OracleError;
 pub use eval::{check_schema_and_axioms, evaluate_law};
 
