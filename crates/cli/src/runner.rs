@@ -55,7 +55,8 @@ fn run_check(args: &CheckArgs, out: &mut dyn Write, err_out: &mut dyn Write) -> 
 }
 
 fn display_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    let display = path.to_string_lossy();
+    if cfg!(windows) { display.replace('\\', "/") } else { display.into_owned() }
 }
 
 fn write_miette_report(report: &Report, err_out: &mut dyn Write) {
