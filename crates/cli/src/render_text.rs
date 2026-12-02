@@ -183,7 +183,8 @@ mod tests {
         assert_eq!(format_cell(&CellValue::Int(-42)), "-42");
         assert_eq!(format_cell(&CellValue::Bool(true)), "true");
         assert_eq!(format_cell(&CellValue::Bool(false)), "false");
-        assert_eq!(format_cell(&CellValue::Text(String::from("alice"))), "alice");
+        assert_eq!(format_cell(&CellValue::Text(String::from("alice"))), "\"alice\"");
+        assert_eq!(format_cell(&CellValue::Text(String::from("<NULL>"))), "\"<NULL>\"");
     }
 
     #[test]
@@ -268,8 +269,8 @@ UNSUPPORTED  preserves_sum(items.price -> sum_price)  [window functions]
         assert!(rendered.contains("<NULL>"));
         assert!(rendered.contains("true"));
         assert!(rendered.contains("false"));
-        assert!(rendered.contains("ok"));
-        assert!(rendered.contains("bad"));
+        assert!(rendered.contains("\"ok\""));
+        assert!(rendered.contains("\"bad\""));
         assert!(rendered.contains("  Query output (1 row)\n  ┌"));
         for line in rendered.lines().skip(2) {
             assert!(line.starts_with("  "), "expected 2-space indent: {line:?}");

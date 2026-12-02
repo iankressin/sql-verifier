@@ -55,8 +55,11 @@ fn run_check(args: &CheckArgs, out: &mut dyn Write, err_out: &mut dyn Write) -> 
 }
 
 fn display_path(path: &Path) -> String {
-    let display = path.to_string_lossy();
-    if cfg!(windows) { display.replace('\\', "/") } else { display.into_owned() }
+    normalize_display_path(&path.to_string_lossy(), cfg!(windows))
+}
+
+fn normalize_display_path(raw: &str, is_windows: bool) -> String {
+    if is_windows { raw.replace('\\', "/") } else { raw.to_owned() }
 }
 
 fn write_miette_report(report: &Report, source_path: Option<&str>, err_out: &mut dyn Write) {
@@ -209,8 +212,8 @@ mod tests {
     use ir::{ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome};
 
     use super::{
-        FileReport, compute_exit_code, display_path, frontend_error_report, run,
-        write_miette_report, write_report,
+        FileReport, compute_exit_code, display_path, frontend_error_report, normalize_display_path,
+        run, write_miette_report, write_report,
     };
     use crate::args::{CheckArgs, Cli, Command, OutputFormat};
 
@@ -235,8 +238,12 @@ mod tests {
     #[test]
     fn display_path_normalizes_windows_backslashes_to_forward_slashes() {
         assert_eq!(
-            display_path(Path::new(r"queries\nested\check.sql")),
+            normalize_display_path(r"queries\nested\check.sql", true),
             "queries/nested/check.sql"
+        );
+        assert_eq!(
+            normalize_display_path(r"queries\nested\check.sql", false),
+            r"queries\nested\check.sql"
         );
         assert_eq!(display_path(Path::new("queries/check.sql")), "queries/check.sql");
     }

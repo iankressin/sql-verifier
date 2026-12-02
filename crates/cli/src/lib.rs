@@ -24,11 +24,9 @@ where
         Err(err) => {
             if err.use_stderr() {
                 let _ = write!(err_out, "{err}");
-            } else {
-                if let Err(write_err) = write!(out, "{err}") {
-                    let _ = writeln!(err_out, "failed to write output: {write_err}");
-                    return ExitCode::from(2);
-                }
+            } else if let Err(write_err) = write!(out, "{err}") {
+                let _ = writeln!(err_out, "failed to write output: {write_err}");
+                return ExitCode::from(2);
             }
             ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2))
         }
