@@ -195,8 +195,21 @@ fn render_join_operand(operand: &RelationalExpression) -> String {
         RelationalExpression::Join { kind, left, right, on } => {
             format!("({})", render_join(*kind, left, right, on))
         }
-        RelationalExpression::Filter { .. }
-        | RelationalExpression::Project { .. }
+        RelationalExpression::Filter { .. } => {
+            let (base, _) = collect_filters(operand);
+            match base {
+                RelationalExpression::Scan { table, alias } => {
+                    let exposed_alias = alias.as_ref().unwrap_or(table);
+                    render_subquery(operand, exposed_alias.as_str())
+                }
+                RelationalExpression::Filter { .. }
+                | RelationalExpression::Project { .. }
+                | RelationalExpression::Join { .. }
+                | RelationalExpression::Aggregate { .. }
+                | RelationalExpression::Distinct { .. } => render_subquery(operand, "__sub"),
+            }
+        }
+        RelationalExpression::Project { .. }
         | RelationalExpression::Aggregate { .. }
         | RelationalExpression::Distinct { .. } => render_subquery(operand, "__sub"),
     }

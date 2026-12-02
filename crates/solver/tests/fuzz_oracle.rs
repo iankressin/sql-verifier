@@ -446,3 +446,54 @@ fn render_sql_handles_self_join_aliases_and_distinct_nulls() {
     );
     assert_rendered_sql_matches_bag(&cat, &distinct_plan, &input_tables, &distinct_expected);
 }
+
+#[test]
+fn render_sql_preserves_filtered_join_operand_aliases() {
+    let cat = catalog(vec![
+        table_schema("t0", vec![not_null_col("id", SqlType::Int)]),
+        table_schema(
+            "t1",
+            vec![not_null_col("id", SqlType::Int), not_null_col("left_id", SqlType::Int)],
+        ),
+    ]);
+    let input_tables = inputs([
+        (
+            "t0",
+            table(
+                &["id"],
+                vec![row([("id", CellValue::Int(1))]), row([("id", CellValue::Int(2))])],
+            ),
+        ),
+        (
+            "t1",
+            table(
+                &["id", "left_id"],
+                vec![
+                    row([("id", CellValue::Int(10)), ("left_id", CellValue::Int(2))]),
+                    row([("id", CellValue::Int(11)), ("left_id", CellValue::Int(1))]),
+                ],
+            ),
+        ),
+    ]);
+    let joined = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(RelationalExpression::Filter {
+            input: Box::new(scan("t0", Some("a"))),
+            predicate: bin(BinaryOp::Gt, qcol("a", "id"), int_lit(1)),
+        }),
+        right: Box::new(RelationalExpression::Filter {
+            input: Box::new(scan("t1", Some("b"))),
+            predicate: bin(BinaryOp::Gt, qcol("b", "id"), int_lit(0)),
+        }),
+        on: bin(BinaryOp::Eq, qcol("a", "id"), qcol("b", "left_id")),
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(joined),
+        items: vec![proj_item(qcol("a", "id"), "a_id"), proj_item(qcol("b", "id"), "b_id")],
+    };
+    let expected = table(
+        &["a_id", "b_id"],
+        vec![row([("a_id", CellValue::Int(2)), ("b_id", CellValue::Int(10))])],
+    );
+    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+}
