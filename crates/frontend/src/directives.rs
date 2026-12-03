@@ -3,7 +3,7 @@ use ir::{ColumnName, Law, TableName};
 use crate::error::{ErrorSource, FrontendError};
 use crate::span::{TextSpan, from_byte_range};
 
-const HORIZONTAL_WHITESPACE: [char; 2] = [' ', '\t'];
+const SPACE_OR_TAB: [char; 2] = [' ', '\t'];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpannedLaw {
@@ -52,7 +52,9 @@ pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError>
 }
 
 enum Segment<'a> {
+    /// Whitespace, or a `--` comment whose text does not start with `@`.
     Blank,
+    /// One SQL character, or a whole quoted string literal or delimited identifier.
     Code,
     LineDirective(&'a str, TextSpan),
     BlockComment(&'a str, TextSpan),
@@ -61,20 +63,14 @@ enum Segment<'a> {
 fn next_segment(sql: &str, start: usize) -> Option<(Segment<'_>, usize)> {
     let rest = sql.get(start..)?;
     let first = rest.chars().next()?;
-    if rest.starts_with("--") {
-        return Some(line_comment(sql, start + 2));
-    }
-    if rest.starts_with("/*") {
-        return Some(block_comment(sql, start));
-    }
     let next_pos = start + first.len_utf8();
-    if first.is_whitespace() {
-        return Some((Segment::Blank, next_pos));
-    }
-    if first == '\'' || first == '"' {
-        return Some((Segment::Code, quoted_segment_end(sql, next_pos, first)));
-    }
-    Some((Segment::Code, next_pos))
+    Some(match first {
+        '-' if rest.starts_with("--") => line_comment(sql, start + 2),
+        '/' if rest.starts_with("/*") => block_comment(sql, start),
+        '\'' | '"' => (Segment::Code, quoted_segment_end(sql, next_pos, first)),
+        ch if ch.is_whitespace() => (Segment::Blank, next_pos),
+        _ => (Segment::Code, next_pos),
+    })
 }
 
 fn line_comment(sql: &str, body_start: usize) -> (Segment<'_>, usize) {
@@ -84,12 +80,12 @@ fn line_comment(sql: &str, body_start: usize) -> (Segment<'_>, usize) {
         None => (body, sql.len()),
     };
     let line = line.strip_suffix('\r').unwrap_or(line);
-    let text = line.trim_start_matches(HORIZONTAL_WHITESPACE);
+    let text = line.trim_start_matches(SPACE_OR_TAB);
     if !text.starts_with('@') {
         return (Segment::Blank, next_pos);
     }
     let offset = body_start + (line.len() - text.len());
-    let text = text.trim_end_matches(HORIZONTAL_WHITESPACE);
+    let text = text.trim_end_matches(SPACE_OR_TAB);
     (Segment::LineDirective(text, TextSpan { offset, len: text.len() }), next_pos)
 }
 
@@ -134,11 +130,8 @@ fn quoted_segment_end(sql: &str, content_start: usize, quote: char) -> usize {
 }
 
 fn names_law_or_bound(text: &str) -> bool {
-    ["@law", "@bound"].into_iter().any(|keyword| {
-        text.strip_prefix(keyword).is_some_and(|after| {
-            after.chars().next().is_none_or(|ch| ch == '(' || ch.is_whitespace())
-        })
-    })
+    let after = text.strip_prefix("@law").or_else(|| text.strip_prefix("@bound"));
+    after.is_some_and(|after| after.chars().next().is_none_or(|ch| ch == '(' || ch.is_whitespace()))
 }
 
 impl QueryDirectives {
@@ -158,10 +151,9 @@ impl QueryDirectives {
                     return Err(FrontendError::DuplicateBoundDirective { span });
                 }
                 if bound == 0 {
-                    let source = ErrorSource::Query;
                     return Err(FrontendError::InvalidBound {
                         max_bound: 0,
-                        source,
+                        source: ErrorSource::Query,
                         span: Some(span),
                     });
                 }
@@ -187,20 +179,14 @@ fn parse_law(tail: &str) -> Result<Law, String> {
         .ok_or("expected whitespace and law specification after `@law`")?;
     let mut parser = LawParser { rest: args };
     let law = match parser.bare_word() {
-        Some("unique") => parser.unique()?,
-        Some("not_null") => parser.not_null()?,
-        Some("preserves_sum") => parser.preserves_sum()?,
+        Some("unique") => parser.unique(),
+        Some("not_null") => parser.not_null(),
+        Some("preserves_sum") => parser.preserves_sum(),
         Some(other) => {
-            return Err(format!(
-                "unknown law `{other}`; expected `unique`, `not_null`, or `preserves_sum`"
-            ));
+            Err(format!("unknown law `{other}`; expected `unique`, `not_null`, or `preserves_sum`"))
         }
-        None => {
-            return Err(String::from(
-                "expected law kind (`unique`, `not_null`, or `preserves_sum`)",
-            ));
-        }
-    };
+        None => Err(String::from("expected law kind (`unique`, `not_null`, or `preserves_sum`)")),
+    }?;
     parser.skip_whitespace();
     if !parser.rest.is_empty() {
         return Err(format!("unexpected trailing token `{}`", parser.rest));
@@ -209,7 +195,7 @@ fn parse_law(tail: &str) -> Result<Law, String> {
 }
 
 fn strip_required_whitespace(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix(HORIZONTAL_WHITESPACE)?.trim_start_matches(HORIZONTAL_WHITESPACE);
+    let rest = text.strip_prefix(SPACE_OR_TAB)?.trim_start_matches(SPACE_OR_TAB);
     (!rest.is_empty()).then_some(rest)
 }
 
@@ -267,15 +253,10 @@ impl<'a> LawParser<'a> {
 
     fn eat_nulls_distinct_option(&mut self) -> bool {
         self.skip_whitespace();
-        let Some(value) = self
-            .rest
-            .strip_prefix("nulls_distinct")
-            .and_then(|after| after.trim_start_matches(HORIZONTAL_WHITESPACE).strip_prefix('='))
-        else {
-            return false;
-        };
-        self.rest = value;
-        true
+        let after_name = self.rest.strip_prefix("nulls_distinct");
+        let after_equals =
+            after_name.and_then(|after| after.trim_start_matches(SPACE_OR_TAB).strip_prefix('='));
+        self.advance(after_equals)
     }
 
     fn bool_value(&mut self) -> Result<bool, String> {
@@ -333,9 +314,11 @@ impl<'a> LawParser<'a> {
 
     fn eat(&mut self, token: &str) -> bool {
         self.skip_whitespace();
-        let Some(rest) = self.rest.strip_prefix(token) else {
-            return false;
-        };
+        self.advance(self.rest.strip_prefix(token))
+    }
+
+    fn advance(&mut self, rest: Option<&'a str>) -> bool {
+        let Some(rest) = rest else { return false };
         self.rest = rest;
         true
     }
@@ -345,6 +328,6 @@ impl<'a> LawParser<'a> {
     }
 
     fn skip_whitespace(&mut self) {
-        self.rest = self.rest.trim_start_matches(HORIZONTAL_WHITESPACE);
+        self.rest = self.rest.trim_start_matches(SPACE_OR_TAB);
     }
 }
