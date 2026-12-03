@@ -9,8 +9,8 @@ use ir::{
     TableInstance, TableName, TableSchema, VerificationSpec,
 };
 use oracle::{
-    OracleError, assert_bag_eq, check_schema_and_axioms, evaluate_law, execute_in_duckdb,
-    verify_counterexample,
+    DuckDbSession, OracleError, assert_bag_eq, check_schema_and_axioms, evaluate_law,
+    execute_in_duckdb, verify_counterexample,
 };
 
 const LEFT_JOIN_SQL: &str = concat!(
@@ -928,5 +928,81 @@ fn omitted_catalog_tables_empty_outputs_and_bag_multiplicities_work() {
     assert_eq!(
         assert_bag_eq(&expected_bag, &actual_bag),
         Err(OracleError::OutputBagMismatch { expected: expected_bag, actual: actual_bag }),
+    );
+}
+
+#[cfg(test)]
+fn assert_batch_matches_oracle(
+    session: &DuckDbSession,
+    sql: &str,
+    cat: &Catalog,
+    datasets: &[BTreeMap<TableName, TableInstance>],
+) {
+    let actuals = session.execute_batch(sql, cat, datasets).expect("session batch must succeed");
+    assert_eq!(actuals.len(), datasets.len());
+    for (dataset, actual) in datasets.iter().zip(actuals.iter()) {
+        let expected = execute_in_duckdb(sql, cat, dataset).expect("oracle must succeed");
+        assert_eq!(assert_bag_eq(&expected, actual), Ok(()));
+    }
+}
+
+#[test]
+fn duckdb_session_matches_oracle_across_batches_errors_and_catalog_changes() {
+    let session = DuckDbSession::open().expect("session must open");
+    let cat = orders_payments_catalog();
+    let o1 = row([("id", CellValue::Int(1)), ("amount", CellValue::Int(10))]);
+    let o2 = row([("id", CellValue::Int(2)), ("amount", CellValue::Int(20))]);
+    let p1 = row([("id", CellValue::Int(10)), ("order_id", CellValue::Int(1))]);
+    let p2 = row([("id", CellValue::Int(20)), ("order_id", CellValue::Int(2))]);
+
+    let empty = inputs([
+        ("orders", table(&["id", "amount"], vec![])),
+        ("payments", table(&["id", "order_id"], vec![])),
+    ]);
+    let high = inputs([
+        ("orders", table(&["id", "amount"], vec![o2])),
+        ("payments", table(&["id", "order_id"], vec![p2])),
+    ]);
+    let low_no_pay = inputs([
+        ("orders", table(&["id", "amount"], vec![o1.clone()])),
+        ("payments", table(&["id", "order_id"], vec![])),
+    ]);
+    let low_with_pay = inputs([
+        ("orders", table(&["id", "amount"], vec![o1.clone()])),
+        ("payments", table(&["id", "order_id"], vec![p1])),
+    ]);
+
+    assert_batch_matches_oracle(
+        &session,
+        LEFT_JOIN_SQL,
+        &cat,
+        &[empty.clone(), high, low_no_pay.clone(), low_with_pay],
+    );
+    assert_batch_matches_oracle(&session, LEFT_JOIN_SQL, &cat, &[empty.clone(), low_no_pay]);
+
+    let bad = inputs([(
+        "orders",
+        table(
+            &["id", "amount"],
+            vec![
+                o1.clone(),
+                row([("id", CellValue::Int(3)), ("amount", CellValue::Text(String::from("bad")))]),
+            ],
+        ),
+    )]);
+    assert!(matches!(
+        session.execute_batch(LEFT_JOIN_SQL, &cat, &[bad]),
+        Err(OracleError::CellTypeMismatch { .. })
+    ));
+    assert_batch_matches_oracle(&session, LEFT_JOIN_SQL, &cat, &[empty]);
+
+    let smaller = orders_only_catalog();
+    let only_empty = inputs([("orders", table(&["id", "amount"], vec![]))]);
+    let only_one = inputs([("orders", table(&["id", "amount"], vec![o1]))]);
+    assert_batch_matches_oracle(
+        &session,
+        "SELECT id, amount FROM orders",
+        &smaller,
+        &[only_one, only_empty],
     );
 }

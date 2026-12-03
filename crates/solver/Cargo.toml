@@ -19,6 +19,7 @@ z3.workspace = true
 [dev-dependencies]
 duckdb.workspace = true
 insta.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true
