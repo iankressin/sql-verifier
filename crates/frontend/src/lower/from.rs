@@ -35,25 +35,18 @@ pub(super) fn lower_from(
     let (mut plan, first_scope, _) = lower_table_factor(sql, &table_with_joins.relation)?;
     let mut scopes = vec![first_scope];
     for join in &table_with_joins.joins {
-        plan = lower_join(sql, plan, join, &mut scopes)?;
+        let (kind, on_expr) = join_kind_and_on(sql, join)?;
+        let (right, right_scope, scope_span) = lower_table_factor(sql, &join.relation)?;
+        if scopes.iter().any(|scope| scope.scope_name == right_scope.scope_name) {
+            let source = IrError::DuplicateTableScope(right_scope.scope_name);
+            return Err(ir_error(source, scope_span));
+        }
+        let on = lower_expr(sql, on_expr, &mut Scope::Rows)?;
+        scopes.push(right_scope);
+        plan =
+            RelationalExpression::Join { kind, left: Box::new(plan), right: Box::new(right), on };
     }
     Ok((plan, scopes))
-}
-
-fn lower_join(
-    sql: &str,
-    left: RelationalExpression,
-    join: &Join,
-    scopes: &mut Vec<TableScope>,
-) -> Result<RelationalExpression> {
-    let (kind, on_expr) = join_kind_and_on(sql, join)?;
-    let (right, right_scope, scope_span) = lower_table_factor(sql, &join.relation)?;
-    if scopes.iter().any(|scope| scope.scope_name == right_scope.scope_name) {
-        return Err(ir_error(IrError::DuplicateTableScope(right_scope.scope_name), scope_span));
-    }
-    let on = lower_expr(sql, on_expr, &mut Scope::Rows)?;
-    scopes.push(right_scope);
-    Ok(RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on })
 }
 
 fn join_kind_and_on<'a>(sql: &str, join: &'a Join) -> Result<(JoinKind, &'a Expr)> {
@@ -108,7 +101,7 @@ fn lower_table_factor(
     else {
         return Err(unsupported("non-table FROM item", factor_span));
     };
-    let modifiers = [
+    let clauses = [
         (unspanned(args.is_some()), "table-valued function"),
         (unspanned(!with_hints.is_empty()), "table hints"),
         (unspanned(version.is_some()), "table version"),
@@ -119,7 +112,7 @@ fn lower_table_factor(
         (unspanned(!index_directives.is_empty()), "index directives"),
         (unspanned(inheritance.is_some()), "table inheritance modifier"),
     ];
-    reject_first_present(sql, factor_span, modifiers)?;
+    reject_first_present(sql, factor_span, clauses)?;
 
     let table_ident = single_ident_from_object_name(sql, name, "multi-part table name")?;
     let table = TableName::new(normalize_ident(table_ident));
@@ -136,10 +129,10 @@ fn lower_table_factor(
 
 fn lower_table_alias(sql: &str, table_alias: &TableAlias) -> Result<(TableName, Option<TextSpan>)> {
     let TableAlias { explicit: _, name, columns, at } = table_alias;
-    let modifiers = [
+    let clauses = [
         (unspanned(!columns.is_empty()), "table column aliases"),
         (unspanned(at.is_some()), "table AT alias"),
     ];
-    reject_first_present(sql, sql_span(sql, table_alias.span()), modifiers)?;
+    reject_first_present(sql, sql_span(sql, table_alias.span()), clauses)?;
     Ok((TableName::new(normalize_ident(name)), sql_span(sql, name.span)))
 }

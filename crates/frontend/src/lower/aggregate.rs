@@ -187,7 +187,7 @@ fn lower_aggregate_call(sql: &str, func: &Function, func_span: Option<TextSpan>)
         FunctionArguments::None => false,
         FunctionArguments::Subquery(_) | FunctionArguments::List(_) => true,
     };
-    let modifiers = [
+    let clauses = [
         (unspanned(*uses_odbc_syntax), "ODBC function syntax"),
         (unspanned(over.is_some()), "window function (OVER)"),
         (unspanned(filter.is_some()), "aggregate FILTER clause"),
@@ -195,7 +195,7 @@ fn lower_aggregate_call(sql: &str, func: &Function, func_span: Option<TextSpan>)
         (unspanned(null_treatment.is_some()), "IGNORE/RESPECT NULLS clause"),
         (unspanned(has_parameters), "parametric function"),
     ];
-    reject_first_present(sql, func_span, modifiers)?;
+    reject_first_present(sql, func_span, clauses)?;
     let ident = single_ident_from_object_name(sql, name, "qualified function name")?;
     let lower_argument = match normalize_ident(ident).as_str() {
         "count" => lower_count_arg,
@@ -224,11 +224,11 @@ fn single_argument<'f>(
             return Err(unsupported("subquery in aggregate argument", span));
         }
     };
-    let modifiers = [
+    let clauses = [
         (unspanned(duplicate_treatment.is_some()), "aggregate DISTINCT/ALL modifier"),
         (unspanned(!clauses.is_empty()), "clause inside aggregate argument list"),
     ];
-    reject_first_present(sql, func_span, modifiers)?;
+    reject_first_present(sql, func_span, clauses)?;
     let [argument] = args.as_slice() else {
         return Err(unsupported("aggregate requires exactly one argument", func_span));
     };

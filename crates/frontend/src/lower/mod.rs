@@ -18,7 +18,7 @@ use sqlparser::tokenizer::Span;
 use crate::directives::parse_sql_directives;
 use crate::error::{ErrorSource, FrontendError};
 use crate::schema::SchemaSpec;
-use crate::span::{TextSpan, from_sqlparser_span};
+use crate::span::{TextSpan, from_sqlparser_span as sql_span};
 
 use self::aggregate::GroupScope;
 use self::expr::{Scope, column_ref, lower_aliased_expr, lower_expr};
@@ -408,10 +408,6 @@ fn single_ident_from_object_name<'n>(
         [ObjectNamePart::Identifier(ident)] => Ok(ident),
         _ => Err(unsupported(construct, sql_span(sql, name.span()))),
     }
-}
-
-fn sql_span(sql: &str, span: Span) -> Option<TextSpan> {
-    from_sqlparser_span(sql, span)
 }
 
 fn unsupported(construct: impl Into<String>, span: Option<TextSpan>) -> FrontendError {
