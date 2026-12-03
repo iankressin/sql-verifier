@@ -6,8 +6,7 @@ use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
 use crate::logic::{
-    eval_predicate, eval_scalar, expect_int_or_null, sym_is_not_distinct_from, try_and, z3_or,
-    z3_sum_ints,
+    eval_predicate, eval_scalar, sym_is_not_distinct_from, try_and, z3_or, z3_sum_ints,
 };
 use crate::sym::{SymCol, SymInputs, SymInt, SymRow, SymTable, SymVal, lookup_table};
 use crate::text_domain::TextDomain;
@@ -222,7 +221,7 @@ pub(crate) fn sum_terms(
     let zero = Int::from_i64(0);
     let (mut actives, mut terms) = (Vec::new(), Vec::new());
     for (row, member) in rows.iter().zip(members) {
-        let Some(sym_int) = expect_int_or_null(row.resolve(col_ref)?.val.clone())? else {
+        let Some(sym_int) = row.resolve(col_ref)?.val.clone().into_int()? else {
             continue;
         };
         let active = Bool::and(&[member, &sym_int.is_null.not()]);

@@ -77,6 +77,28 @@ impl SymVal {
         }
     }
 
+    /// `Ok(None)` for an untyped NULL literal, which coerces to a NULL of any type.
+    pub(crate) fn into_int(self) -> Result<Option<SymInt>> {
+        match self {
+            Self::Int(sym_int) => Ok(Some(sym_int)),
+            Self::UntypedNull => Ok(None),
+            Self::Bool(_) | Self::Text(_) => {
+                Err(SolverError::type_mismatch("INT", self.type_name()))
+            }
+        }
+    }
+
+    /// `Ok(None)` for an untyped NULL literal, which coerces to a NULL of any type.
+    pub(crate) fn into_bool(self) -> Result<Option<SymBool>> {
+        match self {
+            Self::Bool(sym_bool) => Ok(Some(sym_bool)),
+            Self::UntypedNull => Ok(None),
+            Self::Int(_) | Self::Text(_) => {
+                Err(SolverError::type_mismatch("BOOL", self.type_name()))
+            }
+        }
+    }
+
     /// Type-erases two values of the same SQL type; `Ok(None)` when either is an untyped NULL.
     pub(crate) fn typed_pair(&self, other: &Self) -> Result<Option<[Nullable<Dynamic>; 2]>> {
         let (Some(left), Some(right)) = (self.erased(), other.erased()) else {

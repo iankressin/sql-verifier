@@ -101,13 +101,8 @@ pub(crate) fn eval_predicate(
     row: &SymRow,
     text_domain: &TextDomain,
 ) -> Result<Bool> {
-    match eval_scalar(expr, row, text_domain)? {
-        SymVal::Bool(sym_bool) => Ok(is_true(&sym_bool)),
-        SymVal::UntypedNull => Ok(Bool::from_bool(false)),
-        val @ (SymVal::Int(_) | SymVal::Text(_)) => {
-            Err(SolverError::type_mismatch("BOOL", val.type_name()))
-        }
-    }
+    let predicate = eval_scalar(expr, row, text_domain)?.into_bool()?;
+    Ok(predicate.map_or_else(|| Bool::from_bool(false), |sym_bool| is_true(&sym_bool)))
 }
 
 fn eval_literal(lit: &Literal, text_domain: &TextDomain) -> Result<SymVal> {
@@ -132,7 +127,7 @@ fn eval_unary(op: UnaryOp, val: SymVal) -> Result<SymVal> {
         UnaryOp::IsNotNull => SymVal::Bool(SymBool::non_null(val.is_null_bool().not())),
         UnaryOp::Not => SymVal::Bool(kleene_not(&coerce_bool(val)?)),
         UnaryOp::Neg => {
-            let sym_int = expect_int_or_null(val)?.unwrap_or_else(SymInt::null);
+            let sym_int = val.into_int()?.unwrap_or_else(SymInt::null);
             SymVal::Int(SymInt { is_null: sym_int.is_null, val: sym_int.val.unary_minus() })
         }
     })
@@ -173,8 +168,7 @@ fn eval_int_binary<T>(
     null: fn() -> Nullable<T>,
     op: impl FnOnce(&Int, &Int) -> T,
 ) -> Result<Nullable<T>> {
-    let (Some(left_int), Some(right_int)) = (expect_int_or_null(left)?, expect_int_or_null(right)?)
-    else {
+    let (Some(left_int), Some(right_int)) = (left.into_int()?, right.into_int()?) else {
         return Ok(null());
     };
     let val = op(&left_int.val, &right_int.val);
@@ -182,23 +176,7 @@ fn eval_int_binary<T>(
 }
 
 fn coerce_bool(val: SymVal) -> Result<SymBool> {
-    match val {
-        SymVal::Bool(sym_bool) => Ok(sym_bool),
-        SymVal::UntypedNull => Ok(SymBool::null()),
-        SymVal::Int(_) | SymVal::Text(_) => {
-            Err(SolverError::type_mismatch("BOOL", val.type_name()))
-        }
-    }
-}
-
-pub(crate) fn expect_int_or_null(val: SymVal) -> Result<Option<SymInt>> {
-    match val {
-        SymVal::Int(sym_int) => Ok(Some(sym_int)),
-        SymVal::UntypedNull => Ok(None),
-        SymVal::Bool(_) | SymVal::Text(_) => {
-            Err(SolverError::type_mismatch("INT", val.type_name()))
-        }
-    }
+    Ok(val.into_bool()?.unwrap_or_else(SymBool::null))
 }
 
 #[cfg(test)]
