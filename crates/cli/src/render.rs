@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use comfy_table::{Table, presets};
-use ir::{CellValue, ColumnName, Law, LawResult, TableInstance, VerificationOutcome};
+use ir::{CellValue, ColumnName, Law, LawResult, Row, TableInstance, VerificationOutcome};
 use serde::Serialize;
 
 use crate::OutputFormat;
@@ -64,14 +64,18 @@ fn write_table(title: &str, instance: &TableInstance, out: &mut dyn Write) -> io
     if count == 0 {
         return Ok(());
     }
-    let rows = instance.rows.iter().map(|row| {
-        let cell = move |column| format_cell(row.cells.get(column).unwrap_or(&CellValue::Null));
-        instance.columns.iter().map(cell)
-    });
+    let rows = instance.rows.iter().map(|row| row_cells(row, &instance.columns));
     let mut table = Table::new();
     table.load_style(presets::UTF8_FULL).force_no_tty();
     table.set_header(instance.columns.iter().map(ColumnName::as_str)).add_rows(rows);
     table.to_string().lines().try_for_each(|line| writeln!(out, "  {line}"))
+}
+
+fn row_cells(row: &Row, columns: &[ColumnName]) -> Vec<String> {
+    columns
+        .iter()
+        .map(|column| format_cell(row.cells.get(column).unwrap_or(&CellValue::Null)))
+        .collect()
 }
 
 fn format_law(law: &Law) -> String {

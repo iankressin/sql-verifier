@@ -15,8 +15,28 @@ struct SourceFile {
     text: String,
 }
 
+#[derive(Clone, Copy)]
+enum SourceKind {
+    Schema,
+    Query,
+}
+
+impl SourceKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Schema => "schema",
+            Self::Query => "query",
+        }
+    }
+}
+
+struct PreparedFile {
+    query: String,
+    prepared: PreparedQuery,
+}
+
 pub(crate) fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, String> {
-    let schema = read_source(&args.schema, "schema")?;
+    let schema = read_source(&args.schema, SourceKind::Schema)?;
     let spec = frontend::parse_schema_toml(&schema.text)
         .map_err(|err| render_frontend_error(err, &schema))?;
     let prepare = |path: &PathBuf| prepare_query(path, &schema, &spec, args.bound);
@@ -27,10 +47,10 @@ pub(crate) fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, S
     Ok(compute_exit_code(&reports))
 }
 
-fn read_source(path: &Path, kind: &str) -> Result<SourceFile, String> {
+fn read_source(path: &Path, kind: SourceKind) -> Result<SourceFile, String> {
     let display_path = display_path(path, cfg!(windows));
     let text = fs::read_to_string(path)
-        .map_err(|err| format!("failed to read {kind} `{display_path}`: {err}"))?;
+        .map_err(|err| format!("failed to read {} `{display_path}`: {err}", kind.label()))?;
     Ok(SourceFile { display_path, text })
 }
 
@@ -39,8 +59,8 @@ fn prepare_query(
     schema: &SourceFile,
     spec: &SchemaSpec,
     bound: Option<usize>,
-) -> Result<(String, PreparedQuery), String> {
-    let query = read_source(path, "query")?;
+) -> Result<PreparedFile, String> {
+    let query = read_source(path, SourceKind::Query)?;
     let prepared = frontend::prepare_query(&query.text, spec, bound).map_err(|err| {
         let source = match err.error_source() {
             ErrorSource::Schema => schema,
@@ -48,10 +68,10 @@ fn prepare_query(
         };
         render_frontend_error(err, source)
     })?;
-    Ok((query.display_path, prepared))
+    Ok(PreparedFile { query: query.display_path, prepared })
 }
 
-fn verify_query((query, prepared): (String, PreparedQuery)) -> Result<FileReport, String> {
+fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileReport, String> {
     let results = solver::verify(&prepared.plan, &prepared.spec)
         .map_err(|err| format!("solver error for `{query}`: {err}"))?;
     Ok(FileReport { query, bound: prepared.spec.max_bound, results })
