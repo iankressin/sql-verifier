@@ -1,6 +1,6 @@
 use ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, JoinKind, ProjectionItem,
-    RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema,
+    Axiom, Catalog, ColumnName, ColumnRef, JoinKind, ProjectionItem, RelationalExpression,
+    ScalarExpression, SqlType, TableName, TableSchema,
 };
 use z3::ast::{Bool, Int};
 
@@ -12,26 +12,16 @@ use crate::text_domain::TextDomain;
 
 pub(crate) fn alloc_input_tables(catalog: &Catalog, bound: usize) -> (SymInputs, Vec<Bool>) {
     let mut constraints = Vec::new();
-    let tables = catalog
-        .tables
-        .iter()
-        .map(|(name, schema)| (name.clone(), alloc_table(name, schema, bound, &mut constraints)))
-        .collect();
+    let mut tables = SymInputs::new();
+    for (name, schema) in &catalog.tables {
+        let rows: Vec<SymRow> =
+            (0..bound).map(|row_idx| alloc_row(name, schema, row_idx, &mut constraints)).collect();
+        // Prefix-packed symmetry breaking: active rows pack to indices 0..m to avoid duplicate permutations.
+        let packed = rows.iter().zip(rows.iter().skip(1));
+        constraints.extend(packed.map(|(prev, next)| next.present.implies(&prev.present)));
+        tables.insert(name.clone(), SymTable { rows });
+    }
     (tables, constraints)
-}
-
-fn alloc_table(
-    table_name: &TableName,
-    schema: &TableSchema,
-    bound: usize,
-    constraints: &mut Vec<Bool>,
-) -> SymTable {
-    let rows: Vec<SymRow> =
-        (0..bound).map(|row_idx| alloc_row(table_name, schema, row_idx, constraints)).collect();
-    // Prefix-packed symmetry breaking: active rows pack to indices 0..m to avoid duplicate permutations.
-    let packed = rows.iter().zip(rows.iter().skip(1));
-    constraints.extend(packed.map(|(prev, next)| next.present.implies(&prev.present)));
-    SymTable { rows }
 }
 
 fn alloc_row(
@@ -44,25 +34,21 @@ fn alloc_row(
     let present = Bool::new_const(format!("{row_prefix}__present"));
     let mut cols = Vec::with_capacity(schema.columns.len());
     for col in &schema.columns {
-        let sym_col = alloc_sym_col(table_name, col, &row_prefix);
+        let col_prefix = format!("{row_prefix}__c_{}", col.name);
+        let is_null = Bool::new_const(format!("{col_prefix}__null"));
+        let val_name = format!("{col_prefix}__val");
+        let val = match col.ty {
+            SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
+            SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
+            SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
+        };
         if !col.nullable {
-            constraints.push(present.implies(sym_col.val.is_null_bool().not()));
+            constraints.push(present.implies(val.is_null_bool().not()));
         }
-        cols.push(sym_col);
+        let (qualifier, name) = (Some(table_name.clone()), col.name.clone());
+        cols.push(SymCol { qualifier, name, ty: col.ty, val });
     }
     SymRow { present, cols }
-}
-
-fn alloc_sym_col(table_name: &TableName, col: &ColumnDef, row_prefix: &str) -> SymCol {
-    let col_prefix = format!("{row_prefix}__c_{}", col.name);
-    let is_null = Bool::new_const(format!("{col_prefix}__null"));
-    let val_name = format!("{col_prefix}__val");
-    let val = match col.ty {
-        SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
-        SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
-        SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
-    };
-    SymCol { qualifier: Some(table_name.clone()), name: col.name.clone(), ty: col.ty, val }
 }
 
 pub(crate) fn encode_axioms(axioms: &[Axiom], inputs: &SymInputs) -> Result<Vec<Bool>> {
@@ -152,12 +138,22 @@ pub(crate) fn encode_rel(
         RelationalExpression::Scan { table, alias } => {
             Ok(encode_scan(lookup_table(inputs, table)?, alias.as_ref().unwrap_or(table)))
         }
-        RelationalExpression::Filter { input, predicate } => {
-            encode_filter(encode_input(input)?, predicate, text_domain)
-        }
-        RelationalExpression::Project { input, items } => {
-            encode_project(encode_input(input)?, items, text_domain)
-        }
+        RelationalExpression::Filter { input, predicate } => encode_input(input)?
+            .rows
+            .into_iter()
+            .map(|row| {
+                let pred = eval_predicate(predicate, &row, text_domain)?;
+                Ok(SymRow { present: Bool::and(&[&row.present, &pred]), cols: row.cols })
+            })
+            .collect(),
+        RelationalExpression::Project { input, items } => encode_input(input)?
+            .rows
+            .into_iter()
+            .map(|row| {
+                let cols = items.iter().map(|item| project_item(item, &row, text_domain));
+                Ok(SymRow { cols: cols.collect::<Result<_>>()?, present: row.present })
+            })
+            .collect(),
         RelationalExpression::Join { kind, left, right, on } => {
             let left_table = encode_input(left)?;
             encode_join(*kind, &left_table, &encode_input(right)?, on, text_domain)
@@ -180,48 +176,15 @@ fn encode_scan(base: &SymTable, qualifier: &TableName) -> SymTable {
         .collect()
 }
 
-fn encode_filter(
-    input: SymTable,
-    predicate: &ScalarExpression,
-    text_domain: &TextDomain,
-) -> Result<SymTable> {
-    input
-        .rows
-        .into_iter()
-        .map(|row| {
-            let pred = eval_predicate(predicate, &row, text_domain)?;
-            Ok(SymRow { present: Bool::and(&[&row.present, &pred]), cols: row.cols })
-        })
-        .collect()
-}
-
-fn encode_project(
-    input: SymTable,
-    items: &[ProjectionItem],
-    text_domain: &TextDomain,
-) -> Result<SymTable> {
-    let project_item = |item: &ProjectionItem, row: &SymRow| -> Result<SymCol> {
-        let (ty, val) = normalize_projected_val(eval_scalar(&item.expr, row, text_domain)?);
-        Ok(SymCol { qualifier: None, name: item.alias.clone(), ty, val })
-    };
-    input
-        .rows
-        .into_iter()
-        .map(|row| {
-            let cols = items.iter().map(|item| project_item(item, &row)).collect::<Result<_>>()?;
-            Ok(SymRow { present: row.present, cols })
-        })
-        .collect()
-}
-
-fn normalize_projected_val(val: SymVal) -> (SqlType, SymVal) {
-    match val {
-        SymVal::Int(_) => (SqlType::Int, val),
-        SymVal::Bool(_) => (SqlType::Bool, val),
-        SymVal::Text(_) => (SqlType::Text, val),
+fn project_item(item: &ProjectionItem, row: &SymRow, text_domain: &TextDomain) -> Result<SymCol> {
+    let (ty, val) = match eval_scalar(&item.expr, row, text_domain)? {
+        val @ SymVal::Int(_) => (SqlType::Int, val),
+        val @ SymVal::Bool(_) => (SqlType::Bool, val),
+        val @ SymVal::Text(_) => (SqlType::Text, val),
         // Bare untyped NULL in a projection defaults to nullable TEXT, matching IR validation.
         SymVal::UntypedNull => (SqlType::Text, SymVal::null_of_type(SqlType::Text)),
-    }
+    };
+    Ok(SymCol { qualifier: None, name: item.alias.clone(), ty, val })
 }
 
 fn encode_join(
@@ -244,7 +207,15 @@ fn encode_join(
             let cols = [l_row.cols.as_slice(), &r_row.cols].concat();
             let probe = SymRow { present: Bool::from_bool(true), cols };
             let cond = eval_predicate(on, &probe, text_domain)?;
-            let present = join_presence(kind, l_row, r_row, &cond, &mut match_conds);
+            let present = match kind {
+                JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, &cond]),
+                JoinKind::Left => {
+                    let matched = Bool::and(&[&r_row.present, &cond]);
+                    let present = Bool::and(&[&l_row.present, &matched]);
+                    match_conds.push(matched);
+                    present
+                }
+            };
             rows.push(SymRow { present, cols: probe.cols });
         }
         if let Some(null_cols) = &right_nulls {
@@ -254,24 +225,6 @@ fn encode_join(
         }
     }
     Ok(SymTable { rows })
-}
-
-fn join_presence(
-    kind: JoinKind,
-    l_row: &SymRow,
-    r_row: &SymRow,
-    cond: &Bool,
-    match_conds: &mut Vec<Bool>,
-) -> Bool {
-    match kind {
-        JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, cond]),
-        JoinKind::Left => {
-            let matched = Bool::and(&[&r_row.present, cond]);
-            let present = Bool::and(&[&l_row.present, &matched]);
-            match_conds.push(matched);
-            present
-        }
-    }
 }
 
 fn null_padded(cols: &[SymCol]) -> Vec<SymCol> {
