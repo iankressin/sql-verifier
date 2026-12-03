@@ -1,44 +1,35 @@
+use std::collections::BTreeMap;
+
 use ir::{ColumnName, ColumnRef, SqlType, TableName};
-use z3::ast::{Bool, Int};
+use z3::ast::{Ast, Bool, Dynamic, Int};
 
 use crate::error::SolverError;
 
 #[derive(Clone, Debug)]
-pub(crate) struct SymInt {
+pub(crate) struct Nullable<T> {
     pub(crate) is_null: Bool,
-    pub(crate) val: Int,
+    pub(crate) val: T,
+}
+
+pub(crate) type SymInt = Nullable<Int>;
+pub(crate) type SymBool = Nullable<Bool>;
+pub(crate) type SymText = Nullable<Int>;
+
+impl<T> Nullable<T> {
+    pub(crate) fn non_null(val: T) -> Self {
+        Self { is_null: Bool::from_bool(false), val }
+    }
 }
 
 impl SymInt {
-    #[must_use]
     pub(crate) fn null() -> Self {
         Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
     }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct SymBool {
-    pub(crate) is_null: Bool,
-    pub(crate) val: Bool,
 }
 
 impl SymBool {
-    #[must_use]
     pub(crate) fn null() -> Self {
         Self { is_null: Bool::from_bool(true), val: Bool::from_bool(false) }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct SymText {
-    pub(crate) is_null: Bool,
-    pub(crate) val: Int,
-}
-
-impl SymText {
-    #[must_use]
-    pub(crate) fn null() -> Self {
-        Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
     }
 }
 
@@ -50,8 +41,30 @@ pub(crate) enum SymVal {
     UntypedNull,
 }
 
+pub(crate) struct TypedPair<'a> {
+    pub(crate) left_null: &'a Bool,
+    pub(crate) right_null: &'a Bool,
+    left: Dynamic,
+    right: Dynamic,
+}
+
+impl<'a> TypedPair<'a> {
+    fn new<T: Ast>(left: &'a Nullable<T>, right: &'a Nullable<T>) -> Self {
+        let (left_val, right_val) = (Dynamic::from_ast(&left.val), Dynamic::from_ast(&right.val));
+        Self {
+            left_null: &left.is_null,
+            right_null: &right.is_null,
+            left: left_val,
+            right: right_val,
+        }
+    }
+
+    pub(crate) fn vals_eq(&self) -> Bool {
+        self.left.eq(&self.right)
+    }
+}
+
 impl SymVal {
-    #[must_use]
     pub(crate) fn null_of_type(ty: SqlType) -> Self {
         match ty {
             SqlType::Int => Self::Int(SymInt::null()),
@@ -60,23 +73,44 @@ impl SymVal {
         }
     }
 
-    #[must_use]
     pub(crate) fn is_null_bool(&self) -> Bool {
         match self {
-            Self::Int(SymInt { is_null, .. })
-            | Self::Bool(SymBool { is_null, .. })
-            | Self::Text(SymText { is_null, .. }) => is_null.clone(),
+            Self::Int(Nullable { is_null, .. })
+            | Self::Bool(Nullable { is_null, .. })
+            | Self::Text(Nullable { is_null, .. }) => is_null.clone(),
             Self::UntypedNull => Bool::from_bool(true),
         }
     }
 
-    #[must_use]
     pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Self::Int(_) => "INT",
             Self::Bool(_) => "BOOL",
             Self::Text(_) => "TEXT",
             Self::UntypedNull => "NULL",
+        }
+    }
+
+    /// Pairs two values of the same SQL type; `Ok(None)` when either is an untyped NULL literal.
+    pub(crate) fn typed_pair<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> Result<Option<TypedPair<'a>>, SolverError> {
+        match (self, other) {
+            (Self::Int(left), Self::Int(right)) | (Self::Text(left), Self::Text(right)) => {
+                Ok(Some(TypedPair::new(left, right)))
+            }
+            (Self::Bool(left), Self::Bool(right)) => Ok(Some(TypedPair::new(left, right))),
+            (
+                Self::UntypedNull,
+                Self::UntypedNull | Self::Int(_) | Self::Bool(_) | Self::Text(_),
+            )
+            | (Self::Int(_) | Self::Bool(_) | Self::Text(_), Self::UntypedNull) => Ok(None),
+            (Self::Int(_), Self::Bool(_) | Self::Text(_))
+            | (Self::Bool(_), Self::Int(_) | Self::Text(_))
+            | (Self::Text(_), Self::Int(_) | Self::Bool(_)) => {
+                Err(SolverError::type_mismatch(self.type_name(), other.type_name()))
+            }
         }
     }
 }
@@ -114,6 +148,28 @@ impl SymRow {
 #[derive(Clone, Debug)]
 pub(crate) struct SymTable {
     pub(crate) rows: Vec<SymRow>,
+}
+
+impl SymTable {
+    pub(crate) fn row_pairs(&self) -> impl Iterator<Item = (&SymRow, &SymRow)> {
+        let rows = &self.rows;
+        rows.iter().enumerate().flat_map(move |(i, a)| rows.iter().skip(i + 1).map(move |b| (a, b)))
+    }
+}
+
+impl FromIterator<SymRow> for SymTable {
+    fn from_iter<I: IntoIterator<Item = SymRow>>(rows: I) -> Self {
+        Self { rows: rows.into_iter().collect() }
+    }
+}
+
+pub(crate) type SymInputs = BTreeMap<TableName, SymTable>;
+
+pub(crate) fn lookup_table<'a>(
+    inputs: &'a SymInputs,
+    table: &TableName,
+) -> Result<&'a SymTable, SolverError> {
+    inputs.get(table).ok_or_else(|| SolverError::UnknownTable(table.clone()))
 }
 
 #[cfg(test)]

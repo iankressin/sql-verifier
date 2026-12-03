@@ -2,33 +2,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ir::{Literal, RelationalExpression, ScalarExpression};
 
+/// Text literals of a plan, sorted; a literal's index is its Z3 integer id.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TextDomain {
     literals: Vec<String>,
-    by_text: BTreeMap<String, i64>,
 }
 
 impl TextDomain {
-    #[must_use]
     pub(crate) fn from_plan(plan: &RelationalExpression) -> Self {
         let mut collected = BTreeSet::new();
         collect_plan_literals(plan, &mut collected);
-
-        let mut literals = Vec::with_capacity(collected.len());
-        let mut by_text = BTreeMap::new();
-        let mut next_id: i64 = 0;
-        for text in collected {
-            by_text.insert(text.clone(), next_id);
-            literals.push(text);
-            next_id = next_id.saturating_add(1);
-        }
-
-        Self { literals, by_text }
+        Self { literals: collected.into_iter().collect() }
     }
 
-    #[must_use]
     pub(crate) fn id_for_literal(&self, text: &str) -> Option<i64> {
-        self.by_text.get(text).copied()
+        let idx = self.literals.binary_search_by(|literal| literal.as_str().cmp(text)).ok()?;
+        i64::try_from(idx).ok()
     }
 
     pub(crate) fn decode(&self, id: i128, extras: &mut BTreeMap<i128, String>) -> String {
@@ -38,18 +27,17 @@ impl TextDomain {
         if let Some(existing) = extras.get(&id) {
             return existing.clone();
         }
-        let fresh = self.next_fresh_name(extras);
+        let fresh = self.first_unused_synthetic_name(extras);
         extras.insert(id, fresh.clone());
         fresh
     }
 
-    fn next_fresh_name(&self, extras: &BTreeMap<i128, String>) -> String {
+    fn first_unused_synthetic_name(&self, extras: &BTreeMap<i128, String>) -> String {
         let mut counter: u64 = 0;
         loop {
             let candidate = format!("s{counter}");
-            let used_by_literal = self.by_text.contains_key(&candidate);
-            let used_by_extra = extras.values().any(|existing| *existing == candidate);
-            if !used_by_literal && !used_by_extra {
+            let taken_by_extra = extras.values().any(|extra| *extra == candidate);
+            if self.id_for_literal(&candidate).is_none() && !taken_by_extra {
                 return candidate;
             }
             counter = counter.saturating_add(1);
@@ -82,21 +70,15 @@ fn collect_plan_literals(plan: &RelationalExpression, out: &mut BTreeSet<String>
 
 fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) {
     match scalar {
-        ScalarExpression::Column(_) => {}
-        ScalarExpression::Literal(literal) => collect_literal(literal, out),
+        ScalarExpression::Literal(Literal::Text(text)) => {
+            out.insert(text.clone());
+        }
+        ScalarExpression::Column(_)
+        | ScalarExpression::Literal(Literal::Null | Literal::Int(_) | Literal::Bool(_)) => {}
         ScalarExpression::Unary { expr, .. } => collect_expr_literals(expr, out),
         ScalarExpression::Binary { left, right, .. } => {
             collect_expr_literals(left, out);
             collect_expr_literals(right, out);
-        }
-    }
-}
-
-fn collect_literal(literal: &Literal, out: &mut BTreeSet<String>) {
-    match literal {
-        Literal::Null | Literal::Int(_) | Literal::Bool(_) => {}
-        Literal::Text(text) => {
-            out.insert(text.clone());
         }
     }
 }

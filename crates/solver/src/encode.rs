@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use ir::{
     Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, JoinKind, ProjectionItem,
     RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema,
@@ -8,40 +6,17 @@ use z3::ast::{Bool, Int};
 
 use crate::aggregate::{encode_aggregate, encode_distinct};
 use crate::error::SolverError;
-use crate::logic::{eval_predicate, eval_scalar, sym_is_not_distinct_from, z3_and, z3_or};
-use crate::sym::{SymBool, SymCol, SymInt, SymRow, SymTable, SymText, SymVal};
+use crate::logic::{eval_predicate, eval_scalar, sym_is_not_distinct_from, try_and, try_or, z3_or};
+use crate::sym::{Nullable, SymCol, SymInputs, SymRow, SymTable, SymVal, lookup_table};
 use crate::text_domain::TextDomain;
 
-struct ForeignKeyRef<'a> {
-    child_table: &'a TableName,
-    child_column: &'a ColumnName,
-    parent_table: &'a TableName,
-    parent_column: &'a ColumnName,
-}
-
-struct EncodeEnv<'a> {
-    inputs: &'a BTreeMap<TableName, SymTable>,
-    text_domain: &'a TextDomain,
-}
-
-struct LeftJoinContext<'a> {
-    right: &'a SymTable,
-    on: &'a ScalarExpression,
-    text_domain: &'a TextDomain,
-    right_null_cols: &'a [SymCol],
-}
-
-#[must_use]
-pub(crate) fn alloc_input_tables(
-    catalog: &Catalog,
-    bound: usize,
-) -> (BTreeMap<TableName, SymTable>, Vec<Bool>) {
-    let mut tables = BTreeMap::new();
+pub(crate) fn alloc_input_tables(catalog: &Catalog, bound: usize) -> (SymInputs, Vec<Bool>) {
     let mut constraints = Vec::new();
-    for (table_name, schema) in &catalog.tables {
-        let sym_table = alloc_table(table_name, schema, bound, &mut constraints);
-        tables.insert(table_name.clone(), sym_table);
-    }
+    let tables = catalog
+        .tables
+        .iter()
+        .map(|(name, schema)| (name.clone(), alloc_table(name, schema, bound, &mut constraints)))
+        .collect();
     (tables, constraints)
 }
 
@@ -51,14 +26,11 @@ fn alloc_table(
     bound: usize,
     constraints: &mut Vec<Bool>,
 ) -> SymTable {
-    let mut rows = Vec::with_capacity(bound);
-    for row_idx in 0..bound {
-        rows.push(alloc_row(table_name, schema, row_idx, constraints));
-    }
+    let rows: Vec<SymRow> =
+        (0..bound).map(|row_idx| alloc_row(table_name, schema, row_idx, constraints)).collect();
     // Prefix-packed symmetry breaking: active rows pack to indices 0..m to avoid duplicate permutations.
-    for (prev, next) in rows.iter().zip(rows.iter().skip(1)) {
-        constraints.push(next.present.implies(&prev.present));
-    }
+    let packed = rows.iter().zip(rows.iter().skip(1));
+    constraints.extend(packed.map(|(prev, next)| next.present.implies(&prev.present)));
     SymTable { rows }
 }
 
@@ -68,10 +40,11 @@ fn alloc_row(
     row_idx: usize,
     constraints: &mut Vec<Bool>,
 ) -> SymRow {
-    let present = Bool::new_const(format!("t_{table_name}__r{row_idx}__present"));
+    let row_prefix = format!("t_{table_name}__r{row_idx}");
+    let present = Bool::new_const(format!("{row_prefix}__present"));
     let mut cols = Vec::with_capacity(schema.columns.len());
     for col in &schema.columns {
-        let sym_col = alloc_sym_col(table_name, col, row_idx);
+        let sym_col = alloc_sym_col(table_name, col, &row_prefix);
         if !col.nullable {
             constraints.push(present.implies(sym_col.val.is_null_bool().not()));
         }
@@ -80,100 +53,75 @@ fn alloc_row(
     SymRow { present, cols }
 }
 
-fn alloc_sym_col(table_name: &TableName, col: &ColumnDef, row_idx: usize) -> SymCol {
-    let col_name = &col.name;
-    let is_null = Bool::new_const(format!("t_{table_name}__r{row_idx}__c_{col_name}__null"));
-    let val_name = format!("t_{table_name}__r{row_idx}__c_{col_name}__val");
+fn alloc_sym_col(table_name: &TableName, col: &ColumnDef, row_prefix: &str) -> SymCol {
+    let col_prefix = format!("{row_prefix}__c_{}", col.name);
+    let is_null = Bool::new_const(format!("{col_prefix}__null"));
+    let val_name = format!("{col_prefix}__val");
     let val = match col.ty {
-        SqlType::Int => SymVal::Int(SymInt { is_null, val: Int::new_const(val_name) }),
-        SqlType::Bool => SymVal::Bool(SymBool { is_null, val: Bool::new_const(val_name) }),
-        SqlType::Text => SymVal::Text(SymText { is_null, val: Int::new_const(val_name) }),
+        SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
+        SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
+        SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
     };
     SymCol { qualifier: Some(table_name.clone()), name: col.name.clone(), ty: col.ty, val }
 }
 
 pub(crate) fn encode_axioms(
     axioms: &[Axiom],
-    inputs: &BTreeMap<TableName, SymTable>,
+    inputs: &SymInputs,
 ) -> Result<Vec<Bool>, SolverError> {
-    let mut constraints = Vec::new();
-    for axiom in axioms {
-        match axiom {
-            Axiom::NotNull { table, column } => {
-                encode_not_null_axiom(table, column, inputs, &mut constraints)?;
-            }
-            Axiom::Unique { table, columns, nulls_distinct } => {
-                encode_unique_axiom(table, columns, *nulls_distinct, inputs, &mut constraints)?;
-            }
-            Axiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
-                let fk = ForeignKeyRef { child_table, child_column, parent_table, parent_column };
-                encode_fk_axiom(&fk, inputs, &mut constraints)?;
-            }
-        }
-    }
-    Ok(constraints)
+    let per_axiom = axioms.iter().map(|axiom| encode_axiom(axiom, inputs));
+    Ok(per_axiom.collect::<Result<Vec<_>, _>>()?.concat())
 }
 
-fn encode_not_null_axiom(
-    table: &TableName,
-    column: &ColumnName,
-    inputs: &BTreeMap<TableName, SymTable>,
-    constraints: &mut Vec<Bool>,
-) -> Result<(), SolverError> {
-    let sym_table = lookup_sym_table(inputs, table)?;
-    let col_ref = ColumnRef::qualified(table.clone(), column.clone());
-    for row in &sym_table.rows {
-        let sym_col = row.resolve(&col_ref)?;
-        constraints.push(row.present.implies(sym_col.val.is_null_bool().not()));
-    }
-    Ok(())
-}
-
-fn encode_unique_axiom(
-    table: &TableName,
-    columns: &[ColumnName],
-    nulls_distinct: bool,
-    inputs: &BTreeMap<TableName, SymTable>,
-    constraints: &mut Vec<Bool>,
-) -> Result<(), SolverError> {
-    let sym_table = lookup_sym_table(inputs, table)?;
-    for (i, row_i) in sym_table.rows.iter().enumerate() {
-        for row_j in sym_table.rows.iter().skip(i + 1) {
-            let both_present = Bool::and(&[&row_i.present, &row_j.present]);
-            let collide = keys_collide(row_i, row_j, columns, nulls_distinct)?;
-            constraints.push(both_present.implies(collide.not()));
+fn encode_axiom(axiom: &Axiom, inputs: &SymInputs) -> Result<Vec<Bool>, SolverError> {
+    match axiom {
+        Axiom::NotNull { table, column } => {
+            let rows = &lookup_table(inputs, table)?.rows;
+            let col_ref = ColumnRef::qualified(table.clone(), column.clone());
+            rows.iter()
+                .map(|row| Ok(row.present.implies(row.resolve(&col_ref)?.val.is_null_bool().not())))
+                .collect()
+        }
+        Axiom::Unique { table, columns, nulls_distinct } => lookup_table(inputs, table)?
+            .row_pairs()
+            .map(|(row_a, row_b)| {
+                let both_present = Bool::and(&[&row_a.present, &row_b.present]);
+                let collide = keys_collide(row_a, row_b, columns, *nulls_distinct)?;
+                Ok(both_present.implies(collide.not()))
+            })
+            .collect(),
+        Axiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
+            let child = lookup_table(inputs, child_table)?;
+            let parent = lookup_table(inputs, parent_table)?;
+            let child_ref = ColumnRef::qualified(child_table.clone(), child_column.clone());
+            let parent_ref = ColumnRef::qualified(parent_table.clone(), parent_column.clone());
+            child
+                .rows
+                .iter()
+                .map(|row| encode_fk_row(row, &child_ref, parent, &parent_ref))
+                .collect()
         }
     }
-    Ok(())
 }
 
-fn encode_fk_axiom(
-    fk: &ForeignKeyRef<'_>,
-    inputs: &BTreeMap<TableName, SymTable>,
-    constraints: &mut Vec<Bool>,
-) -> Result<(), SolverError> {
-    let child = lookup_sym_table(inputs, fk.child_table)?;
-    let parent = lookup_sym_table(inputs, fk.parent_table)?;
-    let child_ref = ColumnRef::qualified(fk.child_table.clone(), fk.child_column.clone());
-    let parent_ref = ColumnRef::qualified(fk.parent_table.clone(), fk.parent_column.clone());
-    for c_row in &child.rows {
-        let c_col = c_row.resolve(&child_ref)?;
-        let mut parent_matches = Vec::with_capacity(parent.rows.len());
-        for p_row in &parent.rows {
-            let p_col = p_row.resolve(&parent_ref)?;
-            let vals_eq = sym_values_equal(&c_col.val, &p_col.val)?;
-            parent_matches.push(Bool::and(&[
-                &p_row.present,
-                &p_col.val.is_null_bool().not(),
-                &vals_eq,
-            ]));
-        }
-        let any_parent = z3_or(&parent_matches);
-        // SQL FOREIGN KEY constraints are vacuously satisfied when the child column is NULL.
-        let child_active_non_null = Bool::and(&[&c_row.present, &c_col.val.is_null_bool().not()]);
-        constraints.push(child_active_non_null.implies(&any_parent));
-    }
-    Ok(())
+fn encode_fk_row(
+    child_row: &SymRow,
+    child_ref: &ColumnRef,
+    parent: &SymTable,
+    parent_ref: &ColumnRef,
+) -> Result<Bool, SolverError> {
+    let child_val = &child_row.resolve(child_ref)?.val;
+    let any_parent = try_or(parent.rows.iter().map(|parent_row| {
+        let parent_val = &parent_row.resolve(parent_ref)?.val;
+        let vals_eq = match child_val.typed_pair(parent_val)? {
+            Some(pair) => pair.vals_eq(),
+            None => Bool::from_bool(false),
+        };
+        Ok(Bool::and(&[&parent_row.present, &parent_val.is_null_bool().not(), &vals_eq]))
+    }))?;
+    // SQL FOREIGN KEY constraints are vacuously satisfied when the child column is NULL.
+    let child_active_non_null = Bool::and(&[&child_row.present, &child_val.is_null_bool().not()]);
+    Ok(child_active_non_null.implies(&any_parent))
 }
 
 pub(crate) fn keys_collide(
@@ -182,150 +130,57 @@ pub(crate) fn keys_collide(
     columns: &[ColumnName],
     nulls_distinct: bool,
 ) -> Result<Bool, SolverError> {
-    let mut terms = Vec::with_capacity(columns.len());
-    for column in columns {
+    try_and(columns.iter().map(|column| {
         let col_ref = ColumnRef::unqualified(column.clone());
-        let col_a = row_a.resolve(&col_ref)?;
-        let col_b = row_b.resolve(&col_ref)?;
+        let (val_a, val_b) = (&row_a.resolve(&col_ref)?.val, &row_b.resolve(&col_ref)?.val);
         // SQL UNIQUE NULLS DISTINCT prevents collision when any key column is NULL;
         // NULLS NOT DISTINCT compares each key column via IS NOT DISTINCT FROM.
-        let col_collides = if nulls_distinct {
-            sym_non_null_equal(&col_a.val, &col_b.val)?
-        } else {
-            sym_is_not_distinct_from(&col_a.val, &col_b.val)?
+        if !nulls_distinct {
+            return sym_is_not_distinct_from(val_a, val_b);
+        }
+        let Some(pair) = val_a.typed_pair(val_b)? else {
+            return Ok(Bool::from_bool(false));
         };
-        terms.push(col_collides);
-    }
-    Ok(z3_and(&terms))
-}
-
-fn sym_non_null_equal(a: &SymVal, b: &SymVal) -> Result<Bool, SolverError> {
-    match (a, b) {
-        (SymVal::Int(left), SymVal::Int(right)) => {
-            Ok(Bool::and(&[&left.is_null.not(), &right.is_null.not(), &left.val.eq(&right.val)]))
-        }
-        (SymVal::Bool(left), SymVal::Bool(right)) => {
-            Ok(Bool::and(&[&left.is_null.not(), &right.is_null.not(), &left.val.eq(&right.val)]))
-        }
-        (SymVal::Text(left), SymVal::Text(right)) => {
-            Ok(Bool::and(&[&left.is_null.not(), &right.is_null.not(), &left.val.eq(&right.val)]))
-        }
-        (
-            SymVal::UntypedNull,
-            SymVal::UntypedNull | SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_),
-        )
-        | (SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_), SymVal::UntypedNull) => {
-            Ok(Bool::from_bool(false))
-        }
-        (SymVal::Int(_), SymVal::Bool(_) | SymVal::Text(_))
-        | (SymVal::Bool(_), SymVal::Int(_) | SymVal::Text(_))
-        | (SymVal::Text(_), SymVal::Int(_) | SymVal::Bool(_)) => Err(SolverError::TypeMismatch {
-            expected: a.type_name().to_owned(),
-            actual: b.type_name().to_owned(),
-        }),
-    }
-}
-
-fn sym_values_equal(a: &SymVal, b: &SymVal) -> Result<Bool, SolverError> {
-    match (a, b) {
-        (SymVal::Int(left), SymVal::Int(right)) => Ok(left.val.eq(&right.val)),
-        (SymVal::Bool(left), SymVal::Bool(right)) => Ok(left.val.eq(&right.val)),
-        (SymVal::Text(left), SymVal::Text(right)) => Ok(left.val.eq(&right.val)),
-        (
-            SymVal::UntypedNull,
-            SymVal::UntypedNull | SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_),
-        )
-        | (SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_), SymVal::UntypedNull) => {
-            Ok(Bool::from_bool(false))
-        }
-        (SymVal::Int(_), SymVal::Bool(_) | SymVal::Text(_))
-        | (SymVal::Bool(_), SymVal::Int(_) | SymVal::Text(_))
-        | (SymVal::Text(_), SymVal::Int(_) | SymVal::Bool(_)) => Err(SolverError::TypeMismatch {
-            expected: a.type_name().to_owned(),
-            actual: b.type_name().to_owned(),
-        }),
-    }
+        Ok(Bool::and(&[&pair.left_null.not(), &pair.right_null.not(), &pair.vals_eq()]))
+    }))
 }
 
 pub(crate) fn encode_rel(
     plan: &RelationalExpression,
-    inputs: &BTreeMap<TableName, SymTable>,
+    inputs: &SymInputs,
     text_domain: &TextDomain,
 ) -> Result<SymTable, SolverError> {
-    let env = EncodeEnv { inputs, text_domain };
-    encode_rel_with_env(plan, &env)
-}
-
-fn encode_rel_with_env(
-    plan: &RelationalExpression,
-    env: &EncodeEnv<'_>,
-) -> Result<SymTable, SolverError> {
+    let encode_input = |input: &RelationalExpression| encode_rel(input, inputs, text_domain);
     match plan {
         RelationalExpression::Scan { table, alias } => {
-            encode_scan(table, alias.as_ref(), env.inputs)
+            Ok(encode_scan(lookup_table(inputs, table)?, alias.as_ref().unwrap_or(table)))
         }
         RelationalExpression::Filter { input, predicate } => {
-            let input_table = encode_rel_with_env(input, env)?;
-            encode_filter(input_table, predicate, env.text_domain)
+            encode_filter(encode_input(input)?, predicate, text_domain)
         }
         RelationalExpression::Project { input, items } => {
-            let input_table = encode_rel_with_env(input, env)?;
-            encode_project(input_table, items, env.text_domain)
+            encode_project(encode_input(input)?, items, text_domain)
         }
         RelationalExpression::Join { kind, left, right, on } => {
-            encode_join(*kind, left, right, on, env)
+            let left_table = encode_input(left)?;
+            encode_join(*kind, &left_table, &encode_input(right)?, on, text_domain)
         }
         RelationalExpression::Aggregate { input, group_by, aggregates } => {
-            let input_table = encode_rel_with_env(input, env)?;
-            encode_aggregate(&input_table, group_by, aggregates)
+            encode_aggregate(&encode_input(input)?, group_by, aggregates)
         }
-        RelationalExpression::Distinct { input } => {
-            let input_table = encode_rel_with_env(input, env)?;
-            encode_distinct(&input_table)
-        }
+        RelationalExpression::Distinct { input } => encode_distinct(&encode_input(input)?),
     }
 }
 
-fn encode_join(
-    kind: JoinKind,
-    left: &RelationalExpression,
-    right: &RelationalExpression,
-    on: &ScalarExpression,
-    env: &EncodeEnv<'_>,
-) -> Result<SymTable, SolverError> {
-    let left_table = encode_rel_with_env(left, env)?;
-    let right_table = encode_rel_with_env(right, env)?;
-    match kind {
-        JoinKind::Inner => encode_inner_join(&left_table, &right_table, on, env.text_domain),
-        JoinKind::Left => encode_left_join(&left_table, &right_table, on, env.text_domain),
-    }
-}
-
-fn encode_scan(
-    table: &TableName,
-    alias: Option<&TableName>,
-    inputs: &BTreeMap<TableName, SymTable>,
-) -> Result<SymTable, SolverError> {
-    let base = lookup_sym_table(inputs, table)?;
-    let qualifier = alias.cloned().unwrap_or_else(|| table.clone());
-    let rows = base
-        .rows
+fn encode_scan(base: &SymTable, qualifier: &TableName) -> SymTable {
+    let requalify = |col: &SymCol| SymCol { qualifier: Some(qualifier.clone()), ..col.clone() };
+    base.rows
         .iter()
-        .map(|row| {
-            let cols = row
-                .cols
-                .iter()
-                .map(|col| SymCol {
-                    qualifier: Some(qualifier.clone()),
-                    name: col.name.clone(),
-                    ty: col.ty,
-                    val: col.val.clone(),
-                })
-                .collect();
-            SymRow { present: row.present.clone(), cols }
+        .map(|row| SymRow {
+            present: row.present.clone(),
+            cols: row.cols.iter().map(requalify).collect(),
         })
-        .collect();
-    Ok(SymTable { rows })
+        .collect()
 }
 
 fn encode_filter(
@@ -333,13 +188,14 @@ fn encode_filter(
     predicate: &ScalarExpression,
     text_domain: &TextDomain,
 ) -> Result<SymTable, SolverError> {
-    let mut rows = Vec::with_capacity(input.rows.len());
-    for row in input.rows {
-        let pred = eval_predicate(predicate, &row, text_domain)?;
-        let present = Bool::and(&[&row.present, &pred]);
-        rows.push(SymRow { present, cols: row.cols });
-    }
-    Ok(SymTable { rows })
+    input
+        .rows
+        .into_iter()
+        .map(|row| {
+            let pred = eval_predicate(predicate, &row, text_domain)?;
+            Ok(SymRow { present: Bool::and(&[&row.present, &pred]), cols: row.cols })
+        })
+        .collect()
 }
 
 fn encode_project(
@@ -347,17 +203,19 @@ fn encode_project(
     items: &[ProjectionItem],
     text_domain: &TextDomain,
 ) -> Result<SymTable, SolverError> {
-    let mut rows = Vec::with_capacity(input.rows.len());
-    for row in input.rows {
-        let mut cols = Vec::with_capacity(items.len());
-        for item in items {
-            let raw_val = eval_scalar(&item.expr, &row, text_domain)?;
-            let (ty, val) = normalize_projected_val(raw_val);
-            cols.push(SymCol { qualifier: None, name: item.alias.clone(), ty, val });
-        }
-        rows.push(SymRow { present: row.present, cols });
-    }
-    Ok(SymTable { rows })
+    let project_item = |item: &ProjectionItem, row: &SymRow| -> Result<SymCol, SolverError> {
+        let (ty, val) = normalize_projected_val(eval_scalar(&item.expr, row, text_domain)?);
+        Ok(SymCol { qualifier: None, name: item.alias.clone(), ty, val })
+    };
+    input
+        .rows
+        .into_iter()
+        .map(|row| {
+            let cols =
+                items.iter().map(|item| project_item(item, &row)).collect::<Result<_, _>>()?;
+            Ok(SymRow { present: row.present, cols })
+        })
+        .collect()
 }
 
 fn normalize_projected_val(val: SymVal) -> (SqlType, SymVal) {
@@ -370,87 +228,58 @@ fn normalize_projected_val(val: SymVal) -> (SqlType, SymVal) {
     }
 }
 
-fn encode_inner_join(
+fn encode_join(
+    kind: JoinKind,
     left: &SymTable,
     right: &SymTable,
     on: &ScalarExpression,
     text_domain: &TextDomain,
 ) -> Result<SymTable, SolverError> {
-    let mut rows = Vec::with_capacity(left.rows.len().saturating_mul(right.rows.len()));
+    let right_nulls = match kind {
+        JoinKind::Inner => None,
+        JoinKind::Left => {
+            Some(right.rows.first().map_or_else(Vec::new, |row| null_padded(&row.cols)))
+        }
+    };
+    let mut rows = Vec::new();
     for l_row in &left.rows {
+        let mut match_conds = Vec::with_capacity(right.rows.len());
         for r_row in &right.rows {
-            let cols = combine_cols(&l_row.cols, &r_row.cols);
+            let cols = [l_row.cols.as_slice(), &r_row.cols].concat();
             let probe = SymRow { present: Bool::from_bool(true), cols };
             let cond = eval_predicate(on, &probe, text_domain)?;
-            let present = Bool::and(&[&l_row.present, &r_row.present, &cond]);
+            let present = join_presence(kind, l_row, r_row, &cond, &mut match_conds);
             rows.push(SymRow { present, cols: probe.cols });
+        }
+        if let Some(null_cols) = &right_nulls {
+            // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
+            let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
+            rows.push(SymRow { present, cols: [l_row.cols.as_slice(), null_cols].concat() });
         }
     }
     Ok(SymTable { rows })
 }
 
-fn encode_left_join(
-    left: &SymTable,
-    right: &SymTable,
-    on: &ScalarExpression,
-    text_domain: &TextDomain,
-) -> Result<SymTable, SolverError> {
-    let right_null_cols = right.rows.first().map_or_else(Vec::new, |r| null_padded_cols(&r.cols));
-    let ctx = LeftJoinContext { right, on, text_domain, right_null_cols: &right_null_cols };
-    let per_left = right.rows.len().saturating_add(1);
-    let mut rows = Vec::with_capacity(left.rows.len().saturating_mul(per_left));
-    for l_row in &left.rows {
-        encode_left_join_row(l_row, &ctx, &mut rows)?;
-    }
-    Ok(SymTable { rows })
-}
-
-fn encode_left_join_row(
+fn join_presence(
+    kind: JoinKind,
     l_row: &SymRow,
-    ctx: &LeftJoinContext<'_>,
-    out_rows: &mut Vec<SymRow>,
-) -> Result<(), SolverError> {
-    let mut match_conds = Vec::with_capacity(ctx.right.rows.len());
-    for r_row in &ctx.right.rows {
-        let cols = combine_cols(&l_row.cols, &r_row.cols);
-        let probe = SymRow { present: Bool::from_bool(true), cols };
-        let cond = eval_predicate(ctx.on, &probe, ctx.text_domain)?;
-        let matched = Bool::and(&[&r_row.present, &cond]);
-        match_conds.push(matched.clone());
-        out_rows.push(SymRow { present: Bool::and(&[&l_row.present, &matched]), cols: probe.cols });
+    r_row: &SymRow,
+    cond: &Bool,
+    match_conds: &mut Vec<Bool>,
+) -> Bool {
+    match kind {
+        JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, cond]),
+        JoinKind::Left => {
+            let matched = Bool::and(&[&r_row.present, cond]);
+            let present = Bool::and(&[&l_row.present, &matched]);
+            match_conds.push(matched);
+            present
+        }
     }
-    // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
-    let any_match = z3_or(&match_conds);
-    let fallback_present = Bool::and(&[&l_row.present, &any_match.not()]);
-    let fallback_cols = combine_cols(&l_row.cols, ctx.right_null_cols);
-    out_rows.push(SymRow { present: fallback_present, cols: fallback_cols });
-    Ok(())
 }
 
-fn combine_cols(left: &[SymCol], right: &[SymCol]) -> Vec<SymCol> {
-    let mut cols = Vec::with_capacity(left.len().saturating_add(right.len()));
-    cols.extend(left.iter().cloned());
-    cols.extend(right.iter().cloned());
-    cols
-}
-
-fn null_padded_cols(right_cols: &[SymCol]) -> Vec<SymCol> {
-    right_cols
-        .iter()
-        .map(|col| SymCol {
-            qualifier: col.qualifier.clone(),
-            name: col.name.clone(),
-            ty: col.ty,
-            val: SymVal::null_of_type(col.ty),
-        })
-        .collect()
-}
-
-fn lookup_sym_table<'a>(
-    inputs: &'a BTreeMap<TableName, SymTable>,
-    table: &TableName,
-) -> Result<&'a SymTable, SolverError> {
-    inputs.get(table).ok_or_else(|| SolverError::UnknownTable(table.clone()))
+fn null_padded(cols: &[SymCol]) -> Vec<SymCol> {
+    cols.iter().map(|col| SymCol { val: SymVal::null_of_type(col.ty), ..col.clone() }).collect()
 }
 
 #[cfg(test)]

@@ -1,88 +1,43 @@
-use std::collections::BTreeMap;
-
-use ir::{ColumnName, ColumnRef, Law, TableName};
+use ir::{ColumnName, ColumnRef, Law};
 use z3::ast::{Bool, Int};
 
+use crate::aggregate::sum_terms;
 use crate::encode::keys_collide;
 use crate::error::SolverError;
-use crate::logic::{z3_or, z3_sum_ints};
-use crate::sym::{SymTable, SymVal};
+use crate::logic::{try_or, z3_sum_ints};
+use crate::sym::{SymInputs, SymTable, lookup_table};
 
 pub(crate) fn encode_law_violation(
     law: &Law,
-    inputs: &BTreeMap<TableName, SymTable>,
+    inputs: &SymInputs,
     output: &SymTable,
 ) -> Result<Bool, SolverError> {
     match law {
-        Law::NotNull { column } => encode_not_null_violation(output, column),
+        Law::NotNull { column } => {
+            let col_ref = ColumnRef::unqualified(column.clone());
+            try_or(output.rows.iter().map(|row| {
+                Ok(Bool::and(&[&row.present, &row.resolve(&col_ref)?.val.is_null_bool()]))
+            }))
+        }
         Law::Unique { columns, nulls_distinct } => {
-            encode_unique_violation(output, columns, *nulls_distinct)
+            try_or(output.row_pairs().map(|(row_a, row_b)| {
+                let collide = keys_collide(row_a, row_b, columns, *nulls_distinct)?;
+                Ok(Bool::and(&[&row_a.present, &row_b.present, &collide]))
+            }))
         }
         Law::PreservesSum { input_table, input_column, output_column } => {
-            encode_preserves_sum_violation(inputs, output, input_table, input_column, output_column)
+            let in_total = coalesced_sum(lookup_table(inputs, input_table)?, input_column)?;
+            let out_total = coalesced_sum(output, output_column)?;
+            Ok(in_total.eq(&out_total).not())
         }
     }
 }
 
-fn encode_not_null_violation(output: &SymTable, column: &ColumnName) -> Result<Bool, SolverError> {
+// SQL SUM ignores NULLs; PreservesSum compares COALESCE(SUM(col), 0) across input and output.
+fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<Int, SolverError> {
+    let presents: Vec<Bool> = table.rows.iter().map(|row| row.present.clone()).collect();
     let col_ref = ColumnRef::unqualified(column.clone());
-    let mut terms = Vec::with_capacity(output.rows.len());
-    for row in &output.rows {
-        let sym_col = row.resolve(&col_ref)?;
-        terms.push(Bool::and(&[&row.present, &sym_col.val.is_null_bool()]));
-    }
-    Ok(z3_or(&terms))
-}
-
-fn encode_unique_violation(
-    output: &SymTable,
-    columns: &[ColumnName],
-    nulls_distinct: bool,
-) -> Result<Bool, SolverError> {
-    let mut terms = Vec::new();
-    for (i, row_i) in output.rows.iter().enumerate() {
-        for row_j in output.rows.iter().skip(i + 1) {
-            let collide = keys_collide(row_i, row_j, columns, nulls_distinct)?;
-            terms.push(Bool::and(&[&row_i.present, &row_j.present, &collide]));
-        }
-    }
-    Ok(z3_or(&terms))
-}
-
-fn encode_preserves_sum_violation(
-    inputs: &BTreeMap<TableName, SymTable>,
-    output: &SymTable,
-    input_table: &TableName,
-    input_column: &ColumnName,
-    output_column: &ColumnName,
-) -> Result<Bool, SolverError> {
-    let in_table =
-        inputs.get(input_table).ok_or_else(|| SolverError::UnknownTable(input_table.clone()))?;
-    let in_total = coalesced_table_sum(in_table, input_column)?;
-    let out_total = coalesced_table_sum(output, output_column)?;
-    Ok(in_total.eq(&out_total).not())
-}
-
-fn coalesced_table_sum(table: &SymTable, column: &ColumnName) -> Result<Int, SolverError> {
-    let col_ref = ColumnRef::unqualified(column.clone());
-    let zero = Int::from_i64(0);
-    let mut terms = Vec::with_capacity(table.rows.len());
-    // SQL SUM ignores NULLs; PreservesSum compares COALESCE(SUM(col), 0) across input and output.
-    for row in &table.rows {
-        let sym_col = row.resolve(&col_ref)?;
-        match &sym_col.val {
-            SymVal::Int(sym_int) => {
-                let active = Bool::and(&[&row.present, &sym_int.is_null.not()]);
-                terms.push(active.ite(&sym_int.val, &zero));
-            }
-            SymVal::Bool(_) | SymVal::Text(_) | SymVal::UntypedNull => {
-                return Err(SolverError::TypeMismatch {
-                    expected: String::from("INT"),
-                    actual: sym_col.val.type_name().to_owned(),
-                });
-            }
-        }
-    }
+    let (_, terms) = sum_terms(&table.rows, &presents, &col_ref)?;
     Ok(z3_sum_ints(&terms))
 }
 

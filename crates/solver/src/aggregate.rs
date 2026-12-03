@@ -2,24 +2,22 @@ use ir::{AggOp, AggregateExpression, ColumnRef, SqlType};
 use z3::ast::{Bool, Int};
 
 use crate::error::SolverError;
-use crate::logic::{sym_is_not_distinct_from, z3_and, z3_or, z3_sum_ints};
+use crate::logic::{sym_is_not_distinct_from, try_and, z3_or, z3_sum_ints};
 use crate::sym::{SymCol, SymInt, SymRow, SymTable, SymVal};
 
 pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable, SolverError> {
-    let mut rows = Vec::with_capacity(input.rows.len());
-    for (idx, row_i) in input.rows.iter().enumerate() {
-        let prior = input.rows.get(..idx).unwrap_or_default();
-        let mut not_duplicate_terms = Vec::with_capacity(prior.len());
-        for row_j in prior {
+    let rows = &input.rows;
+    rows.iter()
+        .enumerate()
+        .map(|(idx, row)| {
             // SQL DISTINCT compares tuples via IS NOT DISTINCT FROM so NULLs deduplicate together.
-            let dup_ij = Bool::and(&[&row_j.present, &rows_not_distinct(row_j, row_i)?]);
-            not_duplicate_terms.push(dup_ij.not());
-        }
-        let is_first = z3_and(&not_duplicate_terms);
-        let present = Bool::and(&[&row_i.present, &is_first]);
-        rows.push(SymRow { present, cols: row_i.cols.clone() });
-    }
-    Ok(SymTable { rows })
+            let is_first = no_earlier_match(rows.get(..idx).unwrap_or_default(), row, |a, b| {
+                rows_not_distinct(a, b)
+            })?;
+            let present = Bool::and(&[&row.present, &is_first]);
+            Ok(SymRow { present, cols: row.cols.clone() })
+        })
+        .collect()
 }
 
 pub(crate) fn encode_aggregate(
@@ -28,112 +26,66 @@ pub(crate) fn encode_aggregate(
     aggregates: &[AggregateExpression],
 ) -> Result<SymTable, SolverError> {
     if group_by.is_empty() {
-        return encode_ungrouped_aggregate(input, aggregates);
+        // SQL ungrouped aggregation always emits one row even when the input relation is empty.
+        let members: Vec<Bool> = input.rows.iter().map(|row| row.present.clone()).collect();
+        let cols = eval_aggregates(&input.rows, &members, aggregates)?;
+        return Ok(SymTable { rows: vec![SymRow { present: Bool::from_bool(true), cols }] });
     }
-    encode_grouped_aggregate(input, group_by, aggregates)
+    let same_group = |a: &SymRow, b: &SymRow| group_keys_match(a, b, group_by);
+    let rows = &input.rows;
+    rows.iter()
+        .enumerate()
+        .map(|(idx, rep)| {
+            let is_first = no_earlier_match(rows.get(..idx).unwrap_or_default(), rep, same_group)?;
+            let present = Bool::and(&[&rep.present, &is_first]);
+            let group = rows.get(idx..).unwrap_or_default();
+            let members = std::iter::once(Ok(rep.present.clone()))
+                .chain(
+                    group
+                        .iter()
+                        .skip(1)
+                        .map(|row| Ok(Bool::and(&[&row.present, &same_group(row, rep)?]))),
+                )
+                .collect::<Result<Vec<_>, SolverError>>()?;
+            let mut cols = group_by
+                .iter()
+                .map(|col| rep.resolve(col).cloned())
+                .collect::<Result<Vec<_>, _>>()?;
+            cols.extend(eval_aggregates(group, &members, aggregates)?);
+            Ok(SymRow { present, cols })
+        })
+        .collect()
 }
 
-fn encode_ungrouped_aggregate(
-    input: &SymTable,
-    aggregates: &[AggregateExpression],
-) -> Result<SymTable, SolverError> {
-    // SQL ungrouped aggregation always emits one row even when the input relation is empty.
-    let members: Vec<Bool> = input.rows.iter().map(|row| row.present.clone()).collect();
-    let cols = eval_aggregates(&input.rows, &members, aggregates)?;
-    Ok(SymTable { rows: vec![SymRow { present: Bool::from_bool(true), cols }] })
-}
-
-fn encode_grouped_aggregate(
-    input: &SymTable,
-    group_by: &[ColumnRef],
-    aggregates: &[AggregateExpression],
-) -> Result<SymTable, SolverError> {
-    if input.rows.is_empty() {
-        return Ok(SymTable { rows: Vec::new() });
-    }
-    let mut rows = Vec::with_capacity(input.rows.len());
-    for (idx, row_i) in input.rows.iter().enumerate() {
-        let prior = input.rows.get(..idx).unwrap_or_default();
-        let is_first = is_first_group_representative(prior, row_i, group_by)?;
-        let present = Bool::and(&[&row_i.present, &is_first]);
-        let tail = input.rows.get(idx..).unwrap_or_default();
-        let members = group_membership_mask(row_i, tail, group_by)?;
-        let cols = build_group_output_cols(row_i, group_by, tail, &members, aggregates)?;
-        rows.push(SymRow { present, cols });
-    }
-    Ok(SymTable { rows })
-}
-
-fn is_first_group_representative(
-    prior: &[SymRow],
-    row_i: &SymRow,
-    group_by: &[ColumnRef],
+fn no_earlier_match(
+    earlier: &[SymRow],
+    row: &SymRow,
+    same: impl Fn(&SymRow, &SymRow) -> Result<Bool, SolverError>,
 ) -> Result<Bool, SolverError> {
-    let mut not_prior_match = Vec::with_capacity(prior.len());
-    for row_j in prior {
-        let same_group = group_keys_match(row_j, row_i, group_by)?;
-        let dup = Bool::and(&[&row_j.present, &same_group]);
-        not_prior_match.push(dup.not());
-    }
-    Ok(z3_and(&not_prior_match))
-}
-
-fn group_membership_mask(
-    rep: &SymRow,
-    tail: &[SymRow],
-    group_by: &[ColumnRef],
-) -> Result<Vec<Bool>, SolverError> {
-    let mut members = Vec::with_capacity(tail.len());
-    members.push(rep.present.clone());
-    for row_k in tail.iter().skip(1) {
-        let same_group = group_keys_match(row_k, rep, group_by)?;
-        members.push(Bool::and(&[&row_k.present, &same_group]));
-    }
-    Ok(members)
-}
-
-fn build_group_output_cols(
-    rep: &SymRow,
-    group_by: &[ColumnRef],
-    tail: &[SymRow],
-    members: &[Bool],
-    aggregates: &[AggregateExpression],
-) -> Result<Vec<SymCol>, SolverError> {
-    let mut cols = Vec::with_capacity(group_by.len().saturating_add(aggregates.len()));
-    for col_ref in group_by {
-        cols.push(rep.resolve(col_ref)?.clone());
-    }
-    cols.extend(eval_aggregates(tail, members, aggregates)?);
-    Ok(cols)
+    try_and(earlier.iter().map(|prior| Ok(Bool::and(&[&prior.present, &same(prior, row)?]).not())))
 }
 
 fn rows_not_distinct(left: &SymRow, right: &SymRow) -> Result<Bool, SolverError> {
     if left.cols.len() != right.cols.len() {
-        return Err(SolverError::TypeMismatch {
-            expected: format!("{} columns", left.cols.len()),
-            actual: format!("{} columns", right.cols.len()),
-        });
+        return Err(SolverError::type_mismatch(
+            &format!("{} columns", left.cols.len()),
+            &format!("{} columns", right.cols.len()),
+        ));
     }
-    let mut terms = Vec::with_capacity(left.cols.len());
-    for (left_col, right_col) in left.cols.iter().zip(&right.cols) {
-        terms.push(sym_is_not_distinct_from(&left_col.val, &right_col.val)?);
-    }
-    Ok(z3_and(&terms))
+    try_and(
+        left.cols.iter().zip(&right.cols).map(|(l, r)| sym_is_not_distinct_from(&l.val, &r.val)),
+    )
 }
 
+// SQL GROUP BY treats NULL keys as equal via IS NOT DISTINCT FROM.
 fn group_keys_match(
     left: &SymRow,
     right: &SymRow,
     group_by: &[ColumnRef],
 ) -> Result<Bool, SolverError> {
-    // SQL GROUP BY treats NULL keys as equal via IS NOT DISTINCT FROM.
-    let mut terms = Vec::with_capacity(group_by.len());
-    for col_ref in group_by {
-        let left_col = left.resolve(col_ref)?;
-        let right_col = right.resolve(col_ref)?;
-        terms.push(sym_is_not_distinct_from(&left_col.val, &right_col.val)?);
-    }
-    Ok(z3_and(&terms))
+    try_and(group_by.iter().map(|col_ref| {
+        sym_is_not_distinct_from(&left.resolve(col_ref)?.val, &right.resolve(col_ref)?.val)
+    }))
 }
 
 fn eval_aggregates(
@@ -141,51 +93,47 @@ fn eval_aggregates(
     members: &[Bool],
     aggregates: &[AggregateExpression],
 ) -> Result<Vec<SymCol>, SolverError> {
-    let mut cols = Vec::with_capacity(aggregates.len());
-    for agg in aggregates {
-        let sym_int = eval_aggregate_op(rows, members, &agg.op)?;
-        cols.push(SymCol {
-            qualifier: None,
-            name: agg.alias.clone(),
-            ty: SqlType::Int,
-            val: SymVal::Int(sym_int),
-        });
-    }
-    Ok(cols)
+    aggregates
+        .iter()
+        .map(|agg| {
+            let sym_int = match &agg.op {
+                AggOp::CountStar => count_where(rows, members, |_, member| Ok(member.clone()))?,
+                AggOp::CountColumn(col_ref) => count_where(rows, members, |row, member| {
+                    Ok(Bool::and(&[member, &row.resolve(col_ref)?.val.is_null_bool().not()]))
+                })?,
+                AggOp::Sum(col_ref) => {
+                    let (actives, terms) = sum_terms(rows, members, col_ref)?;
+                    // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
+                    SymInt { is_null: z3_or(&actives).not(), val: z3_sum_ints(&terms) }
+                }
+            };
+            let val = SymVal::Int(sym_int);
+            Ok(SymCol { qualifier: None, name: agg.alias.clone(), ty: SqlType::Int, val })
+        })
+        .collect()
 }
 
-fn eval_aggregate_op(rows: &[SymRow], members: &[Bool], op: &AggOp) -> Result<SymInt, SolverError> {
-    match op {
-        AggOp::CountStar => Ok(eval_count_star(members)),
-        AggOp::CountColumn(col_ref) => eval_count_column(rows, members, col_ref),
-        AggOp::Sum(col_ref) => eval_sum(rows, members, col_ref),
-    }
-}
-
-fn eval_count_star(members: &[Bool]) -> SymInt {
-    let zero = Int::from_i64(0);
-    let one = Int::from_i64(1);
-    let terms: Vec<Int> = members.iter().map(|member| member.ite(&one, &zero)).collect();
-    SymInt { is_null: Bool::from_bool(false), val: z3_sum_ints(&terms) }
-}
-
-fn eval_count_column(
+fn count_where(
     rows: &[SymRow],
     members: &[Bool],
-    col_ref: &ColumnRef,
+    counted: impl Fn(&SymRow, &Bool) -> Result<Bool, SolverError>,
 ) -> Result<SymInt, SolverError> {
     let zero = Int::from_i64(0);
     let one = Int::from_i64(1);
-    let mut terms = Vec::with_capacity(rows.len());
-    for (row, member) in rows.iter().zip(members) {
-        let col = row.resolve(col_ref)?;
-        let active = Bool::and(&[member, &col.val.is_null_bool().not()]);
-        terms.push(active.ite(&one, &zero));
-    }
-    Ok(SymInt { is_null: Bool::from_bool(false), val: z3_sum_ints(&terms) })
+    let terms = rows
+        .iter()
+        .zip(members)
+        .map(|(row, member)| Ok(counted(row, member)?.ite(&one, &zero)))
+        .collect::<Result<Vec<_>, SolverError>>()?;
+    Ok(SymInt::non_null(z3_sum_ints(&terms)))
 }
 
-fn eval_sum(rows: &[SymRow], members: &[Bool], col_ref: &ColumnRef) -> Result<SymInt, SolverError> {
+/// Per-row `(contributes, contribution)` terms of `SUM(col_ref)` over the `members` rows.
+pub(crate) fn sum_terms(
+    rows: &[SymRow],
+    members: &[Bool],
+    col_ref: &ColumnRef,
+) -> Result<(Vec<Bool>, Vec<Int>), SolverError> {
     let zero = Int::from_i64(0);
     let mut actives = Vec::with_capacity(rows.len());
     let mut terms = Vec::with_capacity(rows.len());
@@ -199,15 +147,11 @@ fn eval_sum(rows: &[SymRow], members: &[Bool], col_ref: &ColumnRef) -> Result<Sy
             }
             SymVal::UntypedNull => {}
             SymVal::Bool(_) | SymVal::Text(_) => {
-                return Err(SolverError::TypeMismatch {
-                    expected: String::from("INT"),
-                    actual: col.val.type_name().to_owned(),
-                });
+                return Err(SolverError::type_mismatch("INT", col.val.type_name()));
             }
         }
     }
-    // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-    Ok(SymInt { is_null: z3_or(&actives).not(), val: z3_sum_ints(&terms) })
+    Ok((actives, terms))
 }
 
 #[cfg(test)]

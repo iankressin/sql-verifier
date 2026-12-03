@@ -30,6 +30,12 @@ pub enum SolverError {
     SolverUnknown { reason: String },
 }
 
+impl SolverError {
+    pub(crate) fn type_mismatch(expected: &str, actual: &str) -> Self {
+        Self::TypeMismatch { expected: expected.to_owned(), actual: actual.to_owned() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
