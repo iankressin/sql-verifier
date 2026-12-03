@@ -23,24 +23,17 @@ pub struct OutputSchema {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum ExpressionType {
-    Typed(SqlType),
-    UntypedNull,
-}
-
-impl ExpressionType {
-    fn as_sql_type(self) -> Option<SqlType> {
-        match self {
-            Self::Typed(ty) => Some(ty),
-            Self::UntypedNull => None,
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-struct TypedExpression {
-    ty: ExpressionType,
+struct Typed {
+    ty: Option<SqlType>,
     nullable: bool,
+}
+
+impl Typed {
+    const UNTYPED_NULL: Self = Self { ty: None, nullable: true };
+
+    fn known(ty: SqlType, nullable: bool) -> Self {
+        Self { ty: Some(ty), nullable }
+    }
 }
 
 /// # Errors
@@ -59,8 +52,7 @@ pub fn validate_plan(
             Ok(input_schema)
         }
         RelationalExpression::Project { input, items } => {
-            let input_schema = validate_plan(catalog, input)?;
-            validate_project(&input_schema, items)
+            validate_project(&validate_plan(catalog, input)?, items)
         }
         RelationalExpression::Join { kind, left, right, on } => {
             let left_schema = validate_plan(catalog, left)?;
@@ -68,8 +60,7 @@ pub fn validate_plan(
             validate_join(*kind, left_schema, right_schema, on)
         }
         RelationalExpression::Aggregate { input, group_by, aggregates } => {
-            let input_schema = validate_plan(catalog, input)?;
-            validate_aggregate(&input_schema, group_by, aggregates)
+            validate_aggregate(&validate_plan(catalog, input)?, group_by, aggregates)
         }
         RelationalExpression::Distinct { input } => validate_plan(catalog, input),
     }
@@ -81,16 +72,9 @@ pub fn validate_spec(spec: &VerificationSpec, output: &OutputSchema) -> Result<(
     if spec.max_bound == 0 {
         return Err(IrError::InvalidBound { max_bound: 0 });
     }
-    for table_schema in spec.catalog.tables.values() {
-        validate_table_columns(table_schema)?;
-    }
-    for axiom in &spec.axioms {
-        validate_axiom(&spec.catalog, axiom)?;
-    }
-    for law in &spec.laws {
-        validate_law(&spec.catalog, output, law)?;
-    }
-    Ok(())
+    spec.catalog.tables.values().try_for_each(validate_table_columns)?;
+    spec.axioms.iter().try_for_each(|axiom| validate_axiom(&spec.catalog, axiom))?;
+    spec.laws.iter().try_for_each(|law| validate_law(&spec.catalog, output, law))
 }
 
 fn validate_scan(
@@ -100,7 +84,7 @@ fn validate_scan(
 ) -> Result<OutputSchema, IrError> {
     let table_schema = lookup_table(catalog, table)?;
     validate_table_columns(table_schema)?;
-    let qualifier = alias.cloned().unwrap_or_else(|| table.clone());
+    let qualifier = alias.unwrap_or(table);
     let columns = table_schema
         .columns
         .iter()
@@ -116,32 +100,27 @@ fn validate_scan(
 
 fn validate_join(
     kind: JoinKind,
-    left_schema: OutputSchema,
-    right_schema: OutputSchema,
+    left: OutputSchema,
+    right: OutputSchema,
     on: &ScalarExpression,
 ) -> Result<OutputSchema, IrError> {
     let left_qualifiers: BTreeSet<&TableName> =
-        left_schema.columns.iter().filter_map(|col| col.qualifier.as_ref()).collect();
-    for col in &right_schema.columns {
-        if let Some(qualifier) = &col.qualifier
-            && left_qualifiers.contains(qualifier)
-        {
-            return Err(IrError::DuplicateTableScope(qualifier.clone()));
-        }
+        left.columns.iter().filter_map(|col| col.qualifier.as_ref()).collect();
+    let mut right_qualifiers = right.columns.iter().filter_map(|col| col.qualifier.as_ref());
+    if let Some(shared) = right_qualifiers.find(|qualifier| left_qualifiers.contains(qualifier)) {
+        return Err(IrError::DuplicateTableScope(shared.clone()));
     }
     // LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
-    let right_always_nullable = match kind {
+    let right_null_padded = match kind {
         JoinKind::Inner => false,
         JoinKind::Left => true,
     };
-    let mut columns = left_schema.columns;
-    for mut col in right_schema.columns {
-        if right_always_nullable {
-            col.nullable = true;
-        }
-        columns.push(col);
-    }
-    let combined = OutputSchema { columns };
+    let right_columns = right
+        .columns
+        .into_iter()
+        .map(|col| OutputColumn { nullable: col.nullable || right_null_padded, ..col });
+    let combined =
+        OutputSchema { columns: left.columns.into_iter().chain(right_columns).collect() };
     validate_predicate(&combined, on)?;
     Ok(combined)
 }
@@ -154,24 +133,20 @@ fn validate_project(
         return Err(IrError::EmptyProjection);
     }
     let mut seen_aliases = BTreeSet::new();
-    let mut columns = Vec::with_capacity(items.len());
-    for item in items {
-        if !seen_aliases.insert(&item.alias) {
-            return Err(IrError::DuplicateColumnName(item.alias.clone()));
-        }
-        let typed = typecheck_expression(input, &item.expr)?;
-        let ty = match typed.ty {
-            ExpressionType::Typed(sql_type) => sql_type,
-            // Bare untyped NULL in a projection defaults to nullable TEXT.
-            ExpressionType::UntypedNull => SqlType::Text,
-        };
-        columns.push(OutputColumn {
-            qualifier: None,
-            name: item.alias.clone(),
-            ty,
-            nullable: typed.nullable,
-        });
-    }
+    let columns = items
+        .iter()
+        .map(|item| {
+            claim_unique_name(&mut seen_aliases, &item.alias)?;
+            let typed = typecheck_expression(input, &item.expr)?;
+            Ok(OutputColumn {
+                qualifier: None,
+                name: item.alias.clone(),
+                // Bare untyped NULL in a projection defaults to nullable TEXT.
+                ty: typed.ty.unwrap_or(SqlType::Text),
+                nullable: typed.nullable,
+            })
+        })
+        .collect::<Result<_, IrError>>()?;
     Ok(OutputSchema { columns })
 }
 
@@ -183,70 +158,55 @@ fn validate_aggregate(
     if group_by.is_empty() && aggregates.is_empty() {
         return Err(IrError::EmptyAggregate);
     }
+    let group_columns = group_by.iter().map(|col_ref| resolve_column(input, col_ref).cloned());
+    let aggregate_columns = aggregates.iter().map(|agg| aggregate_column(input, agg));
     let mut seen_names = BTreeSet::new();
-    let mut columns = Vec::with_capacity(group_by.len() + aggregates.len());
-    for col_ref in group_by {
-        let resolved = resolve_column(input, col_ref)?;
-        if !seen_names.insert(resolved.name.clone()) {
-            return Err(IrError::DuplicateColumnName(resolved.name.clone()));
-        }
-        columns.push(resolved.clone());
-    }
-    for agg in aggregates {
-        let (ty, nullable) = validate_agg_op(input, &agg.op)?;
-        if !seen_names.insert(agg.alias.clone()) {
-            return Err(IrError::DuplicateColumnName(agg.alias.clone()));
-        }
-        columns.push(OutputColumn { qualifier: None, name: agg.alias.clone(), ty, nullable });
-    }
+    let columns = group_columns
+        .chain(aggregate_columns)
+        .map(|column| {
+            let column = column?;
+            claim_unique_name(&mut seen_names, &column.name)?;
+            Ok(column)
+        })
+        .collect::<Result<_, IrError>>()?;
     Ok(OutputSchema { columns })
 }
 
-fn validate_agg_op(input: &OutputSchema, op: &AggOp) -> Result<(SqlType, bool), IrError> {
-    match op {
-        AggOp::CountStar => Ok((SqlType::Int, false)),
+fn aggregate_column(
+    input: &OutputSchema,
+    agg: &AggregateExpression,
+) -> Result<OutputColumn, IrError> {
+    let nullable = match &agg.op {
+        AggOp::CountStar => false,
         AggOp::CountColumn(col_ref) => {
             resolve_column(input, col_ref)?;
-            Ok((SqlType::Int, false))
+            false
         }
         AggOp::Sum(col_ref) => {
-            let col = resolve_column(input, col_ref)?;
-            if col.ty != SqlType::Int {
-                return Err(IrError::TypeMismatch {
-                    expected: SqlType::Int,
-                    actual: col.ty,
-                    context: String::from("SUM argument"),
-                });
-            }
+            require_type(resolve_column(input, col_ref)?.ty, SqlType::Int, "SUM argument")?;
             // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-            Ok((SqlType::Int, true))
+            true
         }
-    }
+    };
+    Ok(OutputColumn { qualifier: None, name: agg.alias.clone(), ty: SqlType::Int, nullable })
 }
 
 fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
-    let typed = typecheck_expression(schema, expr)?;
-    match typed.ty {
-        ExpressionType::Typed(SqlType::Bool) | ExpressionType::UntypedNull => Ok(()),
-        ExpressionType::Typed(actual @ (SqlType::Int | SqlType::Text)) => {
-            Err(IrError::PredicateNotBool { actual })
-        }
+    match typecheck_expression(schema, expr)?.ty {
+        Some(SqlType::Bool) | None => Ok(()),
+        Some(actual @ (SqlType::Int | SqlType::Text)) => Err(IrError::PredicateNotBool { actual }),
     }
 }
 
-fn typecheck_expression(
-    schema: &OutputSchema,
-    expr: &ScalarExpression,
-) -> Result<TypedExpression, IrError> {
+fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Result<Typed, IrError> {
     match expr {
         ScalarExpression::Column(col_ref) => {
             let col = resolve_column(schema, col_ref)?;
-            Ok(TypedExpression { ty: ExpressionType::Typed(col.ty), nullable: col.nullable })
+            Ok(Typed::known(col.ty, col.nullable))
         }
         ScalarExpression::Literal(lit) => Ok(typecheck_literal(lit)),
         ScalarExpression::Unary { op, expr } => {
-            let inner = typecheck_expression(schema, expr)?;
-            typecheck_unary(*op, inner)
+            typecheck_unary(*op, typecheck_expression(schema, expr)?)
         }
         ScalarExpression::Binary { op, left, right } => {
             let left_typed = typecheck_expression(schema, left)?;
@@ -256,106 +216,67 @@ fn typecheck_expression(
     }
 }
 
-fn typecheck_literal(lit: &Literal) -> TypedExpression {
-    match lit {
-        Literal::Null => TypedExpression { ty: ExpressionType::UntypedNull, nullable: true },
-        Literal::Int(_) => {
-            TypedExpression { ty: ExpressionType::Typed(SqlType::Int), nullable: false }
-        }
-        Literal::Bool(_) => {
-            TypedExpression { ty: ExpressionType::Typed(SqlType::Bool), nullable: false }
-        }
-        Literal::Text(_) => {
-            TypedExpression { ty: ExpressionType::Typed(SqlType::Text), nullable: false }
-        }
-    }
+fn typecheck_literal(lit: &Literal) -> Typed {
+    let ty = match lit {
+        Literal::Null => return Typed::UNTYPED_NULL,
+        Literal::Int(_) => SqlType::Int,
+        Literal::Bool(_) => SqlType::Bool,
+        Literal::Text(_) => SqlType::Text,
+    };
+    Typed::known(ty, false)
 }
 
-fn typecheck_unary(op: UnaryOp, inner: TypedExpression) -> Result<TypedExpression, IrError> {
-    match op {
-        UnaryOp::Not => {
-            expect_type(inner.ty, SqlType::Bool, "NOT operand")?;
-            Ok(TypedExpression {
-                ty: ExpressionType::Typed(SqlType::Bool),
-                nullable: inner.nullable,
-            })
-        }
-        UnaryOp::Neg => {
-            expect_type(inner.ty, SqlType::Int, "unary negation operand")?;
-            Ok(TypedExpression {
-                ty: ExpressionType::Typed(SqlType::Int),
-                nullable: inner.nullable,
-            })
-        }
-        UnaryOp::IsNull | UnaryOp::IsNotNull => {
-            // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
-            Ok(TypedExpression { ty: ExpressionType::Typed(SqlType::Bool), nullable: false })
-        }
-    }
+fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
+    let (ty, context) = match op {
+        UnaryOp::Not => (SqlType::Bool, "NOT operand"),
+        UnaryOp::Neg => (SqlType::Int, "unary negation operand"),
+        // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
+        UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
+    };
+    require_operand_type(operand, Some(ty), context)?;
+    Ok(Typed::known(ty, operand.nullable))
 }
 
-fn typecheck_binary(
-    op: BinaryOp,
-    left: TypedExpression,
-    right: TypedExpression,
-) -> Result<TypedExpression, IrError> {
-    let nullable = left.nullable || right.nullable;
-    match op {
-        BinaryOp::Eq | BinaryOp::Neq => validate_equality(left, right),
+fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {
+    let (operand_ty, result_ty, context) = match op {
+        BinaryOp::Eq | BinaryOp::Neq => (left.ty, SqlType::Bool, "equality comparison"),
         BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
-            expect_type(left.ty, SqlType::Int, "ordering comparison")?;
-            expect_type(right.ty, SqlType::Int, "ordering comparison")?;
-            Ok(TypedExpression { ty: ExpressionType::Typed(SqlType::Bool), nullable })
+            (Some(SqlType::Int), SqlType::Bool, "ordering comparison")
         }
-        BinaryOp::Add | BinaryOp::Sub => {
-            expect_type(left.ty, SqlType::Int, "arithmetic operand")?;
-            expect_type(right.ty, SqlType::Int, "arithmetic operand")?;
-            Ok(TypedExpression { ty: ExpressionType::Typed(SqlType::Int), nullable })
-        }
-        BinaryOp::And | BinaryOp::Or => {
-            expect_type(left.ty, SqlType::Bool, "logical operand")?;
-            expect_type(right.ty, SqlType::Bool, "logical operand")?;
-            Ok(TypedExpression { ty: ExpressionType::Typed(SqlType::Bool), nullable })
-        }
+        BinaryOp::Add | BinaryOp::Sub => (Some(SqlType::Int), SqlType::Int, "arithmetic operand"),
+        BinaryOp::And | BinaryOp::Or => (Some(SqlType::Bool), SqlType::Bool, "logical operand"),
+    };
+    require_operand_type(left, operand_ty, context)?;
+    require_operand_type(right, operand_ty, context)?;
+    // SQL 3-valued logic: a NULL operand can make the result NULL, so nullability propagates.
+    Ok(Typed::known(result_ty, left.nullable || right.nullable))
+}
+
+fn require_operand_type(
+    operand: Typed,
+    expected: Option<SqlType>,
+    context: &str,
+) -> Result<(), IrError> {
+    match (operand.ty, expected) {
+        (Some(actual), Some(expected)) => require_type(actual, expected, context),
+        (None, _) | (_, None) => Ok(()),
     }
 }
 
-fn validate_equality(
-    left: TypedExpression,
-    right: TypedExpression,
-) -> Result<TypedExpression, IrError> {
-    if let (Some(left_ty), Some(right_ty)) = (left.ty.as_sql_type(), right.ty.as_sql_type())
-        && left_ty != right_ty
-    {
-        return Err(IrError::TypeMismatch {
-            expected: left_ty,
-            actual: right_ty,
-            context: String::from("equality comparison"),
-        });
+fn require_type(actual: SqlType, expected: SqlType, context: &str) -> Result<(), IrError> {
+    if actual == expected {
+        return Ok(());
     }
-    // SQL 3-valued logic: comparing with NULL yields UNKNOWN (nullable BOOL).
-    Ok(TypedExpression {
-        ty: ExpressionType::Typed(SqlType::Bool),
-        nullable: left.nullable || right.nullable,
-    })
-}
-
-fn expect_type(actual: ExpressionType, expected: SqlType, context: &str) -> Result<(), IrError> {
-    if let Some(ty) = actual.as_sql_type()
-        && ty != expected
-    {
-        return Err(IrError::TypeMismatch { expected, actual: ty, context: context.to_owned() });
-    }
-    Ok(())
+    Err(IrError::TypeMismatch { expected, actual, context: context.to_owned() })
 }
 
 fn resolve_column<'a>(
     schema: &'a OutputSchema,
     col_ref: &ColumnRef,
 ) -> Result<&'a OutputColumn, IrError> {
-    let mut matches = schema.columns.iter().filter(|col| match &col_ref.table {
-        Some(table) => col.qualifier.as_ref() == Some(table) && col.name == col_ref.column,
-        None => col.name == col_ref.column,
+    let mut matches = schema.columns.iter().filter(|col| {
+        col.name == col_ref.column
+            && col_ref.table.as_ref().is_none_or(|table| col.qualifier.as_ref() == Some(table))
     });
     let Some(first) = matches.next() else {
         return Err(IrError::UnknownColumn(col_ref.clone()));
@@ -366,68 +287,63 @@ fn resolve_column<'a>(
     Ok(first)
 }
 
-fn validate_table_columns(table: &TableSchema) -> Result<(), IrError> {
-    let mut seen = BTreeSet::new();
-    for col in &table.columns {
-        if !seen.insert(&col.name) {
-            return Err(IrError::DuplicateColumnName(col.name.clone()));
-        }
-    }
-    Ok(())
-}
-
-fn validate_unique_column_list(columns: &[ColumnName]) -> Result<(), IrError> {
-    if columns.is_empty() {
-        return Err(IrError::EmptyUniqueColumns);
-    }
-    let mut seen = BTreeSet::new();
-    for col in columns {
-        if !seen.insert(col) {
-            return Err(IrError::DuplicateColumnName(col.clone()));
-        }
-    }
-    Ok(())
+fn resolve_output_column<'a>(
+    output: &'a OutputSchema,
+    column: &ColumnName,
+) -> Result<&'a OutputColumn, IrError> {
+    resolve_column(output, &ColumnRef::unqualified(column.clone()))
 }
 
 fn lookup_table<'a>(catalog: &'a Catalog, table: &TableName) -> Result<&'a TableSchema, IrError> {
     catalog.table(table).ok_or_else(|| IrError::UnknownTable(table.clone()))
 }
 
-fn lookup_table_column<'a>(
-    table_schema: &'a TableSchema,
+fn lookup_column<'a>(
+    catalog: &'a Catalog,
     table: &TableName,
     column: &ColumnName,
 ) -> Result<&'a ColumnDef, IrError> {
-    table_schema
+    lookup_table(catalog, table)?
         .column(column)
         .ok_or_else(|| IrError::UnknownColumn(ColumnRef::qualified(table.clone(), column.clone())))
+}
+
+fn claim_unique_name(seen: &mut BTreeSet<ColumnName>, name: &ColumnName) -> Result<(), IrError> {
+    if seen.insert(name.clone()) {
+        return Ok(());
+    }
+    Err(IrError::DuplicateColumnName(name.clone()))
+}
+
+fn validate_table_columns(table: &TableSchema) -> Result<(), IrError> {
+    let mut seen = BTreeSet::new();
+    table.columns.iter().try_for_each(|col| claim_unique_name(&mut seen, &col.name))
+}
+
+fn validate_unique_columns<T>(
+    columns: &[ColumnName],
+    lookup: impl Fn(&ColumnName) -> Result<T, IrError>,
+) -> Result<(), IrError> {
+    if columns.is_empty() {
+        return Err(IrError::EmptyUniqueColumns);
+    }
+    let mut seen = BTreeSet::new();
+    columns.iter().try_for_each(|column| claim_unique_name(&mut seen, column))?;
+    columns.iter().try_for_each(|column| lookup(column).map(|_| ()))
 }
 
 fn validate_axiom(catalog: &Catalog, axiom: &Axiom) -> Result<(), IrError> {
     match axiom {
         Axiom::Unique { table, columns, nulls_distinct: _ } => {
-            let table_schema = lookup_table(catalog, table)?;
-            validate_unique_column_list(columns)?;
-            for column in columns {
-                lookup_table_column(table_schema, table, column)?;
-            }
-            Ok(())
+            lookup_table(catalog, table)?;
+            validate_unique_columns(columns, |column| lookup_column(catalog, table, column))
         }
-        Axiom::NotNull { table, column } => {
-            let table_schema = lookup_table(catalog, table)?;
-            lookup_table_column(table_schema, table, column)?;
-            Ok(())
-        }
+        Axiom::NotNull { table, column } => lookup_column(catalog, table, column).map(|_| ()),
         Axiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
-            let child_schema = lookup_table(catalog, child_table)?;
-            let child_col = lookup_table_column(child_schema, child_table, child_column)?;
-            let parent_schema = lookup_table(catalog, parent_table)?;
-            let parent_col = lookup_table_column(parent_schema, parent_table, parent_column)?;
-            if child_col.ty != parent_col.ty {
-                return Err(IrError::ForeignKeyTypeMismatch {
-                    child: child_col.ty,
-                    parent: parent_col.ty,
-                });
+            let child = lookup_column(catalog, child_table, child_column)?.ty;
+            let parent = lookup_column(catalog, parent_table, parent_column)?.ty;
+            if child != parent {
+                return Err(IrError::ForeignKeyTypeMismatch { child, parent });
             }
             Ok(())
         }
@@ -437,35 +353,14 @@ fn validate_axiom(catalog: &Catalog, axiom: &Axiom) -> Result<(), IrError> {
 fn validate_law(catalog: &Catalog, output: &OutputSchema, law: &Law) -> Result<(), IrError> {
     match law {
         Law::Unique { columns, nulls_distinct: _ } => {
-            validate_unique_column_list(columns)?;
-            for column in columns {
-                resolve_column(output, &ColumnRef::unqualified(column.clone()))?;
-            }
-            Ok(())
+            validate_unique_columns(columns, |column| resolve_output_column(output, column))
         }
-        Law::NotNull { column } => {
-            resolve_column(output, &ColumnRef::unqualified(column.clone()))?;
-            Ok(())
-        }
+        Law::NotNull { column } => resolve_output_column(output, column).map(|_| ()),
         Law::PreservesSum { input_table, input_column, output_column } => {
-            let table_schema = lookup_table(catalog, input_table)?;
-            let input_col = lookup_table_column(table_schema, input_table, input_column)?;
-            if input_col.ty != SqlType::Int {
-                return Err(IrError::TypeMismatch {
-                    expected: SqlType::Int,
-                    actual: input_col.ty,
-                    context: String::from("PreservesSum input column"),
-                });
-            }
-            let out_col = resolve_column(output, &ColumnRef::unqualified(output_column.clone()))?;
-            if out_col.ty != SqlType::Int {
-                return Err(IrError::TypeMismatch {
-                    expected: SqlType::Int,
-                    actual: out_col.ty,
-                    context: String::from("PreservesSum output column"),
-                });
-            }
-            Ok(())
+            let input_ty = lookup_column(catalog, input_table, input_column)?.ty;
+            require_type(input_ty, SqlType::Int, "PreservesSum input column")?;
+            let output_ty = resolve_output_column(output, output_column)?.ty;
+            require_type(output_ty, SqlType::Int, "PreservesSum output column")
         }
     }
 }

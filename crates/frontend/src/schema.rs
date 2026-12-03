@@ -31,22 +31,22 @@ struct RawSchema {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawTable {
-    name: String,
+    name: TableName,
     columns: Vec<RawColumn>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawColumn {
-    name: String,
-    #[serde(rename = "type")]
-    ty: RawSqlType,
+    name: ColumnName,
+    #[serde(rename = "type", with = "RawSqlType")]
+    ty: SqlType,
     #[serde(default = "default_nullable")]
     nullable: bool,
 }
 
-#[derive(Copy, Clone, Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Deserialize)]
+#[serde(remote = "SqlType", rename_all = "snake_case")]
 enum RawSqlType {
     Int,
     Bool,
@@ -57,20 +57,20 @@ enum RawSqlType {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum RawAxiom {
     Unique {
-        table: String,
-        columns: Vec<String>,
+        table: TableName,
+        columns: Vec<ColumnName>,
         #[serde(default)]
         nulls_distinct: bool,
     },
     NotNull {
-        table: String,
-        column: String,
+        table: TableName,
+        column: ColumnName,
     },
     ForeignKey {
-        child_table: String,
-        child_column: String,
-        parent_table: String,
-        parent_column: String,
+        child_table: TableName,
+        child_column: ColumnName,
+        parent_table: TableName,
+        parent_column: ColumnName,
     },
 }
 
@@ -79,34 +79,15 @@ fn default_nullable() -> bool {
     true
 }
 
-impl From<RawSqlType> for SqlType {
-    fn from(raw: RawSqlType) -> Self {
-        match raw {
-            RawSqlType::Int => Self::Int,
-            RawSqlType::Bool => Self::Bool,
-            RawSqlType::Text => Self::Text,
-        }
-    }
-}
-
 impl From<RawAxiom> for Axiom {
     fn from(raw: RawAxiom) -> Self {
         match raw {
-            RawAxiom::Unique { table, columns, nulls_distinct } => Self::Unique {
-                table: TableName::new(table),
-                columns: columns.into_iter().map(ColumnName::new).collect(),
-                nulls_distinct,
-            },
-            RawAxiom::NotNull { table, column } => {
-                Self::NotNull { table: TableName::new(table), column: ColumnName::new(column) }
+            RawAxiom::Unique { table, columns, nulls_distinct } => {
+                Self::Unique { table, columns, nulls_distinct }
             }
+            RawAxiom::NotNull { table, column } => Self::NotNull { table, column },
             RawAxiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
-                Self::ForeignKey {
-                    child_table: TableName::new(child_table),
-                    child_column: ColumnName::new(child_column),
-                    parent_table: TableName::new(parent_table),
-                    parent_column: ColumnName::new(parent_column),
-                }
+                Self::ForeignKey { child_table, child_column, parent_table, parent_column }
             }
         }
     }
@@ -142,22 +123,39 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
 
 fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
     let mut tables = BTreeMap::new();
-    for raw_table in raw_tables {
-        let name = TableName::new(raw_table.name);
+    for RawTable { name, columns } in raw_tables {
         if tables.contains_key(&name) {
             return Err(FrontendError::DuplicateTableName(name));
         }
-        let columns = raw_table
-            .columns
+        let columns = columns
             .into_iter()
-            .map(|column| ColumnDef {
-                name: ColumnName::new(column.name),
-                ty: column.ty.into(),
-                nullable: column.nullable,
-            })
+            .map(|RawColumn { name, ty, nullable }| ColumnDef { name, ty, nullable })
             .collect();
-        let schema = TableSchema { name: name.clone(), columns };
-        tables.insert(name, schema);
+        tables.insert(name.clone(), TableSchema { name, columns });
     }
     Ok(Catalog { tables })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_schema_toml;
+    use crate::error::FrontendError;
+    use crate::span::TextSpan;
+
+    #[test]
+    fn array_form_axiom_with_missing_fields_reports_the_struct_variant() {
+        let toml = "axioms = [[\"unique\", \"t\"]]\n\
+                    [[tables]]\n\
+                    name = \"t\"\n\
+                    columns = [{ name = \"id\", type = \"int\" }]";
+        assert_eq!(
+            parse_schema_toml(toml),
+            Err(FrontendError::TomlParse {
+                message: String::from(
+                    "invalid length 1, expected struct variant RawAxiom::Unique with 3 elements"
+                ),
+                span: Some(TextSpan { offset: 9, len: 17 }),
+            })
+        );
+    }
 }

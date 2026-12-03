@@ -1,221 +1,173 @@
 use std::collections::BTreeMap;
 
 use ir::{
-    Catalog, CellValue, ColumnName, ColumnRef, Counterexample, OutputColumn, OutputSchema, Row,
-    TableInstance, TableName, TableSchema,
+    Catalog, CellValue, ColumnName, ColumnRef, Counterexample, OutputSchema, Row, TableInstance,
 };
 use z3::Model;
 use z3::ast::{Bool, Int};
 
-use crate::error::SolverError;
-use crate::sym::{SymCol, SymRow, SymTable, SymVal};
+use crate::error::{Result, SolverError};
+use crate::sym::{SymCol, SymInputs, SymRow, SymTable, SymVal, lookup_table};
 use crate::text_domain::TextDomain;
 
-pub(crate) struct ExtractionContext<'a> {
-    pub(crate) catalog: &'a Catalog,
-    pub(crate) inputs: &'a BTreeMap<TableName, SymTable>,
-    pub(crate) output: &'a SymTable,
-    pub(crate) output_schema: &'a OutputSchema,
-    pub(crate) text_domain: &'a TextDomain,
+pub(crate) struct Extractor<'a> {
+    model: &'a Model,
+    text_domain: &'a TextDomain,
+    fresh_texts: BTreeMap<i128, String>,
 }
 
-struct TextDecoder<'a> {
-    domain: &'a TextDomain,
-    extras: BTreeMap<i128, String>,
-}
-
-impl<'a> TextDecoder<'a> {
-    fn new(domain: &'a TextDomain) -> Self {
-        Self { domain, extras: BTreeMap::new() }
+impl<'a> Extractor<'a> {
+    pub(crate) fn new(model: &'a Model, text_domain: &'a TextDomain) -> Self {
+        Self { model, text_domain, fresh_texts: BTreeMap::new() }
     }
 
-    fn decode(&mut self, id: i128) -> String {
-        self.domain.decode(id, &mut self.extras)
-    }
-}
-
-pub(crate) fn extract_counterexample(
-    model: &Model,
-    ctx: &ExtractionContext<'_>,
-) -> Result<Counterexample, SolverError> {
-    let mut decoder = TextDecoder::new(ctx.text_domain);
-    let mut inputs = BTreeMap::new();
-    for (table_name, schema) in &ctx.catalog.tables {
-        let sym_table = ctx
-            .inputs
-            .get(table_name)
-            .ok_or_else(|| SolverError::UnknownTable(table_name.clone()))?;
-        let instance = extract_input_table(model, table_name, schema, sym_table, &mut decoder)?;
-        inputs.insert(table_name.clone(), instance);
-    }
-    let output = extract_output_table(model, ctx.output, ctx.output_schema, &mut decoder)?;
-    Ok(Counterexample { inputs, output })
-}
-
-fn extract_input_table(
-    model: &Model,
-    table_name: &TableName,
-    schema: &TableSchema,
-    sym_table: &SymTable,
-    decoder: &mut TextDecoder<'_>,
-) -> Result<TableInstance, SolverError> {
-    let columns: Vec<ColumnName> = schema.columns.iter().map(|col| col.name.clone()).collect();
-    let mut rows = Vec::new();
-    for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
-        let present_sym = format!("{table_name}[{row_idx}].present");
-        if !eval_bool(model, &sym_row.present, &present_sym)? {
-            continue;
+    pub(crate) fn counterexample(
+        mut self,
+        catalog: &Catalog,
+        output_schema: &OutputSchema,
+        inputs: &SymInputs,
+        output: &SymTable,
+    ) -> Result<Counterexample> {
+        let mut input_instances = BTreeMap::new();
+        for (table_name, schema) in &catalog.tables {
+            let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
+            let sym_table = lookup_table(inputs, table_name)?;
+            let instance = self.table(sym_table, table_name.as_ref(), columns)?;
+            input_instances.insert(table_name.clone(), instance);
         }
-        rows.push(extract_input_row(model, table_name, &columns, sym_row, decoder)?);
+        let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
+        let output = self.table(output, "output", output_columns.collect())?;
+        Ok(Counterexample { inputs: input_instances, output })
     }
-    Ok(TableInstance { columns, rows })
-}
 
-fn extract_input_row(
-    model: &Model,
-    table_name: &TableName,
-    columns: &[ColumnName],
-    sym_row: &SymRow,
-    decoder: &mut TextDecoder<'_>,
-) -> Result<Row, SolverError> {
-    let mut cells = BTreeMap::new();
-    for col_name in columns {
-        let col_ref = ColumnRef::qualified(table_name.clone(), col_name.clone());
-        let sym_col = sym_row.resolve(&col_ref)?;
-        let label = format!("{table_name}.{col_name}");
-        let cell = eval_sym_val(model, &sym_col.val, &label, decoder)?;
-        cells.insert(col_name.clone(), cell);
-    }
-    Ok(Row { cells })
-}
-
-fn extract_output_table(
-    model: &Model,
-    output: &SymTable,
-    output_schema: &OutputSchema,
-    decoder: &mut TextDecoder<'_>,
-) -> Result<TableInstance, SolverError> {
-    let columns: Vec<ColumnName> =
-        output_schema.columns.iter().map(|col| col.name.clone()).collect();
-    let mut rows = Vec::new();
-    for (row_idx, sym_row) in output.rows.iter().enumerate() {
-        let present_sym = format!("output[{row_idx}].present");
-        if !eval_bool(model, &sym_row.present, &present_sym)? {
-            continue;
-        }
-        rows.push(extract_output_row(model, sym_row, output_schema, decoder)?);
-    }
-    Ok(TableInstance { columns, rows })
-}
-
-fn extract_output_row(
-    model: &Model,
-    sym_row: &SymRow,
-    output_schema: &OutputSchema,
-    decoder: &mut TextDecoder<'_>,
-) -> Result<Row, SolverError> {
-    let mut cells = BTreeMap::new();
-    for (idx, out_col) in output_schema.columns.iter().enumerate() {
-        let resolved = resolve_output_col(sym_row, idx, out_col)?;
-        let label = format!("output.{}", out_col.name);
-        let cell = eval_sym_val(model, &resolved.val, &label, decoder)?;
-        cells.insert(out_col.name.clone(), cell);
-    }
-    Ok(Row { cells })
-}
-
-fn resolve_output_col<'a>(
-    sym_row: &'a SymRow,
-    idx: usize,
-    out_col: &OutputColumn,
-) -> Result<&'a SymCol, SolverError> {
-    if let Some(positional) = sym_row.cols.get(idx)
-        && positional.name == out_col.name
-        && positional.qualifier == out_col.qualifier
-    {
-        return Ok(positional);
-    }
-    let col_ref = ColumnRef { table: out_col.qualifier.clone(), column: out_col.name.clone() };
-    sym_row.resolve(&col_ref)
-}
-
-fn eval_sym_val(
-    model: &Model,
-    val: &SymVal,
-    symbol: &str,
-    decoder: &mut TextDecoder<'_>,
-) -> Result<CellValue, SolverError> {
-    match val {
-        SymVal::UntypedNull => Ok(CellValue::Null),
-        SymVal::Int(sym_int) => {
-            if eval_bool(model, &sym_int.is_null, symbol)? {
-                return Ok(CellValue::Null);
+    fn table(
+        &mut self,
+        sym_table: &SymTable,
+        label: &str,
+        columns: Vec<ColumnName>,
+    ) -> Result<TableInstance> {
+        let mut rows = Vec::new();
+        for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
+            if !eval_bool(self.model, &sym_row.present, &format!("{label}[{row_idx}].present"))? {
+                continue;
             }
-            Ok(CellValue::Int(eval_int(model, &sym_int.val, symbol)?))
-        }
-        SymVal::Bool(sym_bool) => {
-            if eval_bool(model, &sym_bool.is_null, symbol)? {
-                return Ok(CellValue::Null);
+            let mut cells = BTreeMap::new();
+            for (col_idx, name) in columns.iter().enumerate() {
+                let sym_col = schema_column(sym_row, col_idx, name)?;
+                cells.insert(name.clone(), self.cell(&sym_col.val, &format!("{label}.{name}"))?);
             }
-            Ok(CellValue::Bool(eval_bool(model, &sym_bool.val, symbol)?))
+            rows.push(Row { cells });
         }
-        SymVal::Text(sym_text) => {
-            if eval_bool(model, &sym_text.is_null, symbol)? {
-                return Ok(CellValue::Null);
+        Ok(TableInstance { columns, rows })
+    }
+
+    fn cell(&mut self, val: &SymVal, symbol: &str) -> Result<CellValue> {
+        if eval_bool(self.model, &val.is_null_bool(), symbol)? {
+            return Ok(CellValue::Null);
+        }
+        Ok(match val {
+            SymVal::Int(sym_int) => CellValue::Int(eval_int(self.model, &sym_int.val, symbol)?),
+            SymVal::Bool(sym_bool) => {
+                CellValue::Bool(eval_bool(self.model, &sym_bool.val, symbol)?)
             }
-            let id = eval_int(model, &sym_text.val, symbol)?;
-            Ok(CellValue::Text(decoder.decode(id)))
-        }
+            SymVal::Text(sym_text) => {
+                let id = eval_int(self.model, &sym_text.val, symbol)?;
+                CellValue::Text(self.text_domain.decode(id, &mut self.fresh_texts))
+            }
+            SymVal::UntypedNull => CellValue::Null,
+        })
     }
 }
 
-fn eval_bool(model: &Model, ast: &Bool, symbol: &str) -> Result<bool, SolverError> {
+fn schema_column<'r>(sym_row: &'r SymRow, col_idx: usize, name: &ColumnName) -> Result<&'r SymCol> {
+    sym_row
+        .cols
+        .get(col_idx)
+        .filter(|sym_col| sym_col.name == *name)
+        .ok_or_else(|| SolverError::UnknownColumn(ColumnRef::unqualified(name.clone())))
+}
+
+fn eval_bool(model: &Model, ast: &Bool, symbol: &str) -> Result<bool> {
     model
         .eval(ast, true)
         .and_then(|evaluated| evaluated.as_bool())
         .ok_or_else(|| SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() })
 }
 
-fn eval_int(model: &Model, ast: &Int, symbol: &str) -> Result<i128, SolverError> {
+fn eval_int(model: &Model, ast: &Int, symbol: &str) -> Result<i128> {
     let evaluated = model
         .eval(ast, true)
         .ok_or_else(|| SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() })?;
-    if let Some(value) = evaluated.as_i64() {
-        return Ok(i128::from(value));
-    }
     parse_smt_int(&evaluated.to_string())
 }
 
-fn parse_smt_int(raw: &str) -> Result<i128, SolverError> {
+fn parse_smt_int(raw: &str) -> Result<i128> {
+    let parse_failed = || SolverError::IntegerParseFailed { raw: raw.to_owned() };
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix("(- ").and_then(|rest| rest.strip_suffix(')')) {
-        let digits = inner.trim();
-        if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-            let signed = format!("-{digits}");
-            if let Ok(value) = signed.parse::<i128>() {
-                return Ok(value);
-            }
-        }
-        return Err(SolverError::IntegerParseFailed { raw: raw.to_owned() });
+    let signed = match trimmed.strip_prefix("(- ").and_then(|rest| rest.strip_suffix(')')) {
+        Some(magnitude) => format!("-{}", magnitude.trim()),
+        None => trimmed.to_owned(),
+    };
+    let digits = signed.strip_prefix('-').unwrap_or(&signed);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(parse_failed());
     }
-    let unsigned_part = trimmed.strip_prefix('-').unwrap_or(trimmed);
-    if !unsigned_part.is_empty()
-        && unsigned_part.bytes().all(|byte| byte.is_ascii_digit())
-        && let Ok(value) = trimmed.parse::<i128>()
-    {
-        return Ok(value);
-    }
-    Err(SolverError::IntegerParseFailed { raw: raw.to_owned() })
+    signed.parse().map_err(|_| parse_failed())
 }
 
 #[cfg(test)]
 mod tests {
-    use z3::ast::Int;
+    use ir::{CellValue, ColumnName, ColumnRef, RelationalExpression, SqlType, TableName};
+    use z3::ast::{Bool, Int};
     use z3::{Config, SatResult, Solver};
 
     use crate::error::SolverError;
+    use crate::sym::{SymCol, SymRow, SymTable, SymVal};
+    use crate::text_domain::TextDomain;
 
-    use super::{eval_int, parse_smt_int};
+    use super::{Extractor, eval_int, parse_smt_int};
+
+    #[test]
+    fn table_rejects_rows_that_disagree_with_schema_columns() {
+        z3::with_z3_config(&Config::new(), || {
+            let solver = Solver::new();
+            assert_eq!(solver.check(), SatResult::Sat);
+            let model = solver.get_model().expect("empty solver must produce a model");
+            let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
+            let text_domain = TextDomain::from_plan(&plan);
+            let mut extractor = Extractor::new(&model, &text_domain);
+            let table = SymTable {
+                rows: vec![SymRow {
+                    present: Bool::from_bool(true),
+                    cols: vec![SymCol {
+                        qualifier: Some(TableName::new("t")),
+                        name: ColumnName::new("a"),
+                        ty: SqlType::Int,
+                        val: SymVal::null_of_type(SqlType::Int),
+                    }],
+                }],
+            };
+
+            let missing =
+                extractor.table(&table, "t", vec![ColumnName::new("a"), ColumnName::new("b")]);
+            assert_eq!(
+                missing.err(),
+                Some(SolverError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("b"))))
+            );
+
+            let renamed = extractor.table(&table, "t", vec![ColumnName::new("z")]);
+            assert_eq!(
+                renamed.err(),
+                Some(SolverError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("z"))))
+            );
+
+            let matching = extractor
+                .table(&table, "t", vec![ColumnName::new("a")])
+                .expect("schema-aligned row must extract");
+            assert_eq!(matching.rows.len(), 1);
+            assert_eq!(matching.rows[0].cells.get(&ColumnName::new("a")), Some(&CellValue::Null));
+        });
+    }
 
     #[test]
     fn parse_smt_int_handles_positive_negative_and_i128_extremes() {

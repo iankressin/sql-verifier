@@ -3,47 +3,27 @@
 //!
 //! This crate never sees SQL text or TOML; it consumes only `ir` values.
 
-mod aggregate;
 mod encode;
 mod error;
 mod extract;
-mod law;
-pub(crate) mod logic;
-pub(crate) mod sym;
-pub(crate) mod text_domain;
-
-use std::collections::BTreeMap;
+mod logic;
+mod relational;
+mod sym;
+mod text_domain;
 
 use ir::{
-    Counterexample, IrError, Law, LawResult, OutputSchema, RelationalExpression, TableName,
+    Counterexample, IrError, Law, LawResult, OutputSchema, RelationalExpression,
     VerificationOutcome, VerificationSpec,
 };
 use z3::{Config, SatResult, Solver};
 
-use crate::encode::{alloc_input_tables, encode_axioms, encode_rel};
-use crate::extract::{ExtractionContext, extract_counterexample};
-use crate::law::encode_law_violation;
-use crate::sym::SymTable;
+use crate::encode::{alloc_input_tables, encode_axioms, encode_law_violation};
+use crate::extract::Extractor;
+use crate::relational::encode_rel;
+use crate::sym::{SymInputs, SymTable};
 use crate::text_domain::TextDomain;
 
 pub use error::SolverError;
-
-struct ProblemContext<'a> {
-    plan: &'a RelationalExpression,
-    spec: &'a VerificationSpec,
-    output_schema: &'a OutputSchema,
-    text_domain: &'a TextDomain,
-}
-
-struct EncodedProblem {
-    inputs: BTreeMap<TableName, SymTable>,
-    output: SymTable,
-}
-
-enum BoundOutcome {
-    Unsat,
-    Violated(Counterexample),
-}
 
 /// Verifies every law in `spec` against `plan` using iterative deepening from bound `1` up to
 /// `spec.max_bound`.
@@ -55,18 +35,9 @@ pub fn verify(
     plan: &RelationalExpression,
     spec: &VerificationSpec,
 ) -> Result<Vec<LawResult>, SolverError> {
-    let output_schema = ir::validate_plan(&spec.catalog, plan)?;
-    ir::validate_spec(spec, &output_schema)?;
-    let text_domain = TextDomain::from_plan(plan);
-    let ctx =
-        ProblemContext { plan, spec, output_schema: &output_schema, text_domain: &text_domain };
-
-    let mut results = Vec::with_capacity(spec.laws.len());
-    for current_law in &spec.laws {
-        let outcome = verify_single_law(&ctx, current_law)?;
-        results.push(LawResult { law: current_law.clone(), outcome });
-    }
-    Ok(results)
+    let problem = Problem::new(plan, spec)?;
+    let verify_law = |law: &Law| Ok(LawResult { law: law.clone(), outcome: problem.verify(law)? });
+    spec.laws.iter().map(verify_law).collect()
 }
 
 /// Returns a deterministic SMT-LIB2 representation of the bounded verification constraints for
@@ -84,96 +55,81 @@ pub fn dump_smt2(
     if bound == 0 {
         return Err(SolverError::Ir(IrError::InvalidBound { max_bound: 0 }));
     }
-    let output_schema = ir::validate_plan(&spec.catalog, plan)?;
-    ir::validate_spec(spec, &output_schema)?;
-    validate_standalone_law(spec, law, bound, &output_schema)?;
-
-    let text_domain = TextDomain::from_plan(plan);
-    let ctx =
-        ProblemContext { plan, spec, output_schema: &output_schema, text_domain: &text_domain };
-    z3::with_z3_config(&Config::new(), || {
-        let solver = Solver::new();
-        assert_bounded_problem(&solver, &ctx, law, bound)?;
-        Ok(solver.to_string())
-    })
-}
-
-fn validate_standalone_law(
-    spec: &VerificationSpec,
-    law: &Law,
-    bound: usize,
-    output_schema: &OutputSchema,
-) -> Result<(), SolverError> {
-    let single = VerificationSpec {
+    let problem = Problem::new(plan, spec)?;
+    let standalone = VerificationSpec {
         catalog: spec.catalog.clone(),
         axioms: Vec::new(),
         laws: vec![law.clone()],
         max_bound: bound,
     };
-    ir::validate_spec(&single, output_schema)?;
-    Ok(())
+    ir::validate_spec(&standalone, &problem.output_schema)?;
+    problem.solve(law, bound, |solver, _, _| Ok(solver.to_string()))
 }
 
-fn verify_single_law(
-    ctx: &ProblemContext<'_>,
-    law: &Law,
-) -> Result<VerificationOutcome, SolverError> {
-    for bound in 1..=ctx.spec.max_bound {
-        match check_law_at_bound(ctx, law, bound)? {
-            BoundOutcome::Violated(cx) => return Ok(VerificationOutcome::Violated(cx)),
-            BoundOutcome::Unsat => {}
-        }
+pub(crate) struct Problem<'a> {
+    plan: &'a RelationalExpression,
+    spec: &'a VerificationSpec,
+    output_schema: OutputSchema,
+    text_domain: TextDomain,
+}
+
+impl<'a> Problem<'a> {
+    fn new(
+        plan: &'a RelationalExpression,
+        spec: &'a VerificationSpec,
+    ) -> Result<Self, SolverError> {
+        let output_schema = ir::validate_plan(&spec.catalog, plan)?;
+        ir::validate_spec(spec, &output_schema)?;
+        Ok(Self { plan, spec, output_schema, text_domain: TextDomain::from_plan(plan) })
     }
-    Ok(VerificationOutcome::ProvenUpToBound { bound: ctx.spec.max_bound })
-}
 
-fn check_law_at_bound(
-    ctx: &ProblemContext<'_>,
-    law: &Law,
-    bound: usize,
-) -> Result<BoundOutcome, SolverError> {
-    z3::with_z3_config(&Config::new(), || {
-        let solver = Solver::new();
-        let problem = assert_bounded_problem(&solver, ctx, law, bound)?;
-        match solver.check() {
-            SatResult::Sat => {
-                let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
-                let extract_ctx = ExtractionContext {
-                    catalog: &ctx.spec.catalog,
-                    inputs: &problem.inputs,
-                    output: &problem.output,
-                    output_schema: ctx.output_schema,
-                    text_domain: ctx.text_domain,
-                };
-                let cx = extract_counterexample(&model, &extract_ctx)?;
-                Ok(BoundOutcome::Violated(cx))
-            }
-            SatResult::Unsat => Ok(BoundOutcome::Unsat),
-            SatResult::Unknown => {
-                let reason =
-                    solver.get_reason_unknown().unwrap_or_else(|| String::from("unspecified"));
-                Err(SolverError::SolverUnknown { reason })
+    fn verify(&self, law: &Law) -> Result<VerificationOutcome, SolverError> {
+        for bound in 1..=self.spec.max_bound {
+            let counterexample =
+                self.solve(law, bound, |solver, inputs, output| match solver.check() {
+                    SatResult::Unsat => Ok(None),
+                    SatResult::Sat => self.counterexample(solver, &inputs, &output).map(Some),
+                    SatResult::Unknown => {
+                        let reason = solver.get_reason_unknown();
+                        let reason = reason.unwrap_or_else(|| String::from("unspecified"));
+                        Err(SolverError::SolverUnknown { reason })
+                    }
+                })?;
+            if let Some(cx) = counterexample {
+                return Ok(VerificationOutcome::Violated(cx));
             }
         }
-    })
-}
+        Ok(VerificationOutcome::ProvenUpToBound { bound: self.spec.max_bound })
+    }
 
-fn assert_bounded_problem(
-    solver: &Solver,
-    ctx: &ProblemContext<'_>,
-    law: &Law,
-    bound: usize,
-) -> Result<EncodedProblem, SolverError> {
-    let (inputs, schema_constraints) = alloc_input_tables(&ctx.spec.catalog, bound);
-    let axiom_constraints = encode_axioms(&ctx.spec.axioms, &inputs)?;
-    let output = encode_rel(ctx.plan, &inputs, ctx.text_domain)?;
-    let violation = encode_law_violation(law, &inputs, &output)?;
-    for constraint in schema_constraints {
-        solver.assert(&constraint);
+    fn counterexample(
+        &self,
+        solver: &Solver,
+        inputs: &SymInputs,
+        output: &SymTable,
+    ) -> Result<Counterexample, SolverError> {
+        let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
+        let extractor = Extractor::new(&model, &self.text_domain);
+        extractor.counterexample(&self.spec.catalog, &self.output_schema, inputs, output)
     }
-    for constraint in axiom_constraints {
-        solver.assert(&constraint);
+
+    fn solve<T: Send + Sync>(
+        &self,
+        law: &Law,
+        bound: usize,
+        inspect: impl FnOnce(&Solver, SymInputs, SymTable) -> Result<T, SolverError> + Send + Sync,
+    ) -> Result<T, SolverError> {
+        z3::with_z3_config(&Config::new(), || {
+            let solver = Solver::new();
+            let (inputs, schema_constraints) = alloc_input_tables(&self.spec.catalog, bound);
+            let axiom_constraints = encode_axioms(&self.spec.axioms, &inputs)?;
+            let output = encode_rel(self.plan, &inputs, &self.text_domain)?;
+            let violation = encode_law_violation(law, &inputs, &output)?;
+            for constraint in schema_constraints.iter().chain(&axiom_constraints) {
+                solver.assert(constraint);
+            }
+            solver.assert(&violation);
+            inspect(&solver, inputs, output)
+        })
     }
-    solver.assert(&violation);
-    Ok(EncodedProblem { inputs, output })
 }

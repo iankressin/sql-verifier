@@ -1,90 +1,52 @@
 use ir::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 use z3::ast::{Bool, Int};
 
-use crate::error::SolverError;
-use crate::sym::{SymBool, SymInt, SymRow, SymText, SymVal};
+use crate::error::{Result, SolverError};
+use crate::sym::{Nullable, SymBool, SymInt, SymRow, SymText, SymVal};
 use crate::text_domain::TextDomain;
 
-#[derive(Clone, Copy)]
-enum LogicalOp {
-    And,
-    Or,
+fn fold_terms<T: Clone>(terms: &[T], empty: impl FnOnce() -> T, combine: fn(&[T]) -> T) -> T {
+    match terms {
+        [] => empty(),
+        [only] => only.clone(),
+        many => combine(many),
+    }
 }
 
-#[derive(Clone, Copy)]
-enum EqOp {
-    Eq,
-    Neq,
-}
-
-#[derive(Clone, Copy)]
-enum OrderingOp {
-    Lt,
-    Lte,
-    Gt,
-    Gte,
-}
-
-#[derive(Clone, Copy)]
-enum ArithOp {
-    Add,
-    Sub,
-}
-
-#[must_use]
 pub(crate) fn z3_and(terms: &[Bool]) -> Bool {
-    match terms {
-        [] => Bool::from_bool(true),
-        [only] => only.clone(),
-        many => {
-            let refs: Vec<&Bool> = many.iter().collect();
-            Bool::and(&refs)
-        }
-    }
+    fold_terms(terms, || Bool::from_bool(true), Bool::and)
 }
 
-#[must_use]
 pub(crate) fn z3_or(terms: &[Bool]) -> Bool {
-    match terms {
-        [] => Bool::from_bool(false),
-        [only] => only.clone(),
-        many => {
-            let refs: Vec<&Bool> = many.iter().collect();
-            Bool::or(&refs)
-        }
-    }
+    fold_terms(terms, || Bool::from_bool(false), Bool::or)
 }
 
-#[must_use]
 pub(crate) fn z3_sum_ints(terms: &[Int]) -> Int {
-    match terms {
-        [] => Int::from_i64(0),
-        [only] => only.clone(),
-        many => {
-            let refs: Vec<&Int> = many.iter().collect();
-            Int::add(&refs)
-        }
-    }
+    fold_terms(terms, || Int::from_i64(0), Int::add)
 }
 
-#[must_use]
+pub(crate) fn try_and(terms: impl IntoIterator<Item = Result<Bool>>) -> Result<Bool> {
+    Ok(z3_and(&terms.into_iter().collect::<Result<Vec<_>>>()?))
+}
+
+pub(crate) fn try_or(terms: impl IntoIterator<Item = Result<Bool>>) -> Result<Bool> {
+    Ok(z3_or(&terms.into_iter().collect::<Result<Vec<_>>>()?))
+}
+
 pub(crate) fn is_true(b: &SymBool) -> Bool {
     Bool::and(&[&b.is_null.not(), &b.val])
 }
 
-#[must_use]
 pub(crate) fn is_false(b: &SymBool) -> Bool {
     Bool::and(&[&b.is_null.not(), &b.val.not()])
 }
 
 // SQL 3-valued logic: NOT UNKNOWN evaluates to UNKNOWN.
-#[must_use]
 pub(crate) fn kleene_not(a: &SymBool) -> SymBool {
     SymBool { is_null: a.is_null.clone(), val: a.val.not() }
 }
 
 // SQL 3-valued logic: FALSE AND UNKNOWN is FALSE; TRUE AND UNKNOWN is UNKNOWN.
-#[must_use]
 pub(crate) fn kleene_and(a: &SymBool, b: &SymBool) -> SymBool {
     let def_false = Bool::or(&[&is_false(a), &is_false(b)]);
     let def_true = Bool::and(&[&is_true(a), &is_true(b)]);
@@ -93,7 +55,6 @@ pub(crate) fn kleene_and(a: &SymBool, b: &SymBool) -> SymBool {
 }
 
 // SQL 3-valued logic: TRUE OR UNKNOWN is TRUE; FALSE OR UNKNOWN is UNKNOWN.
-#[must_use]
 pub(crate) fn kleene_or(a: &SymBool, b: &SymBool) -> SymBool {
     let def_true = Bool::or(&[&is_true(a), &is_true(b)]);
     let def_false = Bool::and(&[&is_false(a), &is_false(b)]);
@@ -102,54 +63,34 @@ pub(crate) fn kleene_or(a: &SymBool, b: &SymBool) -> SymBool {
 }
 
 // SQL IS NOT DISTINCT FROM treats NULL as equal to NULL and yields 2-valued TRUE or FALSE.
-pub(crate) fn sym_is_not_distinct_from(a: &SymVal, b: &SymVal) -> Result<Bool, SolverError> {
-    match (a, b) {
-        (SymVal::Int(left_int), SymVal::Int(right_int)) => Ok(both_null_or_equal(
-            &left_int.is_null,
-            &right_int.is_null,
-            &left_int.val.eq(&right_int.val),
-        )),
-        (SymVal::Bool(left_bool), SymVal::Bool(right_bool)) => Ok(both_null_or_equal(
-            &left_bool.is_null,
-            &right_bool.is_null,
-            &left_bool.val.eq(&right_bool.val),
-        )),
-        (SymVal::Text(left_text), SymVal::Text(right_text)) => Ok(both_null_or_equal(
-            &left_text.is_null,
-            &right_text.is_null,
-            &left_text.val.eq(&right_text.val),
-        )),
-        (SymVal::UntypedNull, SymVal::UntypedNull) => Ok(Bool::from_bool(true)),
-        (SymVal::UntypedNull, SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_)) => {
-            Ok(b.is_null_bool())
-        }
-        (SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_), SymVal::UntypedNull) => {
-            Ok(a.is_null_bool())
-        }
-        (SymVal::Int(_), SymVal::Bool(_) | SymVal::Text(_))
-        | (SymVal::Bool(_), SymVal::Int(_) | SymVal::Text(_))
-        | (SymVal::Text(_), SymVal::Int(_) | SymVal::Bool(_)) => {
-            Err(type_mismatch(a.type_name(), b.type_name()))
-        }
-    }
+pub(crate) fn sym_is_not_distinct_from(a: &SymVal, b: &SymVal) -> Result<Bool> {
+    let Some([left, right]) = a.typed_pair(b)? else {
+        // SQL: `x IS NOT DISTINCT FROM NULL` is exactly `x IS NULL`.
+        return Ok(match a {
+            SymVal::UntypedNull => b.is_null_bool(),
+            SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => a.is_null_bool(),
+        });
+    };
+    let vals_eq = left.val.eq(&right.val);
+    let both_null = Bool::and(&[&left.is_null, &right.is_null]);
+    let both_present_and_eq = Bool::and(&[&left.is_null.not(), &right.is_null.not(), &vals_eq]);
+    Ok(Bool::or(&[&both_null, &both_present_and_eq]))
 }
 
 pub(crate) fn eval_scalar(
     expr: &ScalarExpression,
     row: &SymRow,
     text_domain: &TextDomain,
-) -> Result<SymVal, SolverError> {
+) -> Result<SymVal> {
     match expr {
         ScalarExpression::Column(col_ref) => Ok(row.resolve(col_ref)?.val.clone()),
         ScalarExpression::Literal(lit) => eval_literal(lit, text_domain),
         ScalarExpression::Unary { op, expr: inner } => {
-            let val = eval_scalar(inner, row, text_domain)?;
-            eval_unary(*op, val)
+            eval_unary(*op, eval_scalar(inner, row, text_domain)?)
         }
         ScalarExpression::Binary { op, left, right } => {
             let left_val = eval_scalar(left, row, text_domain)?;
-            let right_val = eval_scalar(right, row, text_domain)?;
-            eval_binary(*op, left_val, right_val)
+            eval_binary(*op, left_val, eval_scalar(right, row, text_domain)?)
         }
     }
 }
@@ -159,188 +100,83 @@ pub(crate) fn eval_predicate(
     expr: &ScalarExpression,
     row: &SymRow,
     text_domain: &TextDomain,
-) -> Result<Bool, SolverError> {
-    let val = eval_scalar(expr, row, text_domain)?;
-    match val {
-        SymVal::Bool(sym_bool) => Ok(is_true(&sym_bool)),
-        SymVal::UntypedNull => Ok(Bool::from_bool(false)),
-        SymVal::Int(_) | SymVal::Text(_) => Err(type_mismatch("BOOL", val.type_name())),
-    }
+) -> Result<Bool> {
+    let predicate = eval_scalar(expr, row, text_domain)?.into_bool()?;
+    Ok(predicate.map_or_else(|| Bool::from_bool(false), |sym_bool| is_true(&sym_bool)))
 }
 
-fn both_null_or_equal(left_null: &Bool, right_null: &Bool, vals_eq: &Bool) -> Bool {
-    let both_null = Bool::and(&[left_null, right_null]);
-    let both_present_and_eq = Bool::and(&[&left_null.not(), &right_null.not(), vals_eq]);
-    Bool::or(&[&both_null, &both_present_and_eq])
-}
-
-fn eval_literal(lit: &Literal, text_domain: &TextDomain) -> Result<SymVal, SolverError> {
-    match lit {
-        Literal::Null => Ok(SymVal::UntypedNull),
-        Literal::Int(value) => {
-            Ok(SymVal::Int(SymInt { is_null: Bool::from_bool(false), val: Int::from_i64(*value) }))
-        }
-        Literal::Bool(value) => Ok(SymVal::Bool(SymBool {
-            is_null: Bool::from_bool(false),
-            val: Bool::from_bool(*value),
-        })),
+fn eval_literal(lit: &Literal, text_domain: &TextDomain) -> Result<SymVal> {
+    Ok(match lit {
+        Literal::Null => SymVal::UntypedNull,
+        Literal::Int(value) => SymVal::Int(SymInt::non_null(Int::from_i64(*value))),
+        Literal::Bool(value) => SymVal::Bool(SymBool::non_null(Bool::from_bool(*value))),
         Literal::Text(text) => {
-            let Some(id) = text_domain.id_for_literal(text) else {
-                return Err(SolverError::SolverUnknown {
+            let id =
+                text_domain.id_for_literal(text).ok_or_else(|| SolverError::SolverUnknown {
                     reason: format!("text literal '{text}' is missing from text domain"),
-                });
-            };
-            Ok(SymVal::Text(SymText { is_null: Bool::from_bool(false), val: Int::from_i64(id) }))
+                })?;
+            SymVal::Text(SymText::non_null(Int::from_i64(id)))
         }
-    }
+    })
 }
 
-fn eval_unary(op: UnaryOp, val: SymVal) -> Result<SymVal, SolverError> {
-    match op {
+fn eval_unary(op: UnaryOp, val: SymVal) -> Result<SymVal> {
+    Ok(match op {
         // SQL IS NULL and IS NOT NULL always evaluate to 2-valued TRUE or FALSE, never NULL.
-        UnaryOp::IsNull => {
-            Ok(SymVal::Bool(SymBool { is_null: Bool::from_bool(false), val: val.is_null_bool() }))
-        }
-        UnaryOp::IsNotNull => Ok(SymVal::Bool(SymBool {
-            is_null: Bool::from_bool(false),
-            val: val.is_null_bool().not(),
-        })),
-        UnaryOp::Not => {
-            let sym_bool = coerce_bool(val)?;
-            Ok(SymVal::Bool(kleene_not(&sym_bool)))
-        }
+        UnaryOp::IsNull => SymVal::Bool(SymBool::non_null(val.is_null_bool())),
+        UnaryOp::IsNotNull => SymVal::Bool(SymBool::non_null(val.is_null_bool().not())),
+        UnaryOp::Not => SymVal::Bool(kleene_not(&coerce_bool(val)?)),
         UnaryOp::Neg => {
-            let sym_int = coerce_int(val)?;
-            Ok(SymVal::Int(SymInt { is_null: sym_int.is_null, val: sym_int.val.unary_minus() }))
+            let sym_int = val.into_int()?.unwrap_or_else(SymInt::null);
+            SymVal::Int(SymInt { is_null: sym_int.is_null, val: sym_int.val.unary_minus() })
         }
-    }
+    })
 }
 
-fn eval_binary(op: BinaryOp, left: SymVal, right: SymVal) -> Result<SymVal, SolverError> {
-    match op {
-        BinaryOp::And => eval_logical(LogicalOp::And, left, right),
-        BinaryOp::Or => eval_logical(LogicalOp::Or, left, right),
-        BinaryOp::Eq => eval_eq(EqOp::Eq, &left, &right),
-        BinaryOp::Neq => eval_eq(EqOp::Neq, &left, &right),
-        BinaryOp::Lt => eval_ordering(OrderingOp::Lt, left, right),
-        BinaryOp::Lte => eval_ordering(OrderingOp::Lte, left, right),
-        BinaryOp::Gt => eval_ordering(OrderingOp::Gt, left, right),
-        BinaryOp::Gte => eval_ordering(OrderingOp::Gte, left, right),
-        BinaryOp::Add => eval_arith(ArithOp::Add, left, right),
-        BinaryOp::Sub => eval_arith(ArithOp::Sub, left, right),
-    }
+fn eval_binary(op: BinaryOp, left: SymVal, right: SymVal) -> Result<SymVal> {
+    Ok(match op {
+        BinaryOp::And => SymVal::Bool(kleene_and(&coerce_bool(left)?, &coerce_bool(right)?)),
+        BinaryOp::Or => SymVal::Bool(kleene_or(&coerce_bool(left)?, &coerce_bool(right)?)),
+        BinaryOp::Eq => SymVal::Bool(eval_eq(&left, &right, |vals_eq| vals_eq)?),
+        BinaryOp::Neq => SymVal::Bool(eval_eq(&left, &right, |vals_eq| vals_eq.not())?),
+        BinaryOp::Lt => SymVal::Bool(eval_int_binary(left, right, SymBool::null, |l, r| l.lt(r))?),
+        BinaryOp::Lte => SymVal::Bool(eval_int_binary(left, right, SymBool::null, |l, r| l.le(r))?),
+        BinaryOp::Gt => SymVal::Bool(eval_int_binary(left, right, SymBool::null, |l, r| l.gt(r))?),
+        BinaryOp::Gte => SymVal::Bool(eval_int_binary(left, right, SymBool::null, |l, r| l.ge(r))?),
+        BinaryOp::Add => SymVal::Int(eval_int_binary(left, right, SymInt::null, |l, r| l + r)?),
+        BinaryOp::Sub => SymVal::Int(eval_int_binary(left, right, SymInt::null, |l, r| l - r)?),
+    })
 }
 
-fn eval_logical(op: LogicalOp, left: SymVal, right: SymVal) -> Result<SymVal, SolverError> {
-    let left_bool = coerce_bool(left)?;
-    let right_bool = coerce_bool(right)?;
-    let result = match op {
-        LogicalOp::And => kleene_and(&left_bool, &right_bool),
-        LogicalOp::Or => kleene_or(&left_bool, &right_bool),
+// SQL 3-valued logic: comparing with NULL using = or != evaluates to UNKNOWN.
+fn eval_eq(
+    left: &SymVal,
+    right: &SymVal,
+    eq_to_result: impl FnOnce(Bool) -> Bool,
+) -> Result<SymBool> {
+    let Some([left, right]) = left.typed_pair(right)? else {
+        return Ok(SymBool::null());
     };
-    Ok(SymVal::Bool(result))
+    let is_null = Bool::or(&[&left.is_null, &right.is_null]);
+    Ok(SymBool { is_null, val: eq_to_result(left.val.eq(&right.val)) })
 }
 
-fn eval_eq(op: EqOp, left: &SymVal, right: &SymVal) -> Result<SymVal, SolverError> {
-    // SQL 3-valued logic: comparing with NULL using = or != evaluates to UNKNOWN.
-    match (left, right) {
-        (SymVal::Int(left_int), SymVal::Int(right_int)) => Ok(SymVal::Bool(SymBool {
-            is_null: Bool::or(&[&left_int.is_null, &right_int.is_null]),
-            val: compare_int_eq(op, &left_int.val, &right_int.val),
-        })),
-        (SymVal::Bool(left_bool), SymVal::Bool(right_bool)) => Ok(SymVal::Bool(SymBool {
-            is_null: Bool::or(&[&left_bool.is_null, &right_bool.is_null]),
-            val: compare_bool_eq(op, &left_bool.val, &right_bool.val),
-        })),
-        (SymVal::Text(left_text), SymVal::Text(right_text)) => Ok(SymVal::Bool(SymBool {
-            is_null: Bool::or(&[&left_text.is_null, &right_text.is_null]),
-            val: compare_int_eq(op, &left_text.val, &right_text.val),
-        })),
-        (
-            SymVal::UntypedNull,
-            SymVal::UntypedNull | SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_),
-        )
-        | (SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_), SymVal::UntypedNull) => {
-            Ok(SymVal::Bool(SymBool::null()))
-        }
-        (SymVal::Int(_), SymVal::Bool(_) | SymVal::Text(_))
-        | (SymVal::Bool(_), SymVal::Int(_) | SymVal::Text(_))
-        | (SymVal::Text(_), SymVal::Int(_) | SymVal::Bool(_)) => {
-            Err(type_mismatch(left.type_name(), right.type_name()))
-        }
-    }
-}
-
-fn compare_int_eq(op: EqOp, left: &Int, right: &Int) -> Bool {
-    match op {
-        EqOp::Eq => left.eq(right),
-        EqOp::Neq => left.ne(right),
-    }
-}
-
-fn compare_bool_eq(op: EqOp, left: &Bool, right: &Bool) -> Bool {
-    match op {
-        EqOp::Eq => left.eq(right),
-        EqOp::Neq => left.ne(right),
-    }
-}
-
-fn eval_ordering(op: OrderingOp, left: SymVal, right: SymVal) -> Result<SymVal, SolverError> {
-    let left_opt = expect_int_or_null(left)?;
-    let right_opt = expect_int_or_null(right)?;
-    let (Some(left_int), Some(right_int)) = (left_opt, right_opt) else {
-        // SQL 3-valued logic: ordering comparisons with NULL evaluate to UNKNOWN.
-        return Ok(SymVal::Bool(SymBool::null()));
+// SQL ordering comparisons and arithmetic evaluate to NULL (UNKNOWN) when an operand is NULL.
+fn eval_int_binary<T>(
+    left: SymVal,
+    right: SymVal,
+    null: fn() -> Nullable<T>,
+    op: impl FnOnce(&Int, &Int) -> T,
+) -> Result<Nullable<T>> {
+    let (Some(left_int), Some(right_int)) = (left.into_int()?, right.into_int()?) else {
+        return Ok(null());
     };
-    let val = match op {
-        OrderingOp::Lt => left_int.val.lt(&right_int.val),
-        OrderingOp::Lte => left_int.val.le(&right_int.val),
-        OrderingOp::Gt => left_int.val.gt(&right_int.val),
-        OrderingOp::Gte => left_int.val.ge(&right_int.val),
-    };
-    Ok(SymVal::Bool(SymBool { is_null: Bool::or(&[&left_int.is_null, &right_int.is_null]), val }))
+    let val = op(&left_int.val, &right_int.val);
+    Ok(Nullable { is_null: Bool::or(&[&left_int.is_null, &right_int.is_null]), val })
 }
 
-fn eval_arith(op: ArithOp, left: SymVal, right: SymVal) -> Result<SymVal, SolverError> {
-    let left_opt = expect_int_or_null(left)?;
-    let right_opt = expect_int_or_null(right)?;
-    let (Some(left_int), Some(right_int)) = (left_opt, right_opt) else {
-        // SQL arithmetic propagates NULL: adding or subtracting NULL evaluates to NULL.
-        return Ok(SymVal::Int(SymInt::null()));
-    };
-    let val = match op {
-        ArithOp::Add => &left_int.val + &right_int.val,
-        ArithOp::Sub => &left_int.val - &right_int.val,
-    };
-    Ok(SymVal::Int(SymInt { is_null: Bool::or(&[&left_int.is_null, &right_int.is_null]), val }))
-}
-
-fn coerce_bool(val: SymVal) -> Result<SymBool, SolverError> {
-    match val {
-        SymVal::Bool(sym_bool) => Ok(sym_bool),
-        SymVal::UntypedNull => Ok(SymBool::null()),
-        SymVal::Int(_) | SymVal::Text(_) => Err(type_mismatch("BOOL", val.type_name())),
-    }
-}
-
-fn coerce_int(val: SymVal) -> Result<SymInt, SolverError> {
-    match val {
-        SymVal::Int(sym_int) => Ok(sym_int),
-        SymVal::UntypedNull => Ok(SymInt::null()),
-        SymVal::Bool(_) | SymVal::Text(_) => Err(type_mismatch("INT", val.type_name())),
-    }
-}
-
-fn expect_int_or_null(val: SymVal) -> Result<Option<SymInt>, SolverError> {
-    match val {
-        SymVal::Int(sym_int) => Ok(Some(sym_int)),
-        SymVal::UntypedNull => Ok(None),
-        SymVal::Bool(_) | SymVal::Text(_) => Err(type_mismatch("INT", val.type_name())),
-    }
-}
-
-fn type_mismatch(expected: &str, actual: &str) -> SolverError {
-    SolverError::TypeMismatch { expected: expected.to_owned(), actual: actual.to_owned() }
+fn coerce_bool(val: SymVal) -> Result<SymBool> {
+    Ok(val.into_bool()?.unwrap_or_else(SymBool::null))
 }
 
 #[cfg(test)]

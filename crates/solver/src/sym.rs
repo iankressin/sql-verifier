@@ -1,33 +1,18 @@
+use std::collections::BTreeMap;
+
 use ir::{ColumnName, ColumnRef, SqlType, TableName};
-use z3::ast::{Bool, Int};
+use z3::ast::{Ast, Bool, Dynamic, Int};
 
-use crate::error::SolverError;
-
-#[derive(Clone, Debug)]
-pub(crate) struct SymInt {
-    pub(crate) is_null: Bool,
-    pub(crate) val: Int,
-}
-
-impl SymInt {
-    #[must_use]
-    pub(crate) fn null() -> Self {
-        Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
-    }
-}
+use crate::error::{Result, SolverError};
 
 #[derive(Clone, Debug)]
-pub(crate) struct SymBool {
+pub(crate) struct Nullable<T> {
     pub(crate) is_null: Bool,
-    pub(crate) val: Bool,
+    pub(crate) val: T,
 }
 
-impl SymBool {
-    #[must_use]
-    pub(crate) fn null() -> Self {
-        Self { is_null: Bool::from_bool(true), val: Bool::from_bool(false) }
-    }
-}
+pub(crate) type SymInt = Nullable<Int>;
+pub(crate) type SymBool = Nullable<Bool>;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SymText {
@@ -35,10 +20,41 @@ pub(crate) struct SymText {
     pub(crate) val: Int,
 }
 
-impl SymText {
-    #[must_use]
+impl<T> Nullable<T> {
+    pub(crate) fn non_null(val: T) -> Self {
+        Self { is_null: Bool::from_bool(false), val }
+    }
+}
+
+impl<T: Ast> Nullable<T> {
+    fn erased(&self) -> Nullable<Dynamic> {
+        Nullable { is_null: self.is_null.clone(), val: Dynamic::from_ast(&self.val) }
+    }
+}
+
+impl SymInt {
     pub(crate) fn null() -> Self {
         Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
+    }
+}
+
+impl SymBool {
+    pub(crate) fn null() -> Self {
+        Self { is_null: Bool::from_bool(true), val: Bool::from_bool(false) }
+    }
+}
+
+impl SymText {
+    pub(crate) fn null() -> Self {
+        Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
+    }
+
+    pub(crate) fn non_null(id: Int) -> Self {
+        Self { is_null: Bool::from_bool(false), val: id }
+    }
+
+    fn erased(&self) -> Nullable<Dynamic> {
+        Nullable { is_null: self.is_null.clone(), val: Dynamic::from_ast(&self.val) }
     }
 }
 
@@ -47,11 +63,11 @@ pub(crate) enum SymVal {
     Int(SymInt),
     Bool(SymBool),
     Text(SymText),
+    // SQL: a bare NULL literal has no type of its own and coerces to a NULL of any type.
     UntypedNull,
 }
 
 impl SymVal {
-    #[must_use]
     pub(crate) fn null_of_type(ty: SqlType) -> Self {
         match ty {
             SqlType::Int => Self::Int(SymInt::null()),
@@ -60,23 +76,59 @@ impl SymVal {
         }
     }
 
-    #[must_use]
     pub(crate) fn is_null_bool(&self) -> Bool {
         match self {
-            Self::Int(SymInt { is_null, .. })
-            | Self::Bool(SymBool { is_null, .. })
-            | Self::Text(SymText { is_null, .. }) => is_null.clone(),
+            Self::Int(sym_int) => sym_int.is_null.clone(),
+            Self::Bool(sym_bool) => sym_bool.is_null.clone(),
+            Self::Text(sym_text) => sym_text.is_null.clone(),
             Self::UntypedNull => Bool::from_bool(true),
         }
     }
 
-    #[must_use]
     pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Self::Int(_) => "INT",
             Self::Bool(_) => "BOOL",
             Self::Text(_) => "TEXT",
             Self::UntypedNull => "NULL",
+        }
+    }
+
+    pub(crate) fn into_int(self) -> Result<Option<SymInt>> {
+        match self {
+            Self::Int(sym_int) => Ok(Some(sym_int)),
+            Self::UntypedNull => Ok(None),
+            Self::Bool(_) | Self::Text(_) => {
+                Err(SolverError::type_mismatch("INT", self.type_name()))
+            }
+        }
+    }
+
+    pub(crate) fn into_bool(self) -> Result<Option<SymBool>> {
+        match self {
+            Self::Bool(sym_bool) => Ok(Some(sym_bool)),
+            Self::UntypedNull => Ok(None),
+            Self::Int(_) | Self::Text(_) => {
+                Err(SolverError::type_mismatch("BOOL", self.type_name()))
+            }
+        }
+    }
+
+    pub(crate) fn typed_pair(&self, other: &Self) -> Result<Option<[Nullable<Dynamic>; 2]>> {
+        match (self, other) {
+            (Self::Int(left), Self::Int(right)) => Ok(Some([left.erased(), right.erased()])),
+            (Self::Bool(left), Self::Bool(right)) => Ok(Some([left.erased(), right.erased()])),
+            (Self::Text(left), Self::Text(right)) => Ok(Some([left.erased(), right.erased()])),
+            (
+                Self::UntypedNull,
+                Self::UntypedNull | Self::Int(_) | Self::Bool(_) | Self::Text(_),
+            )
+            | (Self::Int(_) | Self::Bool(_) | Self::Text(_), Self::UntypedNull) => Ok(None),
+            (Self::Int(_), Self::Bool(_) | Self::Text(_))
+            | (Self::Bool(_), Self::Int(_) | Self::Text(_))
+            | (Self::Text(_), Self::Int(_) | Self::Bool(_)) => {
+                Err(SolverError::type_mismatch(self.type_name(), other.type_name()))
+            }
         }
     }
 }
@@ -96,7 +148,7 @@ pub(crate) struct SymRow {
 }
 
 impl SymRow {
-    pub(crate) fn resolve(&self, col_ref: &ColumnRef) -> Result<&SymCol, SolverError> {
+    pub(crate) fn resolve(&self, col_ref: &ColumnRef) -> Result<&SymCol> {
         let mut matches = self.cols.iter().filter(|col| match &col_ref.table {
             Some(table) => col.qualifier.as_ref() == Some(table) && col.name == col_ref.column,
             None => col.name == col_ref.column,
@@ -114,6 +166,25 @@ impl SymRow {
 #[derive(Clone, Debug)]
 pub(crate) struct SymTable {
     pub(crate) rows: Vec<SymRow>,
+}
+
+impl SymTable {
+    pub(crate) fn row_pairs(&self) -> impl Iterator<Item = (&SymRow, &SymRow)> {
+        let rows = &self.rows;
+        rows.iter().enumerate().flat_map(move |(i, a)| rows.iter().skip(i + 1).map(move |b| (a, b)))
+    }
+}
+
+impl FromIterator<SymRow> for SymTable {
+    fn from_iter<I: IntoIterator<Item = SymRow>>(rows: I) -> Self {
+        Self { rows: rows.into_iter().collect() }
+    }
+}
+
+pub(crate) type SymInputs = BTreeMap<TableName, SymTable>;
+
+pub(crate) fn lookup_table<'a>(inputs: &'a SymInputs, table: &TableName) -> Result<&'a SymTable> {
+    inputs.get(table).ok_or_else(|| SolverError::UnknownTable(table.clone()))
 }
 
 #[cfg(test)]

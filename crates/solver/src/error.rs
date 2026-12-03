@@ -1,5 +1,7 @@
 use ir::{ColumnName, ColumnRef, IrError, TableName};
 
+pub(crate) type Result<T, E = SolverError> = std::result::Result<T, E>;
+
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum SolverError {
     #[error("{0}")]
@@ -28,6 +30,12 @@ pub enum SolverError {
 
     #[error("solver returned unknown: {reason}")]
     SolverUnknown { reason: String },
+}
+
+impl SolverError {
+    pub(crate) fn type_mismatch(expected: &str, actual: &str) -> Self {
+        Self::TypeMismatch { expected: expected.to_owned(), actual: actual.to_owned() }
+    }
 }
 
 #[cfg(test)]
