@@ -25,7 +25,7 @@ struct RawSchema {
     #[serde(default)]
     tables: Vec<RawTable>,
     #[serde(default)]
-    axioms: Vec<RawAxiom>,
+    axioms: Vec<AxiomEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,6 +54,11 @@ enum RawSqlType {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct AxiomEntry(#[serde(with = "RawAxiom")] Axiom);
+
+#[derive(Deserialize)]
+#[serde(remote = "Axiom", expecting = "internally tagged enum RawAxiom")]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum RawAxiom {
     Unique {
@@ -79,20 +84,6 @@ fn default_nullable() -> bool {
     true
 }
 
-impl From<RawAxiom> for Axiom {
-    fn from(raw: RawAxiom) -> Self {
-        match raw {
-            RawAxiom::Unique { table, columns, nulls_distinct } => {
-                Self::Unique { table, columns, nulls_distinct }
-            }
-            RawAxiom::NotNull { table, column } => Self::NotNull { table, column },
-            RawAxiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
-                Self::ForeignKey { child_table, child_column, parent_table, parent_column }
-            }
-        }
-    }
-}
-
 /// Parses and validates a TOML schema specification into a [`SchemaSpec`].
 ///
 /// # Errors
@@ -115,7 +106,7 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
         return Err(FrontendError::EmptyCatalog);
     }
     let catalog = build_catalog(raw.tables)?;
-    let axioms = raw.axioms.into_iter().map(Axiom::from).collect();
+    let axioms = raw.axioms.into_iter().map(|AxiomEntry(axiom)| axiom).collect();
     let spec = VerificationSpec { catalog, axioms, laws: Vec::new(), max_bound: default_max_bound };
     validate_spec(&spec, &OutputSchema::default()).map_err(FrontendError::SchemaIr)?;
     Ok(SchemaSpec { catalog: spec.catalog, axioms: spec.axioms, default_max_bound })
