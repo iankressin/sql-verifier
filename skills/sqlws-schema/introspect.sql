@@ -1,0 +1,389 @@
+\set ON_ERROR_STOP on
+\set QUIET on
+\pset tuples_only on
+\pset format unaligned
+\if :{?schemas}
+\else
+  \set schemas ''
+\endif
+\if :{?tables}
+\else
+  \set tables ''
+\endif
+\if :{?include}
+\else
+  \set include ''
+\endif
+
+BEGIN TRANSACTION READ ONLY;
+SET LOCAL standard_conforming_strings = on;
+
+WITH want AS (
+  SELECT
+    CASE
+      -- Unqualified table names in a query resolve through search_path, first match wins.
+      WHEN :'schemas' = '' THEN current_schemas(false)::text[]
+      ELSE (SELECT array_agg(btrim(s)) FROM unnest(string_to_array(:'schemas', ',')) AS s)
+    END AS schemas
+),
+requested AS (
+  SELECT
+    r.raw,
+    r.replaces_default,
+    CASE WHEN position('.' IN r.raw) > 0 THEN split_part(r.raw, '.', 1) END AS nsp,
+    CASE WHEN position('.' IN r.raw) > 0 THEN split_part(r.raw, '.', 2) ELSE r.raw END AS rel
+  FROM (
+    SELECT btrim(t) AS raw, true AS replaces_default
+    FROM unnest(string_to_array(nullif(:'tables', ''), ',')) AS t
+    UNION ALL
+    SELECT btrim(t), false
+    FROM unnest(string_to_array(nullif(:'include', ''), ',')) AS t
+  ) r
+),
+uses_default AS (
+  SELECT NOT EXISTS (SELECT 1 FROM requested WHERE replaces_default) AS yes
+),
+candidate AS (
+  SELECT
+    c.oid,
+    n.nspname::text AS nsp,
+    c.relname::text AS rel,
+    array_position(w.schemas, n.nspname::text) AS path_rank,
+    CASE
+      WHEN c.relispartition THEN 'partition'
+      WHEN c.relkind = 'v' THEN 'view'
+      WHEN c.relkind = 'm' THEN 'materialized view'
+      WHEN c.relkind = 'f' THEN 'foreign table'
+      WHEN EXISTS (
+        SELECT 1 FROM pg_depend d
+        WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
+      ) THEN 'extension table'
+      ELSE 'table'
+    END AS kind
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  CROSS JOIN want w
+  WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+),
+resolved AS (
+  SELECT r.raw, m.oid, m.nsp, m.rel
+  FROM requested r
+  LEFT JOIN LATERAL (
+    SELECT c.oid, c.nsp, c.rel
+    FROM candidate c
+    WHERE c.rel = r.rel
+      AND CASE WHEN r.nsp IS NULL THEN c.path_rank IS NOT NULL ELSE c.nsp = r.nsp END
+    ORDER BY c.path_rank
+    LIMIT 1
+  ) m ON true
+),
+by_default AS (
+  SELECT c.oid, c.nsp, c.rel, row_number() OVER (PARTITION BY c.rel ORDER BY c.path_rank) AS pick
+  FROM candidate c
+  WHERE c.path_rank IS NOT NULL AND c.kind = 'table'
+),
+picked AS (
+  SELECT oid, nsp, rel FROM resolved WHERE oid IS NOT NULL
+  UNION
+  SELECT oid, nsp, rel FROM by_default WHERE pick = 1 AND (SELECT yes FROM uses_default)
+),
+problem AS (
+  SELECT 'not found: ' || string_agg(raw, ', ' ORDER BY raw)
+    || '. Names are case-sensitive and must match the catalog (see \dt).' AS text
+  FROM resolved WHERE oid IS NULL HAVING count(*) > 0
+  UNION ALL
+  SELECT 'sqlws has no schema-qualified names, and these names were asked for from more than one schema: '
+    || string_agg(DISTINCT rel, ', ')
+  FROM (SELECT rel FROM picked GROUP BY rel HAVING count(*) > 1) AS d HAVING count(*) > 0
+  UNION ALL
+  SELECT 'no tables found in schemas: ' || array_to_string((SELECT schemas FROM want), ', ')
+  WHERE NOT EXISTS (SELECT 1 FROM picked)
+),
+shadowed AS (
+  SELECT format('#   %s.%s: left out, "%s.%s" comes first in the schema list.', b.nsp, b.rel, p.nsp, p.rel) AS line
+  FROM by_default b
+  JOIN picked p ON p.rel = b.rel AND p.oid <> b.oid
+  WHERE b.pick > 1 AND (SELECT yes FROM uses_default)
+),
+unlisted AS (
+  SELECT
+    CASE
+      WHEN u.kind = 'partition' THEN format('#   %s partition%s not listed. The parent table holds their rows.',
+        count(*), CASE WHEN count(*) = 1 THEN ' is' ELSE 's are' END)
+      ELSE format('#   Not listed (%s): %s%s. Add one with -v include=''name''.',
+        u.kind,
+        string_agg(u.rel, ', ' ORDER BY u.rel COLLATE "C") FILTER (WHERE u.nth <= 10),
+        CASE WHEN count(*) > 10 THEN format(' and %s more', count(*) - 10) ELSE '' END)
+    END AS line
+  FROM (
+    SELECT c.kind, c.rel, row_number() OVER (PARTITION BY c.kind ORDER BY c.rel COLLATE "C") AS nth
+    FROM candidate c
+    WHERE c.path_rank IS NOT NULL
+      AND c.kind <> 'table'
+      AND c.oid NOT IN (SELECT oid FROM picked)
+      AND (SELECT yes FROM uses_default)
+  ) u
+  GROUP BY u.kind
+)
+SELECT
+  set_config('sqlws.relids', coalesce((SELECT string_agg(oid::text, ',') FROM picked), ''), true) AS relids,
+  set_config('sqlws.problem', coalesce((SELECT string_agg(text, ' ') FROM problem), ''), true) AS problem,
+  set_config('sqlws.selection_notes', coalesce((
+    SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C")
+    FROM (SELECT line FROM shadowed UNION ALL SELECT line FROM unlisted) AS n), ''), true) AS selection_notes
+\gset sqlws_
+
+DO $sqlws$
+BEGIN
+  IF current_setting('sqlws.problem') <> '' THEN
+    RAISE EXCEPTION 'sqlws-schema: %', current_setting('sqlws.problem');
+  END IF;
+END
+$sqlws$;
+
+WITH RECURSIVE sel AS (
+  SELECT
+    c.oid,
+    c.relname::text AS rel,
+    c.relkind,
+    -- Plain inheritance: a scan of the parent returns child rows, which the parent's
+    -- unique indexes and foreign keys never checked.
+    c.relkind = 'r' AND EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhparent = c.oid) AS has_children
+  FROM pg_class c
+  WHERE c.oid = ANY (string_to_array(current_setting('sqlws.relids'), ',')::oid[])
+),
+domain_chain AS (
+  SELECT t.oid AS typid, t.typbasetype AS base, t.typtypmod AS typmod
+  FROM pg_type t WHERE t.typtype = 'd'
+  UNION ALL
+  SELECT d.typid, t.typbasetype, t.typtypmod
+  FROM domain_chain d JOIN pg_type t ON t.oid = d.base
+  WHERE t.typtype = 'd'
+),
+domain_base AS (
+  SELECT d.typid, d.base, d.typmod
+  FROM domain_chain d JOIN pg_type b ON b.oid = d.base
+  WHERE b.typtype <> 'd'
+),
+col AS (
+  SELECT
+    s.oid AS relid,
+    s.rel,
+    a.attnum,
+    a.attname::text AS name,
+    format_type(a.atttypid, a.atttypmod) AS declared,
+    coalesce(db.base, a.atttypid) AS base,
+    CASE WHEN db.typid IS NULL THEN a.atttypmod ELSE db.typmod END AS base_typmod,
+    -- PostgreSQL 18 sets attnotnull for a NOT NULL constraint added NOT VALID, though
+    -- rows that predate it may still hold NULL.
+    EXISTS (
+      SELECT 1 FROM pg_constraint nn
+      WHERE nn.conrelid = s.oid AND nn.contype = 'n' AND NOT nn.convalidated AND nn.conkey[1] = a.attnum
+    ) AS not_null_unproven,
+    -- NOT NULL on a foreign table is a planner hint. The remote side may return NULL.
+    a.attnotnull AND s.relkind <> 'f' AS declared_not_null
+  FROM sel s
+  JOIN pg_attribute a ON a.attrelid = s.oid AND a.attnum > 0 AND NOT a.attisdropped
+  LEFT JOIN domain_base db ON db.typid = a.atttypid
+),
+typed AS (
+  SELECT
+    c.*,
+    c.declared_not_null AND NOT c.not_null_unproven AS not_null,
+    CASE
+      WHEN c.base IN ('int2'::regtype, 'int4'::regtype, 'int8'::regtype) THEN 'int'
+      -- numeric with a scale of zero or less stores whole numbers only.
+      WHEN c.base = 'numeric'::regtype
+        AND format_type(c.base, c.base_typmod) ~ '^numeric\(\d+,(0|-\d+)\)$' THEN 'int'
+      WHEN c.base = 'bool'::regtype THEN 'bool'
+      ELSE 'text'
+    END AS ty,
+    c.base NOT IN (
+      'int2'::regtype, 'int4'::regtype, 'int8'::regtype, 'numeric'::regtype,
+      'bool'::regtype, 'text'::regtype, 'varchar'::regtype
+    ) OR (c.base = 'numeric'::regtype
+      AND format_type(c.base, c.base_typmod) !~ '^numeric\(\d+,(0|-\d+)\)$') AS opaque
+  FROM col c
+),
+quoted AS (
+  SELECT
+    t.*,
+    '"' || replace(replace(replace(replace(replace(
+      t.rel, '\', '\\'), '"', '\"'), E'\n', '\n'), E'\r', '\r'), E'\t', '\t') || '"' AS rel_q,
+    '"' || replace(replace(replace(replace(replace(
+      t.name, '\', '\\'), '"', '\"'), E'\n', '\n'), E'\r', '\r'), E'\t', '\t') || '"' AS name_q
+  FROM typed t
+),
+unique_index AS (
+  SELECT
+    i.indrelid AS relid,
+    ic.relname::text AS index_name,
+    i.indpred IS NOT NULL AS is_partial,
+    NOT i.indisvalid AS is_invalid,
+    -- NULLS NOT DISTINCT exists from PostgreSQL 15. Reading it through to_jsonb keeps
+    -- the query valid on servers that lack the column.
+    coalesce((to_jsonb(i) ->> 'indnullsnotdistinct')::boolean, false) AS nulls_not_distinct,
+    k.attnums
+  FROM pg_index i
+  JOIN pg_class ic ON ic.oid = i.indexrelid
+  CROSS JOIN LATERAL (
+    -- INCLUDE columns sit after the key columns in indkey and are not part of the key.
+    SELECT array_agg(u.attnum ORDER BY u.ord) AS attnums
+    FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS u (attnum, ord)
+    WHERE u.ord <= coalesce((to_jsonb(i) ->> 'indnkeyatts')::int, i.indnatts)
+  ) k
+  WHERE i.indisunique AND i.indrelid IN (SELECT oid FROM sel)
+),
+unique_axiom AS (
+  SELECT
+    u.relid,
+    u.attnums,
+    bool_or(u.nulls_not_distinct) AS nulls_not_distinct
+  FROM unique_index u
+  JOIN sel s ON s.oid = u.relid
+  -- An attnum of 0 marks an expression key, which says nothing about a plain column.
+  WHERE NOT u.is_partial AND NOT u.is_invalid AND 0 <> ALL (u.attnums) AND NOT s.has_children
+  GROUP BY u.relid, u.attnums
+),
+unique_block AS (
+  SELECT
+    min(q.rel) AS rel,
+    string_agg(q.name, ',' ORDER BY k.ord) AS sort_key,
+    format(E'[[axioms]]\nkind = "unique"\ntable = %s\ncolumns = [%s]%s',
+      min(q.rel_q),
+      string_agg(q.name_q, ', ' ORDER BY k.ord),
+      -- A PostgreSQL unique index lets any number of NULL keys coexist unless it is
+      -- NULLS NOT DISTINCT. sqlws assumes the opposite unless told nulls_distinct = true.
+      CASE WHEN NOT ua.nulls_not_distinct AND bool_or(NOT q.not_null)
+        THEN E'\nnulls_distinct = true' ELSE '' END) AS block
+  FROM unique_axiom ua
+  CROSS JOIN LATERAL unnest(ua.attnums) WITH ORDINALITY AS k (attnum, ord)
+  JOIN quoted q ON q.relid = ua.relid AND q.attnum = k.attnum
+  GROUP BY ua.relid, ua.attnums, ua.nulls_not_distinct
+),
+foreign_key AS (
+  SELECT
+    con.conname::text AS name,
+    con.conrelid AS child,
+    con.confrelid AS parent,
+    con.conkey,
+    con.confkey,
+    con.convalidated AS validated,
+    -- NOT ENFORCED exists from PostgreSQL 18.
+    coalesce((to_jsonb(con) ->> 'conenforced')::boolean, true) AS enforced
+  FROM pg_constraint con
+  WHERE con.contype = 'f'
+    AND con.conrelid IN (SELECT oid FROM sel)
+    -- Partitions carry clones of the parent's foreign keys. The parent row is the constraint.
+    AND coalesce((to_jsonb(con) ->> 'conparentid')::oid, 0) = 0
+),
+fk_judged AS (
+  SELECT
+    f.name,
+    cs.rel AS child_rel,
+    cq.rel_q AS child_rel_q, cq.name_q AS child_col_q, cq.name AS child_col,
+    pq.rel_q AS parent_rel_q, pq.name_q AS parent_col_q, pq.rel AS parent_rel,
+    (SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.oid = f.parent) AS parent_full,
+    CASE
+      -- With the default MATCH SIMPLE, one NULL column switches the whole key off, so a
+      -- multi-column key does not imply a single-column key on any of its columns.
+      WHEN cardinality(f.conkey) > 1 THEN 'composite'
+      WHEN NOT f.enforced THEN 'not_enforced'
+      WHEN NOT f.validated THEN 'not_valid'
+      WHEN cs.has_children THEN 'inherited'
+      WHEN pq.relid IS NULL THEN 'parent_missing'
+      WHEN cq.ty <> pq.ty THEN 'type_mismatch'
+      ELSE 'ok'
+    END AS verdict
+  FROM foreign_key f
+  JOIN sel cs ON cs.oid = f.child
+  JOIN quoted cq ON cq.relid = f.child AND cq.attnum = f.conkey[1]
+  LEFT JOIN quoted pq ON pq.relid = f.parent AND pq.attnum = f.confkey[1]
+),
+fk_block AS (
+  SELECT DISTINCT
+    child_rel AS rel,
+    child_col || '>' || parent_rel AS sort_key,
+    format(E'[[axioms]]\nkind = "foreign_key"\nchild_table = %s\nchild_column = %s\nparent_table = %s\nparent_column = %s',
+      child_rel_q, child_col_q, parent_rel_q, parent_col_q) AS block
+  FROM fk_judged
+  WHERE verdict = 'ok'
+),
+table_block AS (
+  SELECT
+    q.rel,
+    format(E'[[tables]]\nname = %s\ncolumns = [\n%s\n]',
+      min(q.rel_q),
+      string_agg(
+        format('  { name = %s, type = "%s", nullable = %s },%s',
+          q.name_q, q.ty, CASE WHEN q.not_null THEN 'false' ELSE 'true' END,
+          CASE WHEN q.opaque THEN ' # ' || q.declared ELSE '' END),
+        E'\n' ORDER BY q.attnum)) AS block
+  FROM quoted q
+  GROUP BY q.relid, q.rel
+),
+note AS (
+  SELECT s.rel, 1 AS ord, CASE s.relkind
+      WHEN 'v' THEN 'is a view. sqlws models it as a table of its own, unrelated to the tables it reads. The database enforces nothing on a view, so every column is nullable and it has no axioms.'
+      WHEN 'm' THEN 'is a materialized view. sqlws models it as a table of its own, unrelated to the tables it reads. Its columns carry no NOT NULL, so every column is nullable.'
+      ELSE 'is a foreign table. The database does not enforce its constraints, so every column is nullable and it has no axioms.'
+    END AS text
+  FROM sel s WHERE s.relkind IN ('v', 'm', 'f')
+  UNION ALL
+  SELECT s.rel, 2, 'has child tables (inheritance). Its unique indexes and foreign keys do not cover child rows, so none are written.'
+  FROM sel s WHERE s.has_children
+  UNION ALL
+  SELECT q.rel, 3, format('NOT NULL on "%s" is NOT VALID, so older rows may hold NULL. Written as nullable.', q.name)
+  FROM quoted q WHERE q.declared_not_null AND q.not_null_unproven
+  UNION ALL
+  SELECT s.rel, 4, format('unique index "%s" %s. Not written.', u.index_name,
+    CASE
+      WHEN u.is_partial THEN 'covers only the rows its WHERE clause selects'
+      WHEN u.is_invalid THEN 'is marked invalid'
+      ELSE 'is on an expression, not on plain columns'
+    END)
+  FROM unique_index u JOIN sel s ON s.oid = u.relid
+  WHERE NOT s.has_children AND (u.is_partial OR u.is_invalid OR 0 = ANY (u.attnums))
+  UNION ALL
+  SELECT f.child_rel, 5, format('foreign key "%s" %s', f.name,
+    CASE f.verdict
+      WHEN 'composite' THEN 'spans several columns. A sqlws foreign key takes one column. Not written.'
+      WHEN 'not_enforced' THEN 'is NOT ENFORCED. Not written.'
+      WHEN 'not_valid' THEN 'is NOT VALID, so older rows may break it. Not written.'
+      WHEN 'parent_missing' THEN format('points at %s, which is not in this file. Add that table to keep the key.', f.parent_full)
+      ELSE 'joins columns that map to different sqlws types. Not written.'
+    END)
+  FROM fk_judged f WHERE f.verdict NOT IN ('ok', 'inherited')
+  UNION ALL
+  SELECT s.rel, 6, format('%s CHECK constraint%s not written. sqlws has no CHECK axiom.',
+    count(*), CASE WHEN count(*) = 1 THEN ' is' ELSE 's are' END)
+  FROM pg_constraint con JOIN sel s ON s.oid = con.conrelid
+  WHERE con.contype = 'c'
+  GROUP BY s.rel
+),
+notes_block AS (
+  SELECT concat_ws(E'\n',
+    '# Notes. The database enforces more than this file says, and sqlws assumes only what the file says.',
+    (SELECT '#   Columns with a "# type" comment hold a type sqlws cannot model. They are written as text'
+      || E'\n#   and treated as opaque values: =, <>, IS NULL, GROUP BY, DISTINCT and COUNT match the database,'
+      || E'\n#   ordering and arithmetic are rejected. Spell each literal value one way.'
+      WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)),
+    (SELECT string_agg(format('#   %s: %s', n.rel, n.text), E'\n' ORDER BY n.rel COLLATE "C", n.ord, n.text COLLATE "C") FROM note n),
+    nullif(current_setting('sqlws.selection_notes'), '')) AS block
+  WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)
+    OR EXISTS (SELECT 1 FROM note)
+    OR current_setting('sqlws.selection_notes') <> ''
+),
+block AS (
+  SELECT 0 AS section, '' AS rel, '' AS sort_key,
+    format('# schema.toml for sqlws. Tables, types and constraints read from PostgreSQL %s.',
+      split_part(current_setting('server_version'), ' ', 1)) AS block
+  UNION ALL SELECT 1, rel, '', block FROM table_block
+  UNION ALL SELECT 2, rel, sort_key, block FROM unique_block
+  UNION ALL SELECT 3, rel, sort_key, block FROM fk_block
+  UNION ALL SELECT 4, '', '', block FROM notes_block
+)
+SELECT string_agg(block, E'\n\n' ORDER BY section, rel COLLATE "C", sort_key COLLATE "C") FROM block;
+
+ROLLBACK;

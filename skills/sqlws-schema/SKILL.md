@@ -1,0 +1,70 @@
+---
+name: sqlws-schema
+description: Use when someone needs a schema.toml for sqlws built or refreshed from a live PostgreSQL database, for the whole database or for named tables, or when a hand-written sqlws schema has drifted from the database it is meant to mirror.
+---
+
+# sqlws schema from a live PostgreSQL database
+
+sqlws proves a law for every database that fits `schema.toml`. An axiom the database does not enforce makes sqlws prove things that are false of the real data. A constraint left out only makes sqlws more cautious. So the file must say what the database enforces and nothing more.
+
+`introspect.sql`, next to this file, applies that rule to the PostgreSQL catalogs and prints the finished file. Run it. Do not write catalog queries by hand, and do not build the file from `\d` output.
+
+## Steps
+
+1. **Find the connection.** Use the one the user gives, or `DATABASE_URL` or `PG*` variables already set. Ask if there is none. Never print it. Never write the host, port, database name or credentials into `schema.toml` or into anything that gets committed. The script only reads catalogs, inside a read-only transaction.
+
+2. **Run the script into a new file**, never over an existing `schema.toml`. `$SKILL_DIR` stands for the folder that holds this file:
+
+   ```bash
+   psql "$DATABASE_URL" -X -f "$SKILL_DIR/introspect.sql" -o schema.toml.new
+   ```
+
+   With no options it lists every ordinary table on the connection's `search_path`, which is how unqualified names in the user's queries resolve.
+
+   - `-v tables='orders,payments'` lists exactly these.
+   - `-v include='paid_orders'` lists the default tables plus these.
+   - `-v schemas='app,billing'` replaces the search path. Order matters: when two schemas hold the same table name, the first wins.
+
+   Spell names as the catalog does (`\dt`). `schema.table` picks a schema. Views, materialized views, partitions and foreign tables enter only by name, through `tables` or `include`.
+
+   If psql exits non-zero, the line starting `sqlws-schema:` says why. Fix the options and run it again.
+
+3. **Reconcile with an existing `schema.toml`.** Skip this step when there is none.
+
+   - Copy `max_bound` to the first line of the new file, above the first `[[tables]]`. Below a table header, TOML reads it as a key of that table.
+   - Find each axiom in the old file that the new file lacks or states more weakly, such as a `unique` without the new file's `nulls_distinct = true`. The database does not enforce it. Leave it out, list it for the user, and ask whether they want it kept as an assumption (see the last section).
+   - The new file replaces everything else.
+
+4. **Check that sqlws loads the new file.** `sqlws check` needs a query, so write a probe for any table and column in the file, then delete it:
+
+   ```bash
+   printf -- '-- @law not_null(order_id)\nSELECT order_id FROM orders;\n' > probe.sql
+   sqlws check --schema schema.toml.new probe.sql
+   ```
+
+   Exit 0 or 1 means the schema loaded. Exit 2 with a schema diagnostic means it did not: report the diagnostic. If `sqlws` is missing, `cargo install sqlws`.
+
+5. **Put it in place.** With no existing `schema.toml`, rename the new file. With one, show the diff and ask before replacing it.
+
+6. **Tell the user what the file leaves out.** The `# Notes` block at the end lists each constraint the database has that the file does not state, and each view or partition it did not list, with the reason. Relay every line in plain words. Those are the places where sqlws will report a counterexample the user believes impossible.
+
+## Reading the output
+
+| In the file | Meaning |
+| :--- | :--- |
+| `type = "text"` followed by `# uuid` or another type name | sqlws has no such type. It treats the values as opaque: `=`, `<>`, `IS NULL`, `GROUP BY`, `DISTINCT` and `COUNT` match the database. Ordering and arithmetic on the column fail with exit 2. |
+| `nulls_distinct = true` on a `unique` axiom | A plain PostgreSQL `UNIQUE` lets many `NULL`s coexist. sqlws assumes the opposite unless told. |
+| A key you expected is absent | Read the Notes block. Partial and expression indexes, multi-column foreign keys, `NOT VALID` and `NOT ENFORCED` constraints, and keys on a table with inheritance children are not written. |
+| Mixed-case names | Kept exactly. Queries and laws must quote them: `FROM "AuditLog"`, `unique("Id")`. |
+
+## Keep the file as weak as the database
+
+Leave out any `unique`, `foreign_key`, `not_null` or `nullable = false` the script did not write, however plainly today's rows satisfy it. Keep every column the script wrote: a table with a column missing makes sqlws mis-model `SELECT *` and `DISTINCT`.
+
+If the user knows an invariant the database does not enforce and wants sqlws to assume it, add the axiom under a comment that says it is assumed, not enforced, and tell them proofs now depend on it.
+
+## Limits
+
+PostgreSQL only, tested on 14, 16 and 18. `CHECK` constraints have no sqlws axiom. A table name that contains a dot or a comma cannot be passed in `tables` or `include`.
+
+After changing `introspect.sql`, run `bash tests/run.sh` (needs Docker): it loads a database of traps and checks sqlws verdicts against real rows.

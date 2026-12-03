@@ -152,6 +152,15 @@ table = "payments"
 columns = ["payment_id"]
 ```
 
+To build this file from a live PostgreSQL database instead of by hand, run the catalog script in [`skills/sqlws-schema`](https://github.com/iankressin/sql-verifier/tree/main/skills/sqlws-schema). It writes only what the database enforces, and it ends the file with a `# Notes` block that lists what it left out:
+
+```sh
+psql "$DATABASE_URL" -X -f skills/sqlws-schema/introspect.sql -o schema.toml
+psql "$DATABASE_URL" -X -v tables='orders,payments' -f skills/sqlws-schema/introspect.sql -o schema.toml
+```
+
+That folder is also an agent skill. Copy it into `.claude/skills/` in your project, or into `~/.claude/skills/`, and ask your agent for a `schema.toml`.
+
 ### 3. Annotate a query and verify it
 
 Place `-- @law` directives at the top of your `.sql` file (`order_revenue.sql`):
