@@ -12,11 +12,11 @@ use sqlparser::ast::{
 };
 
 use crate::error::FrontendError;
-use crate::span::TextSpan;
+use crate::span::{TextSpan, from_sqlparser_span};
 
 use super::{
-    Result, ir_error, normalize_ident, reject_first_present, single_ident_from_object_name,
-    sql_span, unspanned, unsupported,
+    ClauseSpan, Result, ir_error, normalize_ident, reject_first_present,
+    single_ident_from_object_name, unsupported,
 };
 
 /// What an expression is evaluated over: input rows (`WHERE`, `JOIN ... ON`, plain `SELECT`) or
@@ -45,7 +45,7 @@ impl Scope<'_> {
 }
 
 pub(super) fn lower_expr(sql: &str, expr: &Expr, scope: &mut Scope) -> Result<ScalarExpression> {
-    let span = sql_span(sql, expr.span());
+    let span = from_sqlparser_span(sql, expr.span());
     if let Some(col_ref) = column_ref(sql, expr)? {
         return match scope {
             Scope::Rows => Ok(ScalarExpression::Column(col_ref)),
@@ -84,7 +84,7 @@ pub(super) fn lower_aliased_expr(
     scope: &mut Scope,
 ) -> Result<ScalarExpression> {
     if let Expr::Function(func) = expr {
-        return scope.function(func, sql_span(sql, expr.span()), Some(alias));
+        return scope.function(func, from_sqlparser_span(sql, expr.span()), Some(alias));
     }
     lower_expr(sql, expr, scope)
 }
@@ -93,7 +93,6 @@ fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
     ScalarExpression::Unary { op, expr: Box::new(expr) }
 }
 
-/// Returns `Ok(None)` when `expr` is not a (possibly table-qualified) column reference.
 pub(super) fn column_ref(sql: &str, expr: &Expr) -> Result<Option<ColumnRef>> {
     #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     let idents = match expr {
@@ -109,7 +108,7 @@ pub(super) fn column_ref(sql: &str, expr: &Expr) -> Result<Option<ColumnRef>> {
         ))),
         _ => Err(unsupported(
             "multi-part identifier with more than two parts",
-            sql_span(sql, expr.span()),
+            from_sqlparser_span(sql, expr.span()),
         )),
     }
 }
@@ -123,7 +122,7 @@ fn is_min_i64_negation(op: UnaryOperator, inner: &Expr) -> bool {
 }
 
 fn lower_literal(sql: &str, value: &ValueWithSpan) -> Result<Literal> {
-    let span = sql_span(sql, value.span);
+    let span = from_sqlparser_span(sql, value.span);
     #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     match &value.value {
         Value::Null => Ok(Literal::Null),
@@ -298,7 +297,7 @@ impl<'a> GroupScope<'a> {
 }
 
 fn group_by_column(sql: &str, expr: &Expr) -> Result<(ColumnRef, Option<TextSpan>)> {
-    let span = sql_span(sql, expr.span());
+    let span = from_sqlparser_span(sql, expr.span());
     match column_ref(sql, expr)? {
         Some(col_ref) => Ok((col_ref, span)),
         None => {
@@ -341,12 +340,12 @@ fn lower_aggregate_call(sql: &str, func: &Function, func_span: Option<TextSpan>)
         FunctionArguments::Subquery(_) | FunctionArguments::List(_) => true,
     };
     let clauses = [
-        (unspanned(*uses_odbc_syntax), "ODBC function syntax"),
-        (unspanned(over.is_some()), "window function (OVER)"),
-        (unspanned(filter.is_some()), "aggregate FILTER clause"),
-        (unspanned(!within_group.is_empty()), "WITHIN GROUP clause"),
-        (unspanned(null_treatment.is_some()), "IGNORE/RESPECT NULLS clause"),
-        (unspanned(has_parameters), "parametric function"),
+        (ClauseSpan::enclosing_if(*uses_odbc_syntax), "ODBC function syntax"),
+        (ClauseSpan::enclosing_if(over.is_some()), "window function (OVER)"),
+        (ClauseSpan::enclosing_if(filter.is_some()), "aggregate FILTER clause"),
+        (ClauseSpan::enclosing_if(!within_group.is_empty()), "WITHIN GROUP clause"),
+        (ClauseSpan::enclosing_if(null_treatment.is_some()), "IGNORE/RESPECT NULLS clause"),
+        (ClauseSpan::enclosing_if(has_parameters), "parametric function"),
     ];
     reject_first_present(sql, func_span, clauses)?;
     let ident = single_ident_from_object_name(sql, name, "qualified function name")?;
@@ -373,19 +372,22 @@ fn single_argument<'f>(
             return Err(unsupported("aggregate without arguments", func_span));
         }
         FunctionArguments::Subquery(subquery) => {
-            let span = sql_span(sql, subquery.span()).or(func_span);
+            let span = from_sqlparser_span(sql, subquery.span()).or(func_span);
             return Err(unsupported("subquery in aggregate argument", span));
         }
     };
     let clauses = [
-        (unspanned(duplicate_treatment.is_some()), "aggregate DISTINCT/ALL modifier"),
-        (unspanned(!clauses.is_empty()), "clause inside aggregate argument list"),
+        (
+            ClauseSpan::enclosing_if(duplicate_treatment.is_some()),
+            "aggregate DISTINCT/ALL modifier",
+        ),
+        (ClauseSpan::enclosing_if(!clauses.is_empty()), "clause inside aggregate argument list"),
     ];
     reject_first_present(sql, func_span, clauses)?;
     let [argument] = args.as_slice() else {
         return Err(unsupported("aggregate requires exactly one argument", func_span));
     };
-    let argument_span = sql_span(sql, argument.span()).or(func_span);
+    let argument_span = from_sqlparser_span(sql, argument.span()).or(func_span);
     match argument {
         FunctionArg::Unnamed(argument) => Ok((argument, argument_span)),
         FunctionArg::Named { .. } | FunctionArg::ExprNamed { .. } => {
@@ -425,5 +427,5 @@ fn argument_column(sql: &str, expr: &Expr, fn_name: &str) -> Result<ColumnRef> {
     } else {
         "non-column argument to"
     };
-    Err(unsupported(format!("{problem} {fn_name}"), sql_span(sql, expr.span())))
+    Err(unsupported(format!("{problem} {fn_name}"), from_sqlparser_span(sql, expr.span())))
 }
