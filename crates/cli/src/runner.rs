@@ -8,14 +8,14 @@ use ir::{LawResult, VerificationOutcome};
 use miette::{GraphicalReportHandler, GraphicalTheme};
 use serde::Serialize;
 
-use crate::args::{CheckArgs, Cli, Command};
+use crate::CheckArgs;
 use crate::render::write_report;
 
 #[derive(Debug, Serialize)]
-pub struct FileReport {
-    pub query: String,
-    pub bound: usize,
-    pub results: Vec<LawResult>,
+pub(crate) struct FileReport {
+    pub(crate) query: String,
+    pub(crate) bound: usize,
+    pub(crate) results: Vec<LawResult>,
 }
 
 struct SourceFile {
@@ -23,17 +23,7 @@ struct SourceFile {
     text: String,
 }
 
-pub fn run(cli: Cli, out: &mut dyn Write, err_out: &mut dyn Write) -> ExitCode {
-    let Command::Check(args) = cli.command;
-    check(&args, out).unwrap_or_else(|diagnostic| write_failure(&diagnostic, err_out))
-}
-
-pub(crate) fn write_failure(diagnostic: &str, err_out: &mut dyn Write) -> ExitCode {
-    let _ = writeln!(err_out, "{diagnostic}");
-    ExitCode::from(2)
-}
-
-fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, String> {
+pub(crate) fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, String> {
     let schema = read_source(&args.schema, "schema")?;
     let spec = frontend::parse_schema_toml(&schema.text)
         .map_err(|err| render_frontend_error(err, &schema))?;
@@ -46,11 +36,10 @@ fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, String> {
 }
 
 fn read_source(path: &Path, kind: &str) -> Result<SourceFile, String> {
-    let display_path = display_path(path);
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(SourceFile { display_path, text }),
-        Err(err) => Err(format!("failed to read {kind} `{display_path}`: {err}")),
-    }
+    let display_path = display_path(path, cfg!(windows));
+    let text = fs::read_to_string(path)
+        .map_err(|err| format!("failed to read {kind} `{display_path}`: {err}"))?;
+    Ok(SourceFile { display_path, text })
 }
 
 fn prepare_query(
@@ -91,24 +80,19 @@ fn render_frontend_error(err: FrontendError, source: &SourceFile) -> String {
     }
 }
 
-fn display_path(path: &Path) -> String {
-    normalize_display_path(&path.to_string_lossy(), cfg!(windows))
-}
-
-fn normalize_display_path(raw: &str, is_windows: bool) -> String {
-    if is_windows { raw.replace('\\', "/") } else { raw.to_owned() }
+fn display_path(path: &Path, is_windows: bool) -> String {
+    let raw = path.to_string_lossy();
+    if is_windows { raw.replace('\\', "/") } else { raw.into_owned() }
 }
 
 fn compute_exit_code(reports: &[FileReport]) -> ExitCode {
-    let mut has_violated = false;
-    for result in reports.iter().flat_map(|report| &report.results) {
-        match &result.outcome {
-            VerificationOutcome::Unsupported(_) => return ExitCode::from(2),
-            VerificationOutcome::Violated(_) => has_violated = true,
-            VerificationOutcome::ProvenUpToBound { .. } => {}
-        }
-    }
-    if has_violated { ExitCode::from(1) } else { ExitCode::from(0) }
+    let severity = |result: &LawResult| match result.outcome {
+        VerificationOutcome::ProvenUpToBound { .. } => 0,
+        VerificationOutcome::Violated(_) => 1,
+        VerificationOutcome::Unsupported(_) => 2,
+    };
+    let results = reports.iter().flat_map(|report| &report.results);
+    ExitCode::from(results.map(severity).max().unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -120,11 +104,8 @@ mod tests {
     use frontend::{FrontendError, TextSpan};
     use ir::{ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome};
 
-    use super::{
-        FileReport, SourceFile, compute_exit_code, display_path, normalize_display_path,
-        render_frontend_error, run, write_failure,
-    };
-    use crate::args::{CheckArgs, Cli, Command, OutputFormat};
+    use super::{FileReport, SourceFile, compute_exit_code, display_path, render_frontend_error};
+    use crate::{CheckArgs, Cli, OutputFormat, run, write_failure};
 
     fn assert_exit_code(actual: ExitCode, expected: u8) {
         assert_eq!(format!("{actual:?}"), format!("{:?}", ExitCode::from(expected)));
@@ -147,14 +128,17 @@ mod tests {
     #[test]
     fn display_path_normalizes_windows_backslashes_to_forward_slashes() {
         assert_eq!(
-            normalize_display_path(r"queries\nested\check.sql", true),
+            display_path(Path::new(r"queries\nested\check.sql"), true),
             "queries/nested/check.sql"
         );
         assert_eq!(
-            normalize_display_path(r"queries\nested\check.sql", false),
+            display_path(Path::new(r"queries\nested\check.sql"), false),
             r"queries\nested\check.sql"
         );
-        assert_eq!(display_path(Path::new("queries/check.sql")), "queries/check.sql");
+        assert_eq!(
+            display_path(Path::new("queries/check.sql"), cfg!(windows)),
+            "queries/check.sql"
+        );
     }
 
     #[test]
@@ -249,14 +233,12 @@ mod tests {
     #[test]
     fn missing_schema_file_returns_two_with_empty_stdout_and_stderr_message() {
         let missing = PathBuf::from("definitely_missing_schema_file_for_cli_runner_test.toml");
-        let cli = Cli {
-            command: Command::Check(CheckArgs {
-                schema: missing,
-                bound: None,
-                format: OutputFormat::Json,
-                queries: vec![PathBuf::from("queries/sample.sql")],
-            }),
-        };
+        let cli = Cli::Check(CheckArgs {
+            schema: missing,
+            bound: None,
+            format: OutputFormat::Json,
+            queries: vec![PathBuf::from("queries/sample.sql")],
+        });
         let mut out = Vec::new();
         let mut err_out = Vec::new();
 
@@ -283,14 +265,12 @@ mod tests {
 
     #[test]
     fn write_report_io_error_returns_two_and_logs_to_stderr() {
-        let cli = Cli {
-            command: Command::Check(CheckArgs {
-                schema: PathBuf::from("tests/fixtures/schema.toml"),
-                bound: None,
-                format: OutputFormat::Text,
-                queries: vec![PathBuf::from("tests/fixtures/passing_order_totals.sql")],
-            }),
-        };
+        let cli = Cli::Check(CheckArgs {
+            schema: PathBuf::from("tests/fixtures/schema.toml"),
+            bound: None,
+            format: OutputFormat::Text,
+            queries: vec![PathBuf::from("tests/fixtures/passing_order_totals.sql")],
+        });
         let mut out = FailingWriter;
         let mut err_out = Vec::new();
 

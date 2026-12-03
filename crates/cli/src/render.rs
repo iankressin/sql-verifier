@@ -4,7 +4,7 @@ use comfy_table::{Table, presets};
 use ir::{CellValue, ColumnName, Law, LawResult, TableInstance, VerificationOutcome};
 use serde::Serialize;
 
-use crate::args::OutputFormat;
+use crate::OutputFormat;
 use crate::runner::FileReport;
 
 #[derive(Debug, Serialize)]
@@ -30,13 +30,9 @@ pub(crate) fn write_report(
 
 fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()> {
     for (index, file) in files.iter().enumerate() {
-        if index > 0 {
-            writeln!(out)?;
-        }
-        writeln!(out, "==> {} (bound: {})", file.query, file.bound)?;
-        for result in &file.results {
-            write_law_result(result, out)?;
-        }
+        let separator = if index == 0 { "" } else { "\n" };
+        writeln!(out, "{separator}==> {} (bound: {})", file.query, file.bound)?;
+        file.results.iter().try_for_each(|result| write_law_result(result, out))?;
     }
     Ok(())
 }
@@ -72,19 +68,14 @@ fn write_table(title: &str, instance: &TableInstance, out: &mut dyn Write) -> io
     let mut table = Table::new();
     table.load_style(presets::UTF8_FULL).force_no_tty();
     table.set_header(instance.columns.iter().map(ColumnName::as_str)).add_rows(rows);
-    for line in table.to_string().lines() {
-        writeln!(out, "  {line}")?;
-    }
-    Ok(())
+    table.to_string().lines().try_for_each(|line| writeln!(out, "  {line}"))
 }
 
 fn format_law(law: &Law) -> String {
     match law {
         Law::Unique { columns, nulls_distinct } => {
-            let mut args: Vec<&str> = columns.iter().map(ColumnName::as_str).collect();
-            if *nulls_distinct {
-                args.push("nulls_distinct = true");
-            }
+            let option = nulls_distinct.then_some("nulls_distinct = true");
+            let args: Vec<&str> = columns.iter().map(ColumnName::as_str).chain(option).collect();
             format!("unique({})", args.join(", "))
         }
         Law::NotNull { column } => format!("not_null({column})"),
@@ -117,7 +108,7 @@ mod tests {
     };
 
     use super::{format_cell, format_law, write_report, write_text_report};
-    use crate::args::OutputFormat;
+    use crate::OutputFormat;
     use crate::runner::FileReport;
 
     fn make_row(entries: &[(&str, CellValue)]) -> Row {
