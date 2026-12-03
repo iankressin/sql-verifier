@@ -33,15 +33,13 @@ impl TextDomain {
     }
 
     fn first_unused_synthetic_name(&self, extras: &BTreeMap<i128, String>) -> String {
-        let mut counter: u64 = 0;
-        loop {
-            let candidate = format!("s{counter}");
-            let taken_by_extra = extras.values().any(|extra| *extra == candidate);
-            if self.id_for_literal(&candidate).is_none() && !taken_by_extra {
-                return candidate;
-            }
-            counter = counter.saturating_add(1);
-        }
+        let taken = |name: &String| {
+            self.id_for_literal(name).is_some() || extras.values().any(|extra| extra == name)
+        };
+        (0..=u64::MAX)
+            .map(|counter| format!("s{counter}"))
+            .find(|name| !taken(name))
+            .unwrap_or_default()
     }
 }
 
