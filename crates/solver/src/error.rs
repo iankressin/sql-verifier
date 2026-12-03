@@ -1,5 +1,7 @@
 use ir::{ColumnName, ColumnRef, IrError, TableName};
 
+pub(crate) type Result<T, E = SolverError> = std::result::Result<T, E>;
+
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum SolverError {
     #[error("{0}")]

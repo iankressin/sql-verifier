@@ -5,7 +5,7 @@ use ir::{
 use z3::ast::{Bool, Int};
 
 use crate::aggregate::{encode_aggregate, encode_distinct};
-use crate::error::SolverError;
+use crate::error::Result;
 use crate::logic::{eval_predicate, eval_scalar, sym_is_not_distinct_from, try_and, try_or, z3_or};
 use crate::sym::{Nullable, SymCol, SymInputs, SymRow, SymTable, SymVal, lookup_table};
 use crate::text_domain::TextDomain;
@@ -65,15 +65,12 @@ fn alloc_sym_col(table_name: &TableName, col: &ColumnDef, row_prefix: &str) -> S
     SymCol { qualifier: Some(table_name.clone()), name: col.name.clone(), ty: col.ty, val }
 }
 
-pub(crate) fn encode_axioms(
-    axioms: &[Axiom],
-    inputs: &SymInputs,
-) -> Result<Vec<Bool>, SolverError> {
+pub(crate) fn encode_axioms(axioms: &[Axiom], inputs: &SymInputs) -> Result<Vec<Bool>> {
     let per_axiom = axioms.iter().map(|axiom| encode_axiom(axiom, inputs));
-    Ok(per_axiom.collect::<Result<Vec<_>, _>>()?.concat())
+    Ok(per_axiom.collect::<Result<Vec<_>>>()?.concat())
 }
 
-fn encode_axiom(axiom: &Axiom, inputs: &SymInputs) -> Result<Vec<Bool>, SolverError> {
+fn encode_axiom(axiom: &Axiom, inputs: &SymInputs) -> Result<Vec<Bool>> {
     match axiom {
         Axiom::NotNull { table, column } => {
             let rows = &lookup_table(inputs, table)?.rows;
@@ -109,7 +106,7 @@ fn encode_fk_row(
     child_ref: &ColumnRef,
     parent: &SymTable,
     parent_ref: &ColumnRef,
-) -> Result<Bool, SolverError> {
+) -> Result<Bool> {
     let child_val = &child_row.resolve(child_ref)?.val;
     let any_parent = try_or(parent.rows.iter().map(|parent_row| {
         let parent_val = &parent_row.resolve(parent_ref)?.val;
@@ -129,7 +126,7 @@ pub(crate) fn keys_collide(
     row_b: &SymRow,
     columns: &[ColumnName],
     nulls_distinct: bool,
-) -> Result<Bool, SolverError> {
+) -> Result<Bool> {
     try_and(columns.iter().map(|column| {
         let col_ref = ColumnRef::unqualified(column.clone());
         let (val_a, val_b) = (&row_a.resolve(&col_ref)?.val, &row_b.resolve(&col_ref)?.val);
@@ -149,7 +146,7 @@ pub(crate) fn encode_rel(
     plan: &RelationalExpression,
     inputs: &SymInputs,
     text_domain: &TextDomain,
-) -> Result<SymTable, SolverError> {
+) -> Result<SymTable> {
     let encode_input = |input: &RelationalExpression| encode_rel(input, inputs, text_domain);
     match plan {
         RelationalExpression::Scan { table, alias } => {
@@ -187,7 +184,7 @@ fn encode_filter(
     input: SymTable,
     predicate: &ScalarExpression,
     text_domain: &TextDomain,
-) -> Result<SymTable, SolverError> {
+) -> Result<SymTable> {
     input
         .rows
         .into_iter()
@@ -202,8 +199,8 @@ fn encode_project(
     input: SymTable,
     items: &[ProjectionItem],
     text_domain: &TextDomain,
-) -> Result<SymTable, SolverError> {
-    let project_item = |item: &ProjectionItem, row: &SymRow| -> Result<SymCol, SolverError> {
+) -> Result<SymTable> {
+    let project_item = |item: &ProjectionItem, row: &SymRow| -> Result<SymCol> {
         let (ty, val) = normalize_projected_val(eval_scalar(&item.expr, row, text_domain)?);
         Ok(SymCol { qualifier: None, name: item.alias.clone(), ty, val })
     };
@@ -211,8 +208,7 @@ fn encode_project(
         .rows
         .into_iter()
         .map(|row| {
-            let cols =
-                items.iter().map(|item| project_item(item, &row)).collect::<Result<_, _>>()?;
+            let cols = items.iter().map(|item| project_item(item, &row)).collect::<Result<_>>()?;
             Ok(SymRow { present: row.present, cols })
         })
         .collect()
@@ -234,7 +230,7 @@ fn encode_join(
     right: &SymTable,
     on: &ScalarExpression,
     text_domain: &TextDomain,
-) -> Result<SymTable, SolverError> {
+) -> Result<SymTable> {
     let right_nulls = match kind {
         JoinKind::Inner => None,
         JoinKind::Left => {

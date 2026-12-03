@@ -3,7 +3,7 @@ use z3::ast::{Bool, Int};
 
 use crate::aggregate::sum_terms;
 use crate::encode::keys_collide;
-use crate::error::SolverError;
+use crate::error::Result;
 use crate::logic::{try_or, z3_sum_ints};
 use crate::sym::{SymInputs, SymTable, lookup_table};
 
@@ -11,7 +11,7 @@ pub(crate) fn encode_law_violation(
     law: &Law,
     inputs: &SymInputs,
     output: &SymTable,
-) -> Result<Bool, SolverError> {
+) -> Result<Bool> {
     match law {
         Law::NotNull { column } => {
             let col_ref = ColumnRef::unqualified(column.clone());
@@ -34,7 +34,7 @@ pub(crate) fn encode_law_violation(
 }
 
 // SQL SUM ignores NULLs; PreservesSum compares COALESCE(SUM(col), 0) across input and output.
-fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<Int, SolverError> {
+fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<Int> {
     let presents: Vec<Bool> = table.rows.iter().map(|row| row.present.clone()).collect();
     let col_ref = ColumnRef::unqualified(column.clone());
     let (_, terms) = sum_terms(&table.rows, &presents, &col_ref)?;

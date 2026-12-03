@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use ir::{CellValue, ColumnRef, Counterexample, Row, TableInstance};
+use ir::{CellValue, ColumnDef, ColumnRef, Counterexample, OutputColumn, Row, TableInstance};
 use z3::Model;
 use z3::ast::{Bool, Int};
 
 use crate::Problem;
-use crate::error::SolverError;
+use crate::error::{Result, SolverError};
 use crate::sym::{SymInputs, SymRow, SymTable, SymVal, lookup_table};
 use crate::text_domain::TextDomain;
 
@@ -14,26 +14,21 @@ pub(crate) fn extract_counterexample(
     problem: &Problem<'_>,
     inputs: &SymInputs,
     output: &SymTable,
-) -> Result<Counterexample, SolverError> {
+) -> Result<Counterexample> {
     let mut extractor =
         Extractor { model, text_domain: &problem.text_domain, fresh_texts: BTreeMap::new() };
     let mut input_instances = BTreeMap::new();
     for (table_name, schema) in &problem.spec.catalog.tables {
         let sym_table = lookup_table(inputs, table_name)?;
-        let columns: Vec<ColumnRef> = schema
-            .columns
-            .iter()
-            .map(|col| ColumnRef::qualified(table_name.clone(), col.name.clone()))
-            .collect();
+        let qualify = |col: &ColumnDef| ColumnRef::qualified(table_name.clone(), col.name.clone());
+        let columns: Vec<ColumnRef> = schema.columns.iter().map(qualify).collect();
         let instance = extractor.table(sym_table, table_name.as_ref(), &columns)?;
         input_instances.insert(table_name.clone(), instance);
     }
-    let output_columns: Vec<ColumnRef> = problem
-        .output_schema
-        .columns
-        .iter()
-        .map(|col| ColumnRef { table: col.qualifier.clone(), column: col.name.clone() })
-        .collect();
+    let output_ref =
+        |col: &OutputColumn| ColumnRef { table: col.qualifier.clone(), column: col.name.clone() };
+    let output_columns: Vec<ColumnRef> =
+        problem.output_schema.columns.iter().map(output_ref).collect();
     let output = extractor.table(output, "output", &output_columns)?;
     Ok(Counterexample { inputs: input_instances, output })
 }
@@ -50,7 +45,7 @@ impl Extractor<'_> {
         sym_table: &SymTable,
         label: &str,
         columns: &[ColumnRef],
-    ) -> Result<TableInstance, SolverError> {
+    ) -> Result<TableInstance> {
         let mut rows = Vec::new();
         for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
             if eval_bool(self.model, &sym_row.present, &format!("{label}[{row_idx}].present"))? {
@@ -61,12 +56,7 @@ impl Extractor<'_> {
         Ok(TableInstance { columns, rows })
     }
 
-    fn row(
-        &mut self,
-        sym_row: &SymRow,
-        label: &str,
-        columns: &[ColumnRef],
-    ) -> Result<Row, SolverError> {
+    fn row(&mut self, sym_row: &SymRow, label: &str, columns: &[ColumnRef]) -> Result<Row> {
         let mut cells = BTreeMap::new();
         for (idx, col_ref) in columns.iter().enumerate() {
             let positional = sym_row
@@ -83,7 +73,7 @@ impl Extractor<'_> {
         Ok(Row { cells })
     }
 
-    fn cell(&mut self, val: &SymVal, symbol: &str) -> Result<CellValue, SolverError> {
+    fn cell(&mut self, val: &SymVal, symbol: &str) -> Result<CellValue> {
         if eval_bool(self.model, &val.is_null_bool(), symbol)? {
             return Ok(CellValue::Null);
         }
@@ -101,24 +91,21 @@ impl Extractor<'_> {
     }
 }
 
-fn eval_bool(model: &Model, ast: &Bool, symbol: &str) -> Result<bool, SolverError> {
+fn eval_bool(model: &Model, ast: &Bool, symbol: &str) -> Result<bool> {
     model
         .eval(ast, true)
         .and_then(|evaluated| evaluated.as_bool())
         .ok_or_else(|| SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() })
 }
 
-fn eval_int(model: &Model, ast: &Int, symbol: &str) -> Result<i128, SolverError> {
+fn eval_int(model: &Model, ast: &Int, symbol: &str) -> Result<i128> {
     let evaluated = model
         .eval(ast, true)
         .ok_or_else(|| SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() })?;
-    match evaluated.as_i64() {
-        Some(value) => Ok(i128::from(value)),
-        None => parse_smt_int(&evaluated.to_string()),
-    }
+    parse_smt_int(&evaluated.to_string())
 }
 
-fn parse_smt_int(raw: &str) -> Result<i128, SolverError> {
+fn parse_smt_int(raw: &str) -> Result<i128> {
     let parse_failed = || SolverError::IntegerParseFailed { raw: raw.to_owned() };
     let trimmed = raw.trim();
     let signed = match trimmed.strip_prefix("(- ").and_then(|rest| rest.strip_suffix(')')) {

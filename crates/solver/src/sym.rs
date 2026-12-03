@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ir::{ColumnName, ColumnRef, SqlType, TableName};
 use z3::ast::{Ast, Bool, Dynamic, Int};
 
-use crate::error::SolverError;
+use crate::error::{Result, SolverError};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Nullable<T> {
@@ -92,10 +92,7 @@ impl SymVal {
     }
 
     /// Pairs two values of the same SQL type; `Ok(None)` when either is an untyped NULL literal.
-    pub(crate) fn typed_pair<'a>(
-        &'a self,
-        other: &'a Self,
-    ) -> Result<Option<TypedPair<'a>>, SolverError> {
+    pub(crate) fn typed_pair<'a>(&'a self, other: &'a Self) -> Result<Option<TypedPair<'a>>> {
         match (self, other) {
             (Self::Int(left), Self::Int(right)) | (Self::Text(left), Self::Text(right)) => {
                 Ok(Some(TypedPair::new(left, right)))
@@ -130,7 +127,7 @@ pub(crate) struct SymRow {
 }
 
 impl SymRow {
-    pub(crate) fn resolve(&self, col_ref: &ColumnRef) -> Result<&SymCol, SolverError> {
+    pub(crate) fn resolve(&self, col_ref: &ColumnRef) -> Result<&SymCol> {
         let mut matches = self.cols.iter().filter(|col| match &col_ref.table {
             Some(table) => col.qualifier.as_ref() == Some(table) && col.name == col_ref.column,
             None => col.name == col_ref.column,
@@ -165,10 +162,7 @@ impl FromIterator<SymRow> for SymTable {
 
 pub(crate) type SymInputs = BTreeMap<TableName, SymTable>;
 
-pub(crate) fn lookup_table<'a>(
-    inputs: &'a SymInputs,
-    table: &TableName,
-) -> Result<&'a SymTable, SolverError> {
+pub(crate) fn lookup_table<'a>(inputs: &'a SymInputs, table: &TableName) -> Result<&'a SymTable> {
     inputs.get(table).ok_or_else(|| SolverError::UnknownTable(table.clone()))
 }
 
