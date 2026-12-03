@@ -67,7 +67,10 @@ fn next_segment(sql: &str, start: usize) -> Option<(Segment<'_>, usize)> {
     Some(match first {
         '-' if rest.starts_with("--") => line_comment(sql, start + 2),
         '/' if rest.starts_with("/*") => block_comment(sql, start),
-        '\'' | '"' => (Segment::Code, quoted_segment_end(sql, next_pos, first)),
+        '\'' | '"' => {
+            let close = closing_quote(rest.get(1..)?, first);
+            (Segment::Code, close.map_or(sql.len(), |close| next_pos + close + 1))
+        }
         ch if ch.is_whitespace() => (Segment::Blank, next_pos),
         _ => (Segment::Code, next_pos),
     })
@@ -117,16 +120,17 @@ fn block_comment_end(sql: &str, interior_start: usize) -> Option<usize> {
     Some(cursor)
 }
 
-fn quoted_segment_end(sql: &str, content_start: usize, quote: char) -> usize {
-    let mut rest = sql.get(content_start..).unwrap_or("");
-    while let Some((_, after_quote)) = rest.split_once(quote) {
-        // SQL string literals and delimited identifiers escape quotes by doubling ('' and "").
-        let Some(after_escape) = after_quote.strip_prefix(quote) else {
-            return sql.len() - after_quote.len();
-        };
-        rest = after_escape;
+// SQL string literals and delimited identifiers escape quotes by doubling ('' and "").
+fn closing_quote(quoted: &str, quote: char) -> Option<usize> {
+    let mut search_from = 0;
+    loop {
+        let close = search_from + quoted.get(search_from..)?.find(quote)?;
+        let after_close = close + quote.len_utf8();
+        if !quoted.get(after_close..)?.starts_with(quote) {
+            return Some(close);
+        }
+        search_from = after_close + quote.len_utf8();
     }
-    sql.len()
 }
 
 fn names_law_or_bound(text: &str) -> bool {
@@ -252,11 +256,12 @@ impl<'a> LawParser<'a> {
     }
 
     fn eat_nulls_distinct_option(&mut self) -> bool {
-        self.skip_whitespace();
-        let after_name = self.rest.strip_prefix("nulls_distinct");
-        let after_equals =
-            after_name.and_then(|after| after.trim_start_matches(SPACE_OR_TAB).strip_prefix('='));
-        self.advance(after_equals)
+        let start = self.rest;
+        let found = self.eat("nulls_distinct") && self.eat("=");
+        if !found {
+            self.rest = start;
+        }
+        found
     }
 
     fn bool_value(&mut self) -> Result<bool, String> {
@@ -286,24 +291,14 @@ impl<'a> LawParser<'a> {
             .ok_or_else(|| String::from("expected identifier"))
     }
 
-    fn quoted_ident(&mut self, mut rest: &'a str) -> Result<String, String> {
-        let mut ident = String::new();
-        loop {
-            let (chunk, after_quote) =
-                rest.split_once('"').ok_or("unterminated quoted identifier")?;
-            ident.push_str(chunk);
-            // SQL delimited identifiers escape an embedded double quote as "".
-            if let Some(after_escape) = after_quote.strip_prefix('"') {
-                ident.push('"');
-                rest = after_escape;
-                continue;
-            }
-            if ident.is_empty() {
-                return Err(String::from("quoted identifier cannot be empty"));
-            }
-            self.rest = after_quote;
-            return Ok(ident);
+    fn quoted_ident(&mut self, quoted: &'a str) -> Result<String, String> {
+        let close = closing_quote(quoted, '"').ok_or("unterminated quoted identifier")?;
+        let ident = quoted.get(..close).unwrap_or_default().replace("\"\"", "\"");
+        if ident.is_empty() {
+            return Err(String::from("quoted identifier cannot be empty"));
         }
+        self.rest = quoted.get(close + 1..).unwrap_or_default();
+        Ok(ident)
     }
 
     fn bare_word(&mut self) -> Option<&'a str> {
@@ -314,11 +309,7 @@ impl<'a> LawParser<'a> {
 
     fn eat(&mut self, token: &str) -> bool {
         self.skip_whitespace();
-        self.advance(self.rest.strip_prefix(token))
-    }
-
-    fn advance(&mut self, rest: Option<&'a str>) -> bool {
-        let Some(rest) = rest else { return false };
+        let Some(rest) = self.rest.strip_prefix(token) else { return false };
         self.rest = rest;
         true
     }
