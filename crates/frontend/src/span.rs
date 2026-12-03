@@ -28,7 +28,6 @@ pub fn from_sqlparser_span(sql: &str, span: Span) -> Option<TextSpan> {
     Some(TextSpan { offset: start, len: end.checked_sub(start)? })
 }
 
-/// Maps a 1-based line/column location (columns count chars) to a byte offset; `0` means unknown.
 fn location_to_byte_offset(sql: &str, target: Location) -> Option<usize> {
     let line_index = usize::try_from(target.line.checked_sub(1)?).ok()?;
     let column_index = usize::try_from(target.column.checked_sub(1)?).ok()?;

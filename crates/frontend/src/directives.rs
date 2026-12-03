@@ -26,21 +26,23 @@ pub struct QueryDirectives {
 /// appears after SQL tokens begin.
 pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError> {
     let mut directives = QueryDirectives { bound_override: None, laws: Vec::new() };
-    let mut in_header = true;
+    let mut region = Region::Header;
     let mut pos = 0;
     while let Some((segment, next_pos)) = next_segment(sql, pos) {
-        match segment {
-            Segment::Blank => {}
-            Segment::Code => in_header = false,
-            Segment::LineDirective(text, span) if in_header => directives.add(text, span)?,
-            Segment::LineDirective(text, span) => {
+        match (segment, region) {
+            (Segment::Blank, _) => {}
+            (Segment::Code, _) => region = Region::Body,
+            (Segment::LineDirective(text, span), Region::Header) => directives.add(text, span)?,
+            (Segment::LineDirective(text, span), Region::Body) => {
                 if names_law_or_bound(text) {
                     return Err(FrontendError::DirectiveAfterSql { span });
                 }
             }
-            Segment::BlockComment(text, span) => {
-                let is_directive =
-                    if in_header { text.starts_with('@') } else { names_law_or_bound(text) };
+            (Segment::BlockComment(text, span), _) => {
+                let is_directive = match region {
+                    Region::Header => text.starts_with('@'),
+                    Region::Body => names_law_or_bound(text),
+                };
                 if is_directive {
                     return Err(FrontendError::UnsupportedDirectiveStyle { span });
                 }
@@ -51,10 +53,14 @@ pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError>
     Ok(directives)
 }
 
+#[derive(Clone, Copy)]
+enum Region {
+    Header,
+    Body,
+}
+
 enum Segment<'a> {
-    /// Whitespace, or a `--` comment whose text does not start with `@`.
     Blank,
-    /// One SQL character, or a whole quoted string literal or delimited identifier.
     Code,
     LineDirective(&'a str, TextSpan),
     BlockComment(&'a str, TextSpan),
@@ -67,10 +73,7 @@ fn next_segment(sql: &str, start: usize) -> Option<(Segment<'_>, usize)> {
     Some(match first {
         '-' if rest.starts_with("--") => line_comment(sql, start + 2),
         '/' if rest.starts_with("/*") => block_comment(sql, start),
-        '\'' | '"' => {
-            let close = closing_quote(rest.get(1..)?, first);
-            (Segment::Code, close.map_or(sql.len(), |close| next_pos + close + 1))
-        }
+        '\'' | '"' => (Segment::Code, quoted_end(sql, next_pos, first)),
         ch if ch.is_whitespace() => (Segment::Blank, next_pos),
         _ => (Segment::Code, next_pos),
     })
@@ -118,6 +121,15 @@ fn block_comment_end(sql: &str, interior_start: usize) -> Option<usize> {
         }
     }
     Some(cursor)
+}
+
+fn quoted_end(sql: &str, body_start: usize, quote: char) -> usize {
+    let body = sql.get(body_start..).unwrap_or_default();
+    let Some(close) = closing_quote(body, quote) else {
+        return sql.len();
+    };
+    let closing_quote_start = body_start + close;
+    closing_quote_start + quote.len_utf8()
 }
 
 // SQL string literals and delimited identifiers escape quotes by doubling ('' and "").
