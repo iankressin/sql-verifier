@@ -191,7 +191,7 @@ fn coerce_bool(val: SymVal) -> Result<SymBool> {
     }
 }
 
-fn expect_int_or_null(val: SymVal) -> Result<Option<SymInt>> {
+pub(crate) fn expect_int_or_null(val: SymVal) -> Result<Option<SymInt>> {
     match val {
         SymVal::Int(sym_int) => Ok(Some(sym_int)),
         SymVal::UntypedNull => Ok(None),

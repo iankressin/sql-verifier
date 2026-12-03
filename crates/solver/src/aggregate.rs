@@ -2,7 +2,7 @@ use ir::{AggOp, AggregateExpression, ColumnRef, SqlType};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
-use crate::logic::{sym_is_not_distinct_from, try_and, z3_or, z3_sum_ints};
+use crate::logic::{expect_int_or_null, sym_is_not_distinct_from, try_and, z3_or, z3_sum_ints};
 use crate::sym::{SymCol, SymInt, SymRow, SymTable, SymVal};
 
 pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {
@@ -11,9 +11,8 @@ pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {
         .enumerate()
         .map(|(idx, row)| {
             // SQL DISTINCT compares tuples via IS NOT DISTINCT FROM so NULLs deduplicate together.
-            let earlier = rows.get(..idx).unwrap_or_default();
-            let is_first = no_earlier_match(earlier, row, rows_not_distinct)?;
-            Ok(SymRow { present: Bool::and(&[&row.present, &is_first]), cols: row.cols.clone() })
+            let present = first_occurrence(rows.get(..idx).unwrap_or_default(), row, same_tuple)?;
+            Ok(SymRow { present, cols: row.cols.clone() })
         })
         .collect()
 }
@@ -34,8 +33,7 @@ pub(crate) fn encode_aggregate(
     rows.iter()
         .enumerate()
         .map(|(idx, rep)| {
-            let is_first = no_earlier_match(rows.get(..idx).unwrap_or_default(), rep, same_group)?;
-            let present = Bool::and(&[&rep.present, &is_first]);
+            let present = first_occurrence(rows.get(..idx).unwrap_or_default(), rep, same_group)?;
             let tail = rows.get(idx..).unwrap_or_default();
             let mut members = vec![rep.present.clone()];
             for later in tail.iter().skip(1) {
@@ -49,15 +47,18 @@ pub(crate) fn encode_aggregate(
         .collect()
 }
 
-fn no_earlier_match(
+fn first_occurrence(
     earlier: &[SymRow],
     row: &SymRow,
     same: impl Fn(&SymRow, &SymRow) -> Result<Bool>,
 ) -> Result<Bool> {
-    try_and(earlier.iter().map(|prior| Ok(Bool::and(&[&prior.present, &same(prior, row)?]).not())))
+    let unmatched = try_and(
+        earlier.iter().map(|prior| Ok(Bool::and(&[&prior.present, &same(prior, row)?]).not())),
+    )?;
+    Ok(Bool::and(&[&row.present, &unmatched]))
 }
 
-fn rows_not_distinct(left: &SymRow, right: &SymRow) -> Result<Bool> {
+fn same_tuple(left: &SymRow, right: &SymRow) -> Result<Bool> {
     if left.cols.len() != right.cols.len() {
         return Err(SolverError::type_mismatch(
             &format!("{} columns", left.cols.len()),
@@ -85,10 +86,12 @@ fn eval_aggregates(
         .iter()
         .map(|agg| {
             let sym_int = match &agg.op {
-                AggOp::CountStar => count_where(rows, members, |_, member| Ok(member.clone()))?,
-                AggOp::CountColumn(col_ref) => count_where(rows, members, |row, member| {
-                    Ok(Bool::and(&[member, &row.resolve(col_ref)?.val.is_null_bool().not()]))
-                })?,
+                AggOp::CountStar => count_true(members.iter().cloned().map(Ok))?,
+                AggOp::CountColumn(col_ref) => {
+                    count_true(rows.iter().zip(members).map(|(row, member)| {
+                        Ok(Bool::and(&[member, &row.resolve(col_ref)?.val.is_null_bool().not()]))
+                    }))?
+                }
                 AggOp::Sum(col_ref) => {
                     let (actives, terms) = sum_terms(rows, members, col_ref)?;
                     // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
@@ -101,18 +104,9 @@ fn eval_aggregates(
         .collect()
 }
 
-fn count_where(
-    rows: &[SymRow],
-    members: &[Bool],
-    counted: impl Fn(&SymRow, &Bool) -> Result<Bool>,
-) -> Result<SymInt> {
-    let zero = Int::from_i64(0);
-    let one = Int::from_i64(1);
-    let terms = rows
-        .iter()
-        .zip(members)
-        .map(|(row, member)| Ok(counted(row, member)?.ite(&one, &zero)))
-        .collect::<Result<Vec<_>>>()?;
+fn count_true(conds: impl Iterator<Item = Result<Bool>>) -> Result<SymInt> {
+    let (zero, one) = (Int::from_i64(0), Int::from_i64(1));
+    let terms = conds.map(|cond| Ok(cond?.ite(&one, &zero))).collect::<Result<Vec<_>>>()?;
     Ok(SymInt::non_null(z3_sum_ints(&terms)))
 }
 
@@ -123,21 +117,14 @@ pub(crate) fn sum_terms(
     col_ref: &ColumnRef,
 ) -> Result<(Vec<Bool>, Vec<Int>)> {
     let zero = Int::from_i64(0);
-    let mut actives = Vec::with_capacity(rows.len());
-    let mut terms = Vec::with_capacity(rows.len());
+    let (mut actives, mut terms) = (Vec::new(), Vec::new());
     for (row, member) in rows.iter().zip(members) {
-        let col = row.resolve(col_ref)?;
-        match &col.val {
-            SymVal::Int(sym_int) => {
-                let active = Bool::and(&[member, &sym_int.is_null.not()]);
-                terms.push(active.ite(&sym_int.val, &zero));
-                actives.push(active);
-            }
-            SymVal::UntypedNull => {}
-            SymVal::Bool(_) | SymVal::Text(_) => {
-                return Err(SolverError::type_mismatch("INT", col.val.type_name()));
-            }
-        }
+        let Some(sym_int) = expect_int_or_null(row.resolve(col_ref)?.val.clone())? else {
+            continue;
+        };
+        let active = Bool::and(&[member, &sym_int.is_null.not()]);
+        terms.push(active.ite(&sym_int.val, &zero));
+        actives.push(active);
     }
     Ok((actives, terms))
 }
