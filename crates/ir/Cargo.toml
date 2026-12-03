@@ -1,10 +1,12 @@
 [package]
 name = "sqlws-ir"
-description = "Pure relational domain model shared by every other crate."
+description = "Relational domain model for the sqlws SQL verifier: schemas, axioms, relational IR, laws, and counterexamples."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 serde = { workspace = true }

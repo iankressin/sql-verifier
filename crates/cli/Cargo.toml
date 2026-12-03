@@ -1,10 +1,12 @@
 [package]
 name = "sqlws"
-description = "Thin command-line shell wiring frontend and solver together."
+description = "Static SQL invariant verifier powered by Z3: proves a law holds up to a row bound or prints a counterexample."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 clap = { workspace = true }

@@ -6,12 +6,14 @@ members = ["crates/ir", "crates/frontend", "crates/solver", "crates/cli"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.93"
-publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/iankressin/sql-verifier"
+readme = "README.md"
 
 [workspace.dependencies]
-sqlws-ir = { path = "crates/ir" }
-sqlws-frontend = { path = "crates/frontend" }
-sqlws-solver = { path = "crates/solver" }
+sqlws-ir = { path = "crates/ir", version = "0.1.0" }
+sqlws-frontend = { path = "crates/frontend", version = "0.1.0" }
+sqlws-solver = { path = "crates/solver", version = "0.1.0" }
 
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

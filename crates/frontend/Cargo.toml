@@ -1,10 +1,12 @@
 [package]
 name = "sqlws-frontend"
-description = "SQL and TOML ingestion, lowered into the ir domain model."
+description = "SQL and TOML ingestion for the sqlws SQL verifier, lowered into the sqlws-ir domain model."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]
 miette = { workspace = true }

@@ -93,9 +93,15 @@ FAIL  not_null(total_amount)  [counterexample found: 0 input rows]
 
 ## Get Started
 
-### 1. Build
+### 1. Install
 
-Requires Rust 1.93+ (`rustup` picks up `rust-toolchain.toml` automatically).
+Requires Rust 1.93+.
+
+```sh
+cargo install sqlws
+```
+
+Or build from source (`rustup` picks up `rust-toolchain.toml` automatically):
 
 ```sh
 git clone https://github.com/iankressin/sql-verifier.git
@@ -105,7 +111,7 @@ cargo build --release --bin sqlws
 
 The binary is written to `target/release/sqlws`.
 
-> **Z3 build note:** The default `prebuilt-z3` feature downloads a prebuilt static `libz3` on macOS (arm64/x64) and glibc Linux (glibc 2.38+, x64/arm64), so no system Z3 install is required. If you hit GitHub's 60 req/hr unauthenticated rate limit on a cold build, set `READ_ONLY_GITHUB_TOKEN`. For building `sqlws-solver` offline from source with `cmake` and a C++ compiler, see [`CONTRIBUTING.md`](CONTRIBUTING.md) (`cargo build -p sqlws-solver --no-default-features --features vendored-z3`; never pass `--all-features`).
+> **Z3 build note:** The default `prebuilt-z3` feature downloads a prebuilt static `libz3` on macOS (arm64/x64) and glibc Linux (glibc 2.38+, x64/arm64), so no system Z3 install is required. If you hit GitHub's 60 req/hr unauthenticated rate limit on a cold build, set `READ_ONLY_GITHUB_TOKEN`. For building `sqlws-solver` offline from source with `cmake` and a C++ compiler, see [`CONTRIBUTING.md`](https://github.com/iankressin/sql-verifier/blob/main/CONTRIBUTING.md) (`cargo build -p sqlws-solver --no-default-features --features vendored-z3`; never pass `--all-features`).
 
 Want to try it right away against the repository's sample queries?
 
@@ -333,8 +339,12 @@ To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/
 
 ## Development
 
-Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) before opening a change. The full local gate (formatting, Clippy, rustdoc, tests, snapshot checks, and dependency policy) runs with:
+Read [`CONTRIBUTING.md`](https://github.com/iankressin/sql-verifier/blob/main/CONTRIBUTING.md) and [`AGENTS.md`](https://github.com/iankressin/sql-verifier/blob/main/AGENTS.md) before opening a change. The full local gate (formatting, Clippy, rustdoc, tests, snapshot checks, and dependency policy) runs with:
 
 ```sh
 just check
 ```
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/iankressin/sql-verifier/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/iankressin/sql-verifier/blob/main/LICENSE-MIT) at your option.
