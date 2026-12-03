@@ -1,6 +1,6 @@
 mod aggregate;
 mod expr;
-pub(crate) mod from;
+mod from;
 
 use ir::{
     Catalog, ColumnName, ColumnRef, IrError, OutputSchema, ProjectionItem, RelationalExpression,
@@ -15,11 +15,13 @@ use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
 
-use crate::directives::{SpannedLaw, parse_sql_directives};
+use crate::directives::parse_sql_directives;
 use crate::error::{ErrorSource, FrontendError};
 use crate::schema::SchemaSpec;
 use crate::span::{TextSpan, from_sqlparser_span};
 
+use self::aggregate::GroupScope;
+use self::expr::{ExprScope, RowScope, column_ref, lower_expr};
 use self::from::TableScope;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,44 +37,23 @@ pub struct PreparedQuery {
     pub spec: VerificationSpec,
 }
 
-#[derive(Debug)]
-struct ProjectionContext<'a> {
-    sql: &'a str,
-    catalog: &'a Catalog,
-    scopes: &'a [TableScope],
-}
-
 /// Parses and lowers a single SQL `SELECT` statement into a validated relational IR plan.
 ///
 /// # Errors
-/// Returns [`FrontendError`] if the SQL fails to parse, contains zero or multiple statements,
-/// uses an unsupported construct, omits a required column alias, or fails IR plan validation.
+/// Returns [`FrontendError`] if the SQL fails to parse, is not exactly one supported `SELECT`
+/// statement, omits a required column alias, or fails IR plan validation.
 pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery, FrontendError> {
-    let dialect = PostgreSqlDialect {};
-    let statements = Parser::parse_sql(&dialect, sql)
+    let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
         .map_err(|err| FrontendError::SqlParse { message: err.to_string(), span: None })?;
-    let count = statements.len();
-    let mut iter = statements.into_iter();
-    let Some(first) = iter.next() else {
-        return Err(FrontendError::EmptyQuery);
-    };
-    if let Some(second) = iter.next() {
-        return Err(FrontendError::MultipleStatements {
-            count,
+    match statements.as_slice() {
+        [] => Err(FrontendError::EmptyQuery),
+        [Statement::Query(query)] => lower_query(sql, catalog, query),
+        [other] => Err(unsupported("non-SELECT statement", sql_span(sql, other.span()))),
+        [_, second, ..] => Err(FrontendError::MultipleStatements {
+            count: statements.len(),
             span: sql_span(sql, second.span()),
-        });
+        }),
     }
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
-    let query = match first {
-        Statement::Query(query) => query,
-        other => {
-            return Err(unsupported("non-SELECT statement", sql_span(sql, other.span())));
-        }
-    };
-    lower_query(sql, catalog, &query)
 }
 
 /// Parses query directives and SQL, resolves verification bounds, validates schema, axioms, plan,
@@ -92,27 +73,29 @@ pub fn prepare_query(
     }
     let max_bound =
         resolve_max_bound(cli_bound_override, directives.bound_override, schema.default_max_bound)?;
-    let lowered = parse_and_lower_sql(sql, &schema.catalog)?;
+    let LoweredQuery { plan, output_schema } = parse_and_lower_sql(sql, &schema.catalog)?;
 
-    let schema_spec = VerificationSpec {
+    let mut spec = VerificationSpec {
         catalog: schema.catalog.clone(),
         axioms: schema.axioms.clone(),
         laws: Vec::new(),
         max_bound,
     };
-    validate_spec(&schema_spec, &lowered.output_schema).map_err(FrontendError::SchemaIr)?;
-    validate_spanned_laws(&schema.catalog, &lowered.output_schema, &directives.laws, max_bound)?;
-
-    let laws = directives.laws.into_iter().map(|spanned| spanned.law).collect();
-    let spec = VerificationSpec {
-        catalog: schema.catalog.clone(),
-        axioms: schema.axioms.clone(),
-        laws,
-        max_bound,
-    };
-    validate_spec(&spec, &lowered.output_schema)
+    validate_spec(&spec, &output_schema).map_err(FrontendError::SchemaIr)?;
+    for spanned_law in &directives.laws {
+        let single_law_spec = VerificationSpec {
+            catalog: schema.catalog.clone(),
+            axioms: Vec::new(),
+            laws: vec![spanned_law.law.clone()],
+            max_bound,
+        };
+        validate_spec(&single_law_spec, &output_schema)
+            .map_err(|source| FrontendError::SpannedIr { source, span: Some(spanned_law.span) })?;
+    }
+    spec.laws = directives.laws.into_iter().map(|spanned| spanned.law).collect();
+    validate_spec(&spec, &output_schema)
         .map_err(|source| FrontendError::SpannedIr { source, span: None })?;
-    Ok(PreparedQuery { plan: lowered.plan, output_schema: lowered.output_schema, spec })
+    Ok(PreparedQuery { plan, output_schema, spec })
 }
 
 fn resolve_max_bound(
@@ -120,12 +103,10 @@ fn resolve_max_bound(
     directive_bound: Option<(usize, TextSpan)>,
     schema_default_bound: usize,
 ) -> Result<usize, FrontendError> {
-    let (max_bound, source, span) = if let Some(bound) = cli_bound_override {
-        (bound, ErrorSource::Query, None)
-    } else if let Some((bound, span)) = directive_bound {
-        (bound, ErrorSource::Query, Some(span))
-    } else {
-        (schema_default_bound, ErrorSource::Schema, None)
+    let (max_bound, source, span) = match (cli_bound_override, directive_bound) {
+        (Some(bound), _) => (bound, ErrorSource::Query, None),
+        (None, Some((bound, span))) => (bound, ErrorSource::Query, Some(span)),
+        (None, None) => (schema_default_bound, ErrorSource::Schema, None),
     };
     if max_bound == 0 {
         return Err(FrontendError::InvalidBound { max_bound: 0, source, span });
@@ -133,58 +114,23 @@ fn resolve_max_bound(
     Ok(max_bound)
 }
 
-fn validate_spanned_laws(
-    catalog: &Catalog,
-    output_schema: &OutputSchema,
-    laws: &[SpannedLaw],
-    max_bound: usize,
-) -> Result<(), FrontendError> {
-    for spanned_law in laws {
-        let single_law_spec = VerificationSpec {
-            catalog: catalog.clone(),
-            axioms: Vec::new(),
-            laws: vec![spanned_law.law.clone()],
-            max_bound,
-        };
-        validate_spec(&single_law_spec, output_schema)
-            .map_err(|source| FrontendError::SpannedIr { source, span: Some(spanned_law.span) })?;
-    }
-    Ok(())
-}
-
 fn lower_query(sql: &str, catalog: &Catalog, query: &Query) -> Result<LoweredQuery, FrontendError> {
-    let query_span = sql_span(sql, query.span());
-    reject_unsupported_query_clauses(sql, query, query_span)?;
+    reject_query_clauses(sql, query)?;
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "sqlparser AST whitelist; reject all unsupported variants"
     )]
-    let select = match query.body.as_ref() {
-        SetExpr::Select(select) => select,
-        SetExpr::Query(inner) => {
-            return Err(unsupported("parenthesized query", sql_span(sql, inner.span())));
-        }
-        SetExpr::SetOperation { .. } => {
-            return Err(unsupported(
-                "set operation (UNION/INTERSECT/EXCEPT)",
-                sql_span(sql, query.body.span()),
-            ));
-        }
-        SetExpr::Values(_) => {
-            return Err(unsupported("VALUES query", sql_span(sql, query.body.span())));
-        }
-        other => {
-            return Err(unsupported("unsupported query body", sql_span(sql, other.span())));
-        }
+    let construct = match query.body.as_ref() {
+        SetExpr::Select(select) => return lower_select(sql, catalog, select),
+        SetExpr::Query(_) => "parenthesized query",
+        SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
+        SetExpr::Values(_) => "VALUES query",
+        _ => "unsupported query body",
     };
-    lower_select(sql, catalog, select)
+    Err(unsupported(construct, sql_span(sql, query.body.span())))
 }
 
-fn reject_unsupported_query_clauses(
-    sql: &str,
-    query: &Query,
-    query_span: Option<TextSpan>,
-) -> Result<(), FrontendError> {
+fn reject_query_clauses(sql: &str, query: &Query) -> Result<(), FrontendError> {
     let Query {
         with,
         body: _,
@@ -197,35 +143,20 @@ fn reject_unsupported_query_clauses(
         format_clause,
         pipe_operators,
     } = query;
-    if let Some(clause) = with {
-        return Err(unsupported("WITH (CTE)", sql_span(sql, clause.span()).or(query_span)));
-    }
-    if let Some(clause) = order_by {
-        return Err(unsupported("ORDER BY", sql_span(sql, clause.span()).or(query_span)));
-    }
-    if let Some(clause) = limit_clause {
-        return Err(unsupported("LIMIT/OFFSET", sql_span(sql, clause.span()).or(query_span)));
-    }
-    if let Some(clause) = fetch {
-        return Err(unsupported("FETCH", sql_span(sql, clause.span()).or(query_span)));
-    }
-    if !locks.is_empty() {
-        return Err(unsupported("locking clause", query_span));
-    }
-    if for_clause.is_some() {
-        return Err(unsupported("FOR clause", query_span));
-    }
-    if let Some(setting_list) = settings {
-        let span = setting_list.first().and_then(|s| sql_span(sql, s.span())).or(query_span);
-        return Err(unsupported("SETTINGS", span));
-    }
-    if format_clause.is_some() {
-        return Err(unsupported("FORMAT", query_span));
-    }
-    if !pipe_operators.is_empty() {
-        return Err(unsupported("pipe operator", query_span));
-    }
-    Ok(())
+    let first_setting =
+        settings.as_ref().map(|list| list.first().map_or(Span::empty(), Spanned::span));
+    let clauses = [
+        (with.as_ref().map(Spanned::span), "WITH (CTE)"),
+        (order_by.as_ref().map(Spanned::span), "ORDER BY"),
+        (limit_clause.as_ref().map(Spanned::span), "LIMIT/OFFSET"),
+        (fetch.as_ref().map(Spanned::span), "FETCH"),
+        (unspanned(!locks.is_empty()), "locking clause"),
+        (unspanned(for_clause.is_some()), "FOR clause"),
+        (first_setting, "SETTINGS"),
+        (unspanned(format_clause.is_some()), "FORMAT"),
+        (unspanned(!pipe_operators.is_empty()), "pipe operator"),
+    ];
+    reject_first_present(sql, sql_span(sql, query.span()), clauses)
 }
 
 fn lower_select(
@@ -234,34 +165,31 @@ fn lower_select(
     select: &Select,
 ) -> Result<LoweredQuery, FrontendError> {
     let select_span = sql_span(sql, select.span());
-    reject_unsupported_select_header(sql, select, select_span)?;
-    reject_unsupported_select_tail(sql, select, select_span)?;
-    let is_distinct = extract_distinct(sql, select.distinct.as_ref(), select_span)?;
-    let group_by = extract_group_by(sql, &select.group_by, select_span)?;
+    reject_select_clauses(sql, select, select_span)?;
+    let is_distinct = is_distinct(sql, select.distinct.as_ref(), select_span)?;
+    let group_by = group_by_exprs(sql, &select.group_by, select_span)?;
 
     // SQL logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
-    let lowered_from = from::lower_from(sql, &select.from, select_span)?;
-    let mut plan = lowered_from.plan;
-    if let Some(predicate_expr) = &select.selection {
-        let predicate = expr::lower_scalar_expr(sql, predicate_expr)?;
-        plan = RelationalExpression::Filter { input: Box::new(plan), predicate };
+    let (mut input, tables) = from::lower_from(sql, &select.from, select_span)?;
+    if let Some(predicate) = &select.selection {
+        let predicate = lower_expr(sql, predicate, &mut RowScope)?;
+        input = RelationalExpression::Filter { input: Box::new(input), predicate };
     }
-    let is_aggregate =
-        !group_by.is_empty() || aggregate::projection_has_aggregate(&select.projection);
-    plan = if is_aggregate {
-        aggregate::lower_aggregate_and_projection(aggregate::AggregateInput {
-            sql,
-            catalog,
-            pre_agg_plan: plan,
-            group_by,
-            projection: &select.projection,
-            select_span,
-        })?
+    let projection = &select.projection;
+    let (input, items) = if !group_by.is_empty() || aggregate::projection_has_aggregate(projection)
+    {
+        let mut scope = GroupScope::new(sql, catalog, &input, group_by, select_span)?;
+        let items = lower_projection(sql, projection, &mut scope, |item, _, _| {
+            Err(unsupported("wildcard in aggregate query", sql_span(sql, item.span())))
+        })?;
+        (scope.into_aggregate(input), items)
     } else {
-        let ctx = ProjectionContext { sql, catalog, scopes: &lowered_from.scopes };
-        let items = lower_projection(&ctx, &select.projection)?;
-        RelationalExpression::Project { input: Box::new(plan), items }
+        let items = lower_projection(sql, projection, &mut RowScope, |_, options, qualifier| {
+            expand_wildcard(sql, catalog, &tables, options, qualifier)
+        })?;
+        (input, items)
     };
+    let mut plan = RelationalExpression::Project { input: Box::new(input), items };
     if is_distinct {
         plan = RelationalExpression::Distinct { input: Box::new(plan) };
     }
@@ -270,7 +198,7 @@ fn lower_select(
     Ok(LoweredQuery { plan, output_schema })
 }
 
-fn reject_unsupported_select_header(
+fn reject_select_clauses(
     sql: &str,
     select: &Select,
     select_span: Option<TextSpan>,
@@ -286,86 +214,48 @@ fn reject_unsupported_select_header(
         exclude,
         into,
         from: _,
-        lateral_views: _,
-        prewhere: _,
+        lateral_views,
+        prewhere,
         selection: _,
-        connect_by: _,
+        connect_by,
         group_by: _,
-        cluster_by: _,
-        distribute_by: _,
-        sort_by: _,
-        having: _,
-        named_window: _,
-        qualify: _,
-        window_before_qualify: _,
+        cluster_by,
+        distribute_by,
+        sort_by,
+        having,
+        named_window,
+        qualify,
+        window_before_qualify,
         value_table_mode,
         flavor,
     } = select;
-    match flavor {
-        SelectFlavor::Standard => {}
-        SelectFlavor::FromFirst | SelectFlavor::FromFirstNoSelect => {
-            return Err(unsupported("FROM-first SELECT", select_span));
-        }
-    }
-    if let Some(clause) = exclude {
-        return Err(unsupported("SELECT EXCLUDE", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = into {
-        return Err(unsupported("SELECT INTO", sql_span(sql, clause.span()).or(select_span)));
-    }
-    let flags = [
-        (!optimizer_hints.is_empty(), "optimizer hints"),
-        (select_modifiers.is_some(), "SELECT modifiers"),
-        (top.is_some() || *top_before_distinct, "TOP"),
-        (value_table_mode.is_some(), "value table mode"),
+    let from_first = match flavor {
+        SelectFlavor::Standard => false,
+        SelectFlavor::FromFirst | SelectFlavor::FromFirstNoSelect => true,
+    };
+    let clauses = [
+        (unspanned(from_first), "FROM-first SELECT"),
+        (exclude.as_ref().map(Spanned::span), "SELECT EXCLUDE"),
+        (into.as_ref().map(Spanned::span), "SELECT INTO"),
+        (unspanned(!optimizer_hints.is_empty()), "optimizer hints"),
+        (unspanned(select_modifiers.is_some()), "SELECT modifiers"),
+        (unspanned(top.is_some() || *top_before_distinct), "TOP"),
+        (unspanned(value_table_mode.is_some()), "value table mode"),
+        (lateral_views.first().map(Spanned::span), "LATERAL VIEW"),
+        (prewhere.as_ref().map(Spanned::span), "PREWHERE"),
+        (connect_by.first().map(Spanned::span), "CONNECT BY"),
+        (cluster_by.first().map(Spanned::span), "CLUSTER BY"),
+        (distribute_by.first().map(Spanned::span), "DISTRIBUTE BY"),
+        (sort_by.first().map(Spanned::span), "SORT BY"),
+        (having.as_ref().map(Spanned::span), "HAVING"),
+        (named_window.first().map(Spanned::span), "WINDOW"),
+        (qualify.as_ref().map(Spanned::span), "QUALIFY"),
+        (unspanned(*window_before_qualify), "WINDOW/QUALIFY"),
     ];
-    for (present, construct) in flags {
-        if present {
-            return Err(unsupported(construct, select_span));
-        }
-    }
-    Ok(())
+    reject_first_present(sql, select_span, clauses)
 }
 
-fn reject_unsupported_select_tail(
-    sql: &str,
-    select: &Select,
-    select_span: Option<TextSpan>,
-) -> Result<(), FrontendError> {
-    if let Some(clause) = select.lateral_views.first() {
-        return Err(unsupported("LATERAL VIEW", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = &select.prewhere {
-        return Err(unsupported("PREWHERE", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = select.connect_by.first() {
-        return Err(unsupported("CONNECT BY", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = select.cluster_by.first() {
-        return Err(unsupported("CLUSTER BY", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = select.distribute_by.first() {
-        return Err(unsupported("DISTRIBUTE BY", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = select.sort_by.first() {
-        return Err(unsupported("SORT BY", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = &select.having {
-        return Err(unsupported("HAVING", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = select.named_window.first() {
-        return Err(unsupported("WINDOW", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if let Some(clause) = &select.qualify {
-        return Err(unsupported("QUALIFY", sql_span(sql, clause.span()).or(select_span)));
-    }
-    if select.window_before_qualify {
-        return Err(unsupported("WINDOW/QUALIFY", select_span));
-    }
-    Ok(())
-}
-
-fn extract_distinct(
+fn is_distinct(
     sql: &str,
     distinct: Option<&Distinct>,
     select_span: Option<TextSpan>,
@@ -381,7 +271,7 @@ fn extract_distinct(
     }
 }
 
-fn extract_group_by<'a>(
+fn group_by_exprs<'a>(
     sql: &str,
     group_by: &'a GroupByExpr,
     select_span: Option<TextSpan>,
@@ -389,122 +279,115 @@ fn extract_group_by<'a>(
     let span = sql_span(sql, group_by.span()).or(select_span);
     match group_by {
         GroupByExpr::All(_) => Err(unsupported("GROUP BY ALL", span)),
-        GroupByExpr::Expressions(exprs, modifiers) => {
-            if !modifiers.is_empty() {
-                return Err(unsupported("GROUP BY modifier", span));
-            }
-            Ok(exprs.as_slice())
+        GroupByExpr::Expressions(_, modifiers) if !modifiers.is_empty() => {
+            Err(unsupported("GROUP BY modifier", span))
         }
+        GroupByExpr::Expressions(exprs, _) => Ok(exprs),
     }
 }
 
 fn lower_projection(
-    ctx: &ProjectionContext<'_>,
+    sql: &str,
     projection: &[SelectItem],
+    scope: &mut impl ExprScope,
+    lower_wildcard: impl Fn(
+        &SelectItem,
+        &WildcardAdditionalOptions,
+        Option<&SelectItemQualifiedWildcardKind>,
+    ) -> Result<Vec<ProjectionItem>, FrontendError>,
 ) -> Result<Vec<ProjectionItem>, FrontendError> {
     let mut items = Vec::with_capacity(projection.len());
     for item in projection {
-        lower_projection_item(ctx, item, &mut items)?;
+        match item {
+            SelectItem::UnnamedExpr(expr) => {
+                let lowered = lower_expr(sql, expr, scope)?;
+                items.push(ProjectionItem { expr: lowered, alias: bare_column_alias(sql, expr)? });
+            }
+            SelectItem::ExprWithAlias { expr, alias } => {
+                let alias = ColumnName::new(normalize_ident(alias));
+                let lowered = if let Expr::Function(func) = expr {
+                    scope.function(func, sql_span(sql, expr.span()), Some(&alias))?
+                } else {
+                    lower_expr(sql, expr, scope)?
+                };
+                items.push(ProjectionItem { expr: lowered, alias });
+            }
+            SelectItem::ExprWithAliases { .. } => {
+                return Err(unsupported("multi-alias projection", sql_span(sql, item.span())));
+            }
+            SelectItem::Wildcard(options) => items.extend(lower_wildcard(item, options, None)?),
+            SelectItem::QualifiedWildcard(kind, options) => {
+                items.extend(lower_wildcard(item, options, Some(kind))?);
+            }
+        }
     }
     Ok(items)
 }
 
-fn lower_projection_item(
-    ctx: &ProjectionContext<'_>,
-    item: &SelectItem,
-    items: &mut Vec<ProjectionItem>,
-) -> Result<(), FrontendError> {
-    match item {
-        SelectItem::UnnamedExpr(expr) => {
-            let lowered = expr::lower_scalar_expr(ctx.sql, expr)?;
-            let Some(alias) = bare_column_alias(expr) else {
-                return Err(FrontendError::MissingAlias {
-                    expr: expr.to_string(),
-                    span: sql_span(ctx.sql, expr.span()),
-                });
-            };
-            items.push(ProjectionItem { expr: lowered, alias });
-            Ok(())
+fn bare_column_alias(sql: &str, expr: &Expr) -> Result<ColumnName, FrontendError> {
+    match column_ref(sql, expr)? {
+        Some(col_ref) => Ok(col_ref.column),
+        None => Err(FrontendError::MissingAlias {
+            expr: expr.to_string(),
+            span: sql_span(sql, expr.span()),
+        }),
+    }
+}
+
+fn expand_wildcard(
+    sql: &str,
+    catalog: &Catalog,
+    tables: &[TableScope],
+    options: &WildcardAdditionalOptions,
+    qualifier: Option<&SelectItemQualifiedWildcardKind>,
+) -> Result<Vec<ProjectionItem>, FrontendError> {
+    let options_span = sql_span(sql, options.span());
+    if has_wildcard_options(options) {
+        return Err(unsupported("wildcard modifier", options_span));
+    }
+    let (tables, span) = match qualifier {
+        None => (tables, options_span),
+        Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => (
+            std::slice::from_ref(qualified_wildcard_table(sql, tables, name)?),
+            sql_span(sql, name.span()),
+        ),
+        Some(SelectItemQualifiedWildcardKind::Expr(expr)) => {
+            return Err(unsupported("expression wildcard", sql_span(sql, expr.span())));
         }
-        SelectItem::ExprWithAlias { expr, alias } => {
-            let lowered = expr::lower_scalar_expr(ctx.sql, expr)?;
-            items.push(ProjectionItem {
-                expr: lowered,
-                alias: ColumnName::new(normalize_ident(alias)),
+    };
+    let mut items = Vec::new();
+    for table in tables {
+        let Some(schema) = catalog.table(&table.table) else {
+            return Err(FrontendError::SpannedIr {
+                source: IrError::UnknownTable(table.table.clone()),
+                span,
             });
-            Ok(())
-        }
-        SelectItem::ExprWithAliases { .. } => {
-            Err(unsupported("multi-alias projection", sql_span(ctx.sql, item.span())))
-        }
-        SelectItem::Wildcard(options) => expand_unqualified_wildcard(ctx, options, items),
-        SelectItem::QualifiedWildcard(kind, options) => {
-            expand_qualified_wildcard(ctx, kind, options, items)
-        }
-    }
-}
-
-fn expand_unqualified_wildcard(
-    ctx: &ProjectionContext<'_>,
-    options: &WildcardAdditionalOptions,
-    items: &mut Vec<ProjectionItem>,
-) -> Result<(), FrontendError> {
-    let span = sql_span(ctx.sql, options.span());
-    if has_wildcard_options(options) {
-        return Err(unsupported("wildcard modifier", span));
-    }
-    for scope in ctx.scopes {
-        push_table_columns(ctx, scope, span, items)?;
-    }
-    Ok(())
-}
-
-fn expand_qualified_wildcard(
-    ctx: &ProjectionContext<'_>,
-    kind: &SelectItemQualifiedWildcardKind,
-    options: &WildcardAdditionalOptions,
-    items: &mut Vec<ProjectionItem>,
-) -> Result<(), FrontendError> {
-    if has_wildcard_options(options) {
-        return Err(unsupported("wildcard modifier", sql_span(ctx.sql, options.span())));
-    }
-    let obj_name = match kind {
-        SelectItemQualifiedWildcardKind::ObjectName(name) => name,
-        SelectItemQualifiedWildcardKind::Expr(expr) => {
-            return Err(unsupported("expression wildcard", sql_span(ctx.sql, expr.span())));
-        }
-    };
-    let ident = single_ident_from_object_name(ctx.sql, obj_name, "multi-part wildcard qualifier")?;
-    let qualifier = TableName::new(normalize_ident(ident));
-    let span = sql_span(ctx.sql, obj_name.span());
-    let Some(scope) = ctx.scopes.iter().find(|entry| entry.scope_name == qualifier) else {
-        return Err(FrontendError::SpannedIr { source: IrError::UnknownTable(qualifier), span });
-    };
-    push_table_columns(ctx, scope, span, items)
-}
-
-fn push_table_columns(
-    ctx: &ProjectionContext<'_>,
-    scope: &TableScope,
-    span: Option<TextSpan>,
-    items: &mut Vec<ProjectionItem>,
-) -> Result<(), FrontendError> {
-    let Some(table_schema) = ctx.catalog.table(&scope.table) else {
-        return Err(FrontendError::SpannedIr {
-            source: IrError::UnknownTable(scope.table.clone()),
-            span,
-        });
-    };
-    for col in &table_schema.columns {
-        items.push(ProjectionItem {
+        };
+        items.extend(schema.columns.iter().map(|column| ProjectionItem {
             expr: ScalarExpression::Column(ColumnRef::qualified(
-                scope.scope_name.clone(),
-                col.name.clone(),
+                table.scope_name.clone(),
+                column.name.clone(),
             )),
-            alias: col.name.clone(),
-        });
+            alias: column.name.clone(),
+        }));
     }
-    Ok(())
+    Ok(items)
+}
+
+fn qualified_wildcard_table<'t>(
+    sql: &str,
+    tables: &'t [TableScope],
+    name: &ObjectName,
+) -> Result<&'t TableScope, FrontendError> {
+    let ident = single_ident_from_object_name(sql, name, "multi-part wildcard qualifier")?;
+    let qualifier = TableName::new(normalize_ident(ident));
+    match tables.iter().find(|table| table.scope_name == qualifier) {
+        Some(table) => Ok(table),
+        None => Err(FrontendError::SpannedIr {
+            source: IrError::UnknownTable(qualifier),
+            span: sql_span(sql, name.span()),
+        }),
+    }
 }
 
 #[must_use]
@@ -526,69 +409,54 @@ fn has_wildcard_options(options: &WildcardAdditionalOptions) -> bool {
         || opt_alias.is_some()
 }
 
+/// Marks a present clause that has no source span of its own; it is reported at the enclosing
+/// span passed to [`reject_first_present`].
+fn unspanned(present: bool) -> Option<Span> {
+    present.then(Span::empty)
+}
+
+/// Rejects the first clause that is present (`Some`), reporting it at its own span or, when that
+/// span is unavailable, at `enclosing_span`.
+fn reject_first_present<'c>(
+    sql: &str,
+    enclosing_span: Option<TextSpan>,
+    clauses: impl IntoIterator<Item = (Option<Span>, &'c str)>,
+) -> Result<(), FrontendError> {
+    let first_present = clauses.into_iter().find_map(|(span, construct)| Some((span?, construct)));
+    match first_present {
+        Some((span, construct)) => {
+            Err(unsupported(construct, sql_span(sql, span).or(enclosing_span)))
+        }
+        None => Ok(()),
+    }
+}
+
 // PostgreSQL folds unquoted identifiers to ASCII lowercase and preserves quoted identifier case.
 #[must_use]
-pub(super) fn normalize_ident(ident: &Ident) -> String {
+fn normalize_ident(ident: &Ident) -> String {
     match ident.quote_style {
         Some(_) => ident.value.clone(),
         None => ident.value.to_ascii_lowercase(),
     }
 }
 
-pub(super) fn single_ident_from_object_name<'a>(
+fn single_ident_from_object_name<'a>(
     sql: &str,
     name: &'a ObjectName,
     construct: &str,
 ) -> Result<&'a Ident, FrontendError> {
-    let [part] = name.0.as_slice() else {
-        return Err(unsupported(construct, sql_span(sql, name.span())));
-    };
-    match part {
-        ObjectNamePart::Identifier(ident) => Ok(ident),
-        ObjectNamePart::Function(_) => Err(unsupported(construct, sql_span(sql, name.span()))),
-    }
-}
-
-pub(super) fn lower_compound_column_ref(
-    sql: &str,
-    idents: &[Ident],
-    expr_span: Span,
-) -> Result<ColumnRef, FrontendError> {
-    match idents {
-        [col] => Ok(ColumnRef::unqualified(ColumnName::new(normalize_ident(col)))),
-        [table, col] => Ok(ColumnRef::qualified(
-            TableName::new(normalize_ident(table)),
-            ColumnName::new(normalize_ident(col)),
-        )),
-        _ => Err(unsupported(
-            "multi-part identifier with more than two parts",
-            sql_span(sql, expr_span),
-        )),
+    match name.0.as_slice() {
+        [ObjectNamePart::Identifier(ident)] => Ok(ident),
+        _ => Err(unsupported(construct, sql_span(sql, name.span()))),
     }
 }
 
 #[must_use]
-pub(super) fn bare_column_alias(expr: &Expr) -> Option<ColumnName> {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
-    match expr {
-        Expr::Identifier(ident) => Some(ColumnName::new(normalize_ident(ident))),
-        Expr::CompoundIdentifier(idents) => match idents.as_slice() {
-            [col] | [_, col] => Some(ColumnName::new(normalize_ident(col))),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-#[must_use]
-pub(super) fn sql_span(sql: &str, span: Span) -> Option<TextSpan> {
+fn sql_span(sql: &str, span: Span) -> Option<TextSpan> {
     from_sqlparser_span(sql, span)
 }
 
 #[must_use]
-pub(super) fn unsupported(construct: impl Into<String>, span: Option<TextSpan>) -> FrontendError {
+fn unsupported(construct: impl Into<String>, span: Option<TextSpan>) -> FrontendError {
     FrontendError::UnsupportedConstruct { construct: construct.into(), span }
 }
