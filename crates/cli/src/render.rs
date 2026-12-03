@@ -5,25 +5,28 @@ use ir::{CellValue, ColumnName, Law, LawResult, TableInstance, VerificationOutco
 use serde::Serialize;
 
 use crate::OutputFormat;
-use crate::runner::FileReport;
 
 #[derive(Debug, Serialize)]
-struct JsonReport<'a> {
-    schema: &'a str,
-    files: &'a [FileReport],
+pub(crate) struct FileReport {
+    pub(crate) query: String,
+    pub(crate) bound: usize,
+    pub(crate) results: Vec<LawResult>,
 }
 
-pub(crate) fn write_report(
-    format: OutputFormat,
-    schema: &str,
-    files: &[FileReport],
-    out: &mut dyn Write,
-) -> io::Result<()> {
-    match format {
-        OutputFormat::Text => write_text_report(files, out),
-        OutputFormat::Json => {
-            serde_json::to_writer_pretty(&mut *out, &JsonReport { schema, files })?;
-            writeln!(out)
+#[derive(Debug, Serialize)]
+pub(crate) struct Report<'a> {
+    pub(crate) schema: &'a str,
+    pub(crate) files: &'a [FileReport],
+}
+
+impl Report<'_> {
+    pub(crate) fn write(&self, format: OutputFormat, out: &mut dyn Write) -> io::Result<()> {
+        match format {
+            OutputFormat::Text => write_text_report(self.files, out),
+            OutputFormat::Json => {
+                serde_json::to_writer_pretty(&mut *out, self)?;
+                writeln!(out)
+            }
         }
     }
 }
@@ -107,9 +110,8 @@ mod tests {
         VerificationOutcome,
     };
 
-    use super::{format_cell, format_law, write_report, write_text_report};
+    use super::{FileReport, Report, format_cell, format_law, write_text_report};
     use crate::OutputFormat;
-    use crate::runner::FileReport;
 
     fn make_row(entries: &[(&str, CellValue)]) -> Row {
         let cells = entries
@@ -131,7 +133,7 @@ mod tests {
 
     fn render_json(schema: &str, files: &[FileReport]) -> String {
         let mut buf = Vec::new();
-        write_report(OutputFormat::Json, schema, files, &mut buf).unwrap();
+        Report { schema, files }.write(OutputFormat::Json, &mut buf).unwrap();
         String::from_utf8(buf).unwrap()
     }
 

@@ -6,17 +6,9 @@ use std::process::ExitCode;
 use frontend::{ErrorSource, FrontendError, PreparedQuery, SchemaSpec};
 use ir::{LawResult, VerificationOutcome};
 use miette::{GraphicalReportHandler, GraphicalTheme};
-use serde::Serialize;
 
 use crate::CheckArgs;
-use crate::render::write_report;
-
-#[derive(Debug, Serialize)]
-pub(crate) struct FileReport {
-    pub(crate) query: String,
-    pub(crate) bound: usize,
-    pub(crate) results: Vec<LawResult>,
-}
+use crate::render::{FileReport, Report};
 
 struct SourceFile {
     display_path: String,
@@ -30,8 +22,8 @@ pub(crate) fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, S
     let prepare = |path: &PathBuf| prepare_query(path, &schema, &spec, args.bound);
     let prepared: Vec<_> = args.queries.iter().map(prepare).collect::<Result<_, _>>()?;
     let reports: Vec<_> = prepared.into_iter().map(verify_query).collect::<Result<_, _>>()?;
-    write_report(args.format, &schema.display_path, &reports, out)
-        .map_err(|err| format!("failed to write output: {err}"))?;
+    let report = Report { schema: &schema.display_path, files: &reports };
+    report.write(args.format, out).map_err(|err| format!("failed to write output: {err}"))?;
     Ok(compute_exit_code(&reports))
 }
 
@@ -104,7 +96,8 @@ mod tests {
     use frontend::{FrontendError, TextSpan};
     use ir::{ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome};
 
-    use super::{FileReport, SourceFile, compute_exit_code, display_path, render_frontend_error};
+    use super::{SourceFile, compute_exit_code, display_path, render_frontend_error};
+    use crate::render::FileReport;
     use crate::{CheckArgs, Cli, OutputFormat, run, write_failure};
 
     fn assert_exit_code(actual: ExitCode, expected: u8) {
