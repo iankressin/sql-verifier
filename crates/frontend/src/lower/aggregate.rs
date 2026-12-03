@@ -12,10 +12,10 @@ use sqlparser::ast::{
 use crate::error::FrontendError;
 use crate::span::TextSpan;
 
-use super::expr::{ExprScope, column_ref};
+use super::expr::column_ref;
 use super::{
-    normalize_ident, reject_first_present, single_ident_from_object_name, sql_span, unspanned,
-    unsupported,
+    Result, normalize_ident, reject_first_present, single_ident_from_object_name, sql_span,
+    unspanned, unsupported,
 };
 
 pub(super) fn projection_has_aggregate(projection: &[SelectItem]) -> bool {
@@ -56,8 +56,7 @@ fn is_aggregate_function(func: &Function) -> bool {
     func.over.is_none() && matches!(normalize_ident(ident).as_str(), "count" | "sum")
 }
 
-/// Expression scope after `GROUP BY`: bare columns must be grouped, and each aggregate call
-/// becomes an output column of the `Aggregate` node.
+/// Bare columns must be `GROUP BY` columns; each COUNT/SUM call becomes an aggregate output.
 #[derive(Debug)]
 pub(super) struct GroupScope<'a> {
     sql: &'a str,
@@ -76,9 +75,9 @@ impl<'a> GroupScope<'a> {
         input: &RelationalExpression,
         group_by: &[Expr],
         select_span: Option<TextSpan>,
-    ) -> Result<Self, FrontendError> {
+    ) -> Result<Self> {
         let group_by: Vec<_> =
-            group_by.iter().map(|expr| group_by_column(sql, expr)).collect::<Result<_, _>>()?;
+            group_by.iter().map(|expr| group_by_column(sql, expr)).collect::<Result<_>>()?;
         let pre_agg_schema = validate_plan(catalog, input)
             .map_err(|source| FrontendError::SpannedIr { source, span: select_span })?;
         let mut grouped_columns = BTreeSet::new();
@@ -112,6 +111,35 @@ impl<'a> GroupScope<'a> {
         }
     }
 
+    pub(super) fn column(
+        &self,
+        col_ref: ColumnRef,
+        span: Option<TextSpan>,
+    ) -> Result<ScalarExpression> {
+        let resolved = resolve_column(&self.pre_agg_schema, &col_ref, span)?;
+        if !self.grouped_columns.contains(&(resolved.qualifier.clone(), resolved.name.clone())) {
+            let construct = format!("ungrouped column `{}` in aggregate query", col_ref.column);
+            return Err(unsupported(construct, span));
+        }
+        Ok(ScalarExpression::Column(col_ref))
+    }
+
+    /// The aggregate output takes `alias` when given and still unused, else a synthetic name.
+    pub(super) fn aggregate(
+        &mut self,
+        func: &Function,
+        span: Option<TextSpan>,
+        alias: Option<&ColumnName>,
+    ) -> Result<ScalarExpression> {
+        let op = lower_aggregate_call(self.sql, func, span)?;
+        let output_name = match alias {
+            Some(alias) if self.used_output_names.insert(alias.clone()) => alias.clone(),
+            Some(_) | None => self.synthetic_name(),
+        };
+        self.aggregates.push(AggregateExpression { op, alias: output_name.clone() });
+        Ok(ScalarExpression::Column(ColumnRef::unqualified(output_name)))
+    }
+
     fn synthetic_name(&mut self) -> ColumnName {
         loop {
             let candidate = ColumnName::new(format!("__agg_{}", self.next_synthetic_id));
@@ -123,39 +151,7 @@ impl<'a> GroupScope<'a> {
     }
 }
 
-impl ExprScope for GroupScope<'_> {
-    fn column(
-        &mut self,
-        col_ref: ColumnRef,
-        span: Option<TextSpan>,
-    ) -> Result<ScalarExpression, FrontendError> {
-        let resolved = resolve_column(&self.pre_agg_schema, &col_ref, span)?;
-        if !self.grouped_columns.contains(&(resolved.qualifier.clone(), resolved.name.clone())) {
-            return Err(unsupported(
-                format!("ungrouped column `{}` in aggregate query", col_ref.column),
-                span,
-            ));
-        }
-        Ok(ScalarExpression::Column(col_ref))
-    }
-
-    fn function(
-        &mut self,
-        func: &Function,
-        span: Option<TextSpan>,
-        alias: Option<&ColumnName>,
-    ) -> Result<ScalarExpression, FrontendError> {
-        let op = lower_aggregate_call(self.sql, func, span)?;
-        let output_name = match alias {
-            Some(alias) if self.used_output_names.insert(alias.clone()) => alias.clone(),
-            Some(_) | None => self.synthetic_name(),
-        };
-        self.aggregates.push(AggregateExpression { op, alias: output_name.clone() });
-        Ok(ScalarExpression::Column(ColumnRef::unqualified(output_name)))
-    }
-}
-
-fn group_by_column(sql: &str, expr: &Expr) -> Result<(ColumnRef, Option<TextSpan>), FrontendError> {
+fn group_by_column(sql: &str, expr: &Expr) -> Result<(ColumnRef, Option<TextSpan>)> {
     let span = sql_span(sql, expr.span());
     match column_ref(sql, expr)? {
         Some(col_ref) => Ok((col_ref, span)),
@@ -169,7 +165,7 @@ fn resolve_column<'s>(
     schema: &'s OutputSchema,
     col_ref: &ColumnRef,
     span: Option<TextSpan>,
-) -> Result<&'s OutputColumn, FrontendError> {
+) -> Result<&'s OutputColumn> {
     let mut matches = schema.columns.iter().filter(|col| {
         col.name == col_ref.column
             && col_ref.table.as_ref().is_none_or(|table| col.qualifier.as_ref() == Some(table))
@@ -184,37 +180,12 @@ fn resolve_column<'s>(
     Ok(first)
 }
 
-fn lower_aggregate_call(
-    sql: &str,
-    func: &Function,
-    func_span: Option<TextSpan>,
-) -> Result<AggOp, FrontendError> {
-    reject_function_modifiers(sql, func, func_span)?;
-    let name = single_ident_from_object_name(sql, &func.name, "qualified function name")?;
-    let lower_argument = match normalize_ident(name).as_str() {
-        "count" => lower_count_argument,
-        "sum" => lower_sum_argument,
-        _ => {
-            return Err(unsupported(
-                format!("function `{}` (only COUNT and SUM are supported)", func.name),
-                func_span,
-            ));
-        }
-    };
-    let (argument, argument_span) = single_argument(sql, &func.args, func_span)?;
-    lower_argument(sql, argument, argument_span)
-}
-
-fn reject_function_modifiers(
-    sql: &str,
-    func: &Function,
-    func_span: Option<TextSpan>,
-) -> Result<(), FrontendError> {
+fn lower_aggregate_call(sql: &str, func: &Function, func_span: Option<TextSpan>) -> Result<AggOp> {
     let Function {
-        name: _,
+        name,
         uses_odbc_syntax,
         parameters,
-        args: _,
+        args,
         within_group,
         filter,
         null_treatment,
@@ -232,14 +203,25 @@ fn reject_function_modifiers(
         (unspanned(null_treatment.is_some()), "IGNORE/RESPECT NULLS clause"),
         (unspanned(has_parameters), "parametric function"),
     ];
-    reject_first_present(sql, func_span, modifiers)
+    reject_first_present(sql, func_span, modifiers)?;
+    let ident = single_ident_from_object_name(sql, name, "qualified function name")?;
+    let lower_argument = match normalize_ident(ident).as_str() {
+        "count" => lower_count_argument,
+        "sum" => lower_sum_argument,
+        _ => {
+            let construct = format!("function `{name}` (only COUNT and SUM are supported)");
+            return Err(unsupported(construct, func_span));
+        }
+    };
+    let (argument, argument_span) = single_argument(sql, args, func_span)?;
+    lower_argument(sql, argument, argument_span)
 }
 
 fn single_argument<'f>(
     sql: &str,
     args: &'f FunctionArguments,
     func_span: Option<TextSpan>,
-) -> Result<(&'f FunctionArgExpr, Option<TextSpan>), FrontendError> {
+) -> Result<(&'f FunctionArgExpr, Option<TextSpan>)> {
     let FunctionArgumentList { duplicate_treatment, args, clauses } = match args {
         FunctionArguments::List(list) => list,
         FunctionArguments::None => {
@@ -270,16 +252,16 @@ fn single_argument<'f>(
 fn lower_count_argument(
     sql: &str,
     argument: &FunctionArgExpr,
-    argument_span: Option<TextSpan>,
-) -> Result<AggOp, FrontendError> {
+    span: Option<TextSpan>,
+) -> Result<AggOp> {
     match argument {
         FunctionArgExpr::Wildcard => Ok(AggOp::CountStar),
         FunctionArgExpr::Expr(expr) => Ok(AggOp::CountColumn(argument_column(sql, expr, "COUNT")?)),
         FunctionArgExpr::QualifiedWildcard(_) => {
-            Err(unsupported("qualified wildcard in COUNT", argument_span))
+            Err(unsupported("qualified wildcard in COUNT", span))
         }
         FunctionArgExpr::WildcardWithOptions(_) => {
-            Err(unsupported("wildcard modifier in COUNT", argument_span))
+            Err(unsupported("wildcard modifier in COUNT", span))
         }
     }
 }
@@ -287,19 +269,17 @@ fn lower_count_argument(
 fn lower_sum_argument(
     sql: &str,
     argument: &FunctionArgExpr,
-    argument_span: Option<TextSpan>,
-) -> Result<AggOp, FrontendError> {
+    span: Option<TextSpan>,
+) -> Result<AggOp> {
     match argument {
         FunctionArgExpr::Expr(expr) => Ok(AggOp::Sum(argument_column(sql, expr, "SUM")?)),
         FunctionArgExpr::Wildcard
         | FunctionArgExpr::QualifiedWildcard(_)
-        | FunctionArgExpr::WildcardWithOptions(_) => {
-            Err(unsupported("wildcard in SUM", argument_span))
-        }
+        | FunctionArgExpr::WildcardWithOptions(_) => Err(unsupported("wildcard in SUM", span)),
     }
 }
 
-fn argument_column(sql: &str, expr: &Expr, fn_name: &str) -> Result<ColumnRef, FrontendError> {
+fn argument_column(sql: &str, expr: &Expr, fn_name: &str) -> Result<ColumnRef> {
     if let Some(col_ref) = column_ref(sql, expr)? {
         return Ok(col_ref);
     }

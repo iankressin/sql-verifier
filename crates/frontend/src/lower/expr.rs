@@ -6,56 +6,43 @@ use sqlparser::ast::{
 use crate::error::FrontendError;
 use crate::span::TextSpan;
 
-use super::{normalize_ident, sql_span, unsupported};
+use super::aggregate::GroupScope;
+use super::{Result, normalize_ident, sql_span, unsupported};
 
-/// Decides what column references and function calls lower to: plain row expressions, or
-/// grouped columns and aggregate outputs inside an aggregate `SELECT`.
-pub(super) trait ExprScope {
-    fn column(
-        &mut self,
-        col_ref: ColumnRef,
-        span: Option<TextSpan>,
-    ) -> Result<ScalarExpression, FrontendError>;
+/// What an expression is evaluated over; decides how column references and function calls lower.
+#[derive(Debug)]
+pub(super) enum Scope<'a> {
+    /// Input rows (`WHERE`, `JOIN ... ON`, plain `SELECT`): no function calls are supported.
+    Rows,
+    /// Groups of an aggregate `SELECT`: columns must be grouped; COUNT/SUM become aggregates.
+    Groups(GroupScope<'a>),
+}
 
-    /// `alias` is set when the call is an entire `SELECT` item with an explicit alias.
+impl Scope<'_> {
+    fn column(&mut self, col_ref: ColumnRef, span: Option<TextSpan>) -> Result<ScalarExpression> {
+        match self {
+            Self::Rows => Ok(ScalarExpression::Column(col_ref)),
+            Self::Groups(groups) => groups.column(col_ref, span),
+        }
+    }
+
     fn function(
         &mut self,
         func: &Function,
         span: Option<TextSpan>,
         alias: Option<&ColumnName>,
-    ) -> Result<ScalarExpression, FrontendError>;
-}
-
-#[derive(Debug)]
-pub(super) struct RowScope;
-
-impl ExprScope for RowScope {
-    fn column(
-        &mut self,
-        col_ref: ColumnRef,
-        _span: Option<TextSpan>,
-    ) -> Result<ScalarExpression, FrontendError> {
-        Ok(ScalarExpression::Column(col_ref))
-    }
-
-    fn function(
-        &mut self,
-        func: &Function,
-        span: Option<TextSpan>,
-        _alias: Option<&ColumnName>,
-    ) -> Result<ScalarExpression, FrontendError> {
-        if func.over.is_some() {
-            return Err(unsupported("window function (OVER)", span));
+    ) -> Result<ScalarExpression> {
+        match self {
+            Self::Groups(groups) => groups.aggregate(func, span, alias),
+            Self::Rows if func.over.is_some() => Err(unsupported("window function (OVER)", span)),
+            Self::Rows => {
+                Err(unsupported(format!("function `{}` outside aggregate SELECT", func.name), span))
+            }
         }
-        Err(unsupported(format!("function `{}` outside aggregate SELECT", func.name), span))
     }
 }
 
-pub(super) fn lower_expr(
-    sql: &str,
-    expr: &Expr,
-    scope: &mut impl ExprScope,
-) -> Result<ScalarExpression, FrontendError> {
+pub(super) fn lower_expr(sql: &str, expr: &Expr, scope: &mut Scope) -> Result<ScalarExpression> {
     let span = sql_span(sql, expr.span());
     if let Some(col_ref) = column_ref(sql, expr)? {
         return scope.column(col_ref, span);
@@ -86,17 +73,30 @@ pub(super) fn lower_expr(
     }
 }
 
+/// A function call that is an entire aliased `SELECT` item gives its aggregate output that alias.
+pub(super) fn lower_aliased_expr(
+    sql: &str,
+    expr: &Expr,
+    alias: &ColumnName,
+    scope: &mut Scope,
+) -> Result<ScalarExpression> {
+    if let Expr::Function(func) = expr {
+        return scope.function(func, sql_span(sql, expr.span()), Some(alias));
+    }
+    lower_expr(sql, expr, scope)
+}
+
 fn lower_unary(
     sql: &str,
     op: UnaryOp,
     inner: &Expr,
-    scope: &mut impl ExprScope,
-) -> Result<ScalarExpression, FrontendError> {
+    scope: &mut Scope,
+) -> Result<ScalarExpression> {
     Ok(ScalarExpression::Unary { op, expr: Box::new(lower_expr(sql, inner, scope)?) })
 }
 
 /// Returns `Ok(None)` when `expr` is not a (possibly table-qualified) column reference.
-pub(super) fn column_ref(sql: &str, expr: &Expr) -> Result<Option<ColumnRef>, FrontendError> {
+pub(super) fn column_ref(sql: &str, expr: &Expr) -> Result<Option<ColumnRef>> {
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "sqlparser AST whitelist; reject all unsupported variants"
@@ -121,41 +121,30 @@ pub(super) fn column_ref(sql: &str, expr: &Expr) -> Result<Option<ColumnRef>, Fr
 
 // SQL parses -9223372036854775808 as unary minus on a positive literal exceeding i64::MAX.
 fn is_min_i64_negation(op: UnaryOperator, inner: &Expr) -> bool {
-    if op != UnaryOperator::Minus {
-        return false;
-    }
     let Expr::Value(ValueWithSpan { value: Value::Number(raw, false), .. }) = inner else {
         return false;
     };
-    raw == "9223372036854775808"
+    op == UnaryOperator::Minus && raw == "9223372036854775808"
 }
 
-fn lower_literal(sql: &str, value_with_span: &ValueWithSpan) -> Result<Literal, FrontendError> {
-    let span = sql_span(sql, value_with_span.span);
+fn lower_literal(sql: &str, value: &ValueWithSpan) -> Result<Literal> {
+    let span = sql_span(sql, value.span);
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "sqlparser AST whitelist; reject all unsupported variants"
     )]
-    match &value_with_span.value {
+    match &value.value {
         Value::Null => Ok(Literal::Null),
         Value::Boolean(value) => Ok(Literal::Bool(*value)),
         Value::SingleQuotedString(text) => Ok(Literal::Text(text.clone())),
-        Value::Number(raw, is_long) => lower_number_literal(raw, *is_long, span),
+        Value::Number(_, true) => Err(unsupported("long integer literal suffix", span)),
+        Value::Number(raw, false) => lower_integer_literal(raw, span),
         _ => Err(unsupported("unsupported literal", span)),
     }
 }
 
-fn lower_number_literal(
-    raw: &str,
-    is_long: bool,
-    span: Option<TextSpan>,
-) -> Result<Literal, FrontendError> {
-    if is_long {
-        return Err(unsupported("long integer literal suffix", span));
-    }
-    let has_radix_prefix =
-        ["0x", "0X", "0b", "0B", "0o", "0O"].iter().any(|prefix| raw.starts_with(prefix));
-    if has_radix_prefix {
+fn lower_integer_literal(raw: &str, span: Option<TextSpan>) -> Result<Literal> {
+    if ["0x", "0X", "0b", "0B", "0o", "0O"].iter().any(|prefix| raw.starts_with(prefix)) {
         return Err(unsupported("non-decimal integer literal", span));
     }
     if raw.contains(['.', 'e', 'E']) {
@@ -166,7 +155,7 @@ fn lower_number_literal(
         .map_err(|_| FrontendError::InvalidIntegerLiteral { raw: raw.to_owned(), span })
 }
 
-fn lower_unary_op(op: UnaryOperator, span: Option<TextSpan>) -> Result<UnaryOp, FrontendError> {
+fn lower_unary_op(op: UnaryOperator, span: Option<TextSpan>) -> Result<UnaryOp> {
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "sqlparser AST whitelist; reject all unsupported variants"
@@ -178,7 +167,7 @@ fn lower_unary_op(op: UnaryOperator, span: Option<TextSpan>) -> Result<UnaryOp, 
     }
 }
 
-fn lower_binary_op(op: &BinaryOperator, span: Option<TextSpan>) -> Result<BinaryOp, FrontendError> {
+fn lower_binary_op(op: &BinaryOperator, span: Option<TextSpan>) -> Result<BinaryOp> {
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "sqlparser AST whitelist; reject all unsupported variants"

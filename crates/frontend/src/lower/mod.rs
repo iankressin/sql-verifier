@@ -21,8 +21,10 @@ use crate::schema::SchemaSpec;
 use crate::span::{TextSpan, from_sqlparser_span};
 
 use self::aggregate::GroupScope;
-use self::expr::{ExprScope, RowScope, column_ref, lower_expr};
+use self::expr::{Scope, column_ref, lower_aliased_expr, lower_expr};
 use self::from::TableScope;
+
+type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LoweredQuery {
@@ -42,7 +44,7 @@ pub struct PreparedQuery {
 /// # Errors
 /// Returns [`FrontendError`] if the SQL fails to parse, is not exactly one supported `SELECT`
 /// statement, omits a required column alias, or fails IR plan validation.
-pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery, FrontendError> {
+pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery> {
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
         .map_err(|err| FrontendError::SqlParse { message: err.to_string(), span: None })?;
     match statements.as_slice() {
@@ -66,7 +68,7 @@ pub fn prepare_query(
     sql: &str,
     schema: &SchemaSpec,
     cli_bound_override: Option<usize>,
-) -> Result<PreparedQuery, FrontendError> {
+) -> Result<PreparedQuery> {
     let directives = parse_sql_directives(sql)?;
     if directives.laws.is_empty() {
         return Err(FrontendError::NoLawsDeclared);
@@ -74,25 +76,22 @@ pub fn prepare_query(
     let max_bound =
         resolve_max_bound(cli_bound_override, directives.bound_override, schema.default_max_bound)?;
     let LoweredQuery { plan, output_schema } = parse_and_lower_sql(sql, &schema.catalog)?;
-
-    let mut spec = VerificationSpec {
+    let spec_with = |axioms, laws| VerificationSpec {
         catalog: schema.catalog.clone(),
-        axioms: schema.axioms.clone(),
-        laws: Vec::new(),
+        axioms,
+        laws,
         max_bound,
     };
-    validate_spec(&spec, &output_schema).map_err(FrontendError::SchemaIr)?;
+
+    let schema_spec = spec_with(schema.axioms.clone(), Vec::new());
+    validate_spec(&schema_spec, &output_schema).map_err(FrontendError::SchemaIr)?;
     for spanned_law in &directives.laws {
-        let single_law_spec = VerificationSpec {
-            catalog: schema.catalog.clone(),
-            axioms: Vec::new(),
-            laws: vec![spanned_law.law.clone()],
-            max_bound,
-        };
+        let single_law_spec = spec_with(Vec::new(), vec![spanned_law.law.clone()]);
         validate_spec(&single_law_spec, &output_schema)
             .map_err(|source| FrontendError::SpannedIr { source, span: Some(spanned_law.span) })?;
     }
-    spec.laws = directives.laws.into_iter().map(|spanned| spanned.law).collect();
+    let laws = directives.laws.into_iter().map(|spanned| spanned.law).collect();
+    let spec = spec_with(schema.axioms.clone(), laws);
     validate_spec(&spec, &output_schema)
         .map_err(|source| FrontendError::SpannedIr { source, span: None })?;
     Ok(PreparedQuery { plan, output_schema, spec })
@@ -102,7 +101,7 @@ fn resolve_max_bound(
     cli_bound_override: Option<usize>,
     directive_bound: Option<(usize, TextSpan)>,
     schema_default_bound: usize,
-) -> Result<usize, FrontendError> {
+) -> Result<usize> {
     let (max_bound, source, span) = match (cli_bound_override, directive_bound) {
         (Some(bound), _) => (bound, ErrorSource::Query, None),
         (None, Some((bound, span))) => (bound, ErrorSource::Query, Some(span)),
@@ -114,7 +113,7 @@ fn resolve_max_bound(
     Ok(max_bound)
 }
 
-fn lower_query(sql: &str, catalog: &Catalog, query: &Query) -> Result<LoweredQuery, FrontendError> {
+fn lower_query(sql: &str, catalog: &Catalog, query: &Query) -> Result<LoweredQuery> {
     reject_query_clauses(sql, query)?;
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -130,7 +129,7 @@ fn lower_query(sql: &str, catalog: &Catalog, query: &Query) -> Result<LoweredQue
     Err(unsupported(construct, sql_span(sql, query.body.span())))
 }
 
-fn reject_query_clauses(sql: &str, query: &Query) -> Result<(), FrontendError> {
+fn reject_query_clauses(sql: &str, query: &Query) -> Result<()> {
     let Query {
         with,
         body: _,
@@ -159,11 +158,7 @@ fn reject_query_clauses(sql: &str, query: &Query) -> Result<(), FrontendError> {
     reject_first_present(sql, sql_span(sql, query.span()), clauses)
 }
 
-fn lower_select(
-    sql: &str,
-    catalog: &Catalog,
-    select: &Select,
-) -> Result<LoweredQuery, FrontendError> {
+fn lower_select(sql: &str, catalog: &Catalog, select: &Select) -> Result<LoweredQuery> {
     let select_span = sql_span(sql, select.span());
     reject_select_clauses(sql, select, select_span)?;
     let is_distinct = is_distinct(sql, select.distinct.as_ref(), select_span)?;
@@ -172,22 +167,20 @@ fn lower_select(
     // SQL logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
     let (mut input, tables) = from::lower_from(sql, &select.from, select_span)?;
     if let Some(predicate) = &select.selection {
-        let predicate = lower_expr(sql, predicate, &mut RowScope)?;
+        let predicate = lower_expr(sql, predicate, &mut Scope::Rows)?;
         input = RelationalExpression::Filter { input: Box::new(input), predicate };
     }
-    let projection = &select.projection;
-    let (input, items) = if !group_by.is_empty() || aggregate::projection_has_aggregate(projection)
-    {
-        let mut scope = GroupScope::new(sql, catalog, &input, group_by, select_span)?;
-        let items = lower_projection(sql, projection, &mut scope, |item, _, _| {
-            Err(unsupported("wildcard in aggregate query", sql_span(sql, item.span())))
-        })?;
-        (scope.into_aggregate(input), items)
-    } else {
-        let items = lower_projection(sql, projection, &mut RowScope, |_, options, qualifier| {
-            expand_wildcard(sql, catalog, &tables, options, qualifier)
-        })?;
-        (input, items)
+    let mut scope =
+        if !group_by.is_empty() || aggregate::projection_has_aggregate(&select.projection) {
+            Scope::Groups(GroupScope::new(sql, catalog, &input, group_by, select_span)?)
+        } else {
+            Scope::Rows
+        };
+    let projection = ProjectionContext { sql, catalog, tables: &tables };
+    let items = projection.lower(&select.projection, &mut scope)?;
+    let input = match scope {
+        Scope::Rows => input,
+        Scope::Groups(groups) => groups.into_aggregate(input),
     };
     let mut plan = RelationalExpression::Project { input: Box::new(input), items };
     if is_distinct {
@@ -198,11 +191,7 @@ fn lower_select(
     Ok(LoweredQuery { plan, output_schema })
 }
 
-fn reject_select_clauses(
-    sql: &str,
-    select: &Select,
-    select_span: Option<TextSpan>,
-) -> Result<(), FrontendError> {
+fn reject_select_clauses(sql: &str, select: &Select, select_span: Option<TextSpan>) -> Result<()> {
     let Select {
         select_token: _,
         optimizer_hints,
@@ -259,7 +248,7 @@ fn is_distinct(
     sql: &str,
     distinct: Option<&Distinct>,
     select_span: Option<TextSpan>,
-) -> Result<bool, FrontendError> {
+) -> Result<bool> {
     match distinct {
         None => Ok(false),
         Some(Distinct::Distinct) => Ok(true),
@@ -271,11 +260,11 @@ fn is_distinct(
     }
 }
 
-fn group_by_exprs<'a>(
+fn group_by_exprs<'g>(
     sql: &str,
-    group_by: &'a GroupByExpr,
+    group_by: &'g GroupByExpr,
     select_span: Option<TextSpan>,
-) -> Result<&'a [Expr], FrontendError> {
+) -> Result<&'g [Expr]> {
     let span = sql_span(sql, group_by.span()).or(select_span);
     match group_by {
         GroupByExpr::All(_) => Err(unsupported("GROUP BY ALL", span)),
@@ -286,45 +275,103 @@ fn group_by_exprs<'a>(
     }
 }
 
-fn lower_projection(
-    sql: &str,
-    projection: &[SelectItem],
-    scope: &mut impl ExprScope,
-    lower_wildcard: impl Fn(
-        &SelectItem,
-        &WildcardAdditionalOptions,
-        Option<&SelectItemQualifiedWildcardKind>,
-    ) -> Result<Vec<ProjectionItem>, FrontendError>,
-) -> Result<Vec<ProjectionItem>, FrontendError> {
-    let mut items = Vec::with_capacity(projection.len());
-    for item in projection {
-        match item {
-            SelectItem::UnnamedExpr(expr) => {
-                let lowered = lower_expr(sql, expr, scope)?;
-                items.push(ProjectionItem { expr: lowered, alias: bare_column_alias(sql, expr)? });
-            }
-            SelectItem::ExprWithAlias { expr, alias } => {
-                let alias = ColumnName::new(normalize_ident(alias));
-                let lowered = if let Expr::Function(func) = expr {
-                    scope.function(func, sql_span(sql, expr.span()), Some(&alias))?
-                } else {
-                    lower_expr(sql, expr, scope)?
-                };
-                items.push(ProjectionItem { expr: lowered, alias });
-            }
-            SelectItem::ExprWithAliases { .. } => {
-                return Err(unsupported("multi-alias projection", sql_span(sql, item.span())));
-            }
-            SelectItem::Wildcard(options) => items.extend(lower_wildcard(item, options, None)?),
-            SelectItem::QualifiedWildcard(kind, options) => {
-                items.extend(lower_wildcard(item, options, Some(kind))?);
-            }
-        }
-    }
-    Ok(items)
+#[derive(Debug)]
+struct ProjectionContext<'a> {
+    sql: &'a str,
+    catalog: &'a Catalog,
+    tables: &'a [TableScope],
 }
 
-fn bare_column_alias(sql: &str, expr: &Expr) -> Result<ColumnName, FrontendError> {
+impl ProjectionContext<'_> {
+    fn lower(&self, projection: &[SelectItem], scope: &mut Scope) -> Result<Vec<ProjectionItem>> {
+        let sql = self.sql;
+        let mut items = Vec::with_capacity(projection.len());
+        for item in projection {
+            match item {
+                SelectItem::UnnamedExpr(expr) => {
+                    let lowered = lower_expr(sql, expr, scope)?;
+                    items.push(ProjectionItem {
+                        expr: lowered,
+                        alias: bare_column_alias(sql, expr)?,
+                    });
+                }
+                SelectItem::ExprWithAlias { expr, alias } => {
+                    let alias = ColumnName::new(normalize_ident(alias));
+                    let lowered = lower_aliased_expr(sql, expr, &alias, scope)?;
+                    items.push(ProjectionItem { expr: lowered, alias });
+                }
+                SelectItem::ExprWithAliases { .. } => {
+                    return Err(unsupported("multi-alias projection", sql_span(sql, item.span())));
+                }
+                SelectItem::Wildcard(options) => {
+                    items.extend(self.lower_wildcard(scope, item, options, None)?);
+                }
+                SelectItem::QualifiedWildcard(kind, options) => {
+                    items.extend(self.lower_wildcard(scope, item, options, Some(kind))?);
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    fn lower_wildcard(
+        &self,
+        scope: &Scope,
+        item: &SelectItem,
+        options: &WildcardAdditionalOptions,
+        qualifier: Option<&SelectItemQualifiedWildcardKind>,
+    ) -> Result<Vec<ProjectionItem>> {
+        if let Scope::Groups(_) = scope {
+            return Err(unsupported(
+                "wildcard in aggregate query",
+                sql_span(self.sql, item.span()),
+            ));
+        }
+        let options_span = sql_span(self.sql, options.span());
+        if has_wildcard_options(options) {
+            return Err(unsupported("wildcard modifier", options_span));
+        }
+        let (tables, span) = match qualifier {
+            None => (self.tables, options_span),
+            Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => {
+                (std::slice::from_ref(self.qualified_table(name)?), sql_span(self.sql, name.span()))
+            }
+            Some(SelectItemQualifiedWildcardKind::Expr(expr)) => {
+                return Err(unsupported("expression wildcard", sql_span(self.sql, expr.span())));
+            }
+        };
+        let mut items = Vec::new();
+        for table in tables {
+            let Some(schema) = self.catalog.table(&table.table) else {
+                let source = IrError::UnknownTable(table.table.clone());
+                return Err(FrontendError::SpannedIr { source, span });
+            };
+            items.extend(schema.columns.iter().map(|column| ProjectionItem {
+                expr: ScalarExpression::Column(ColumnRef::qualified(
+                    table.scope_name.clone(),
+                    column.name.clone(),
+                )),
+                alias: column.name.clone(),
+            }));
+        }
+        Ok(items)
+    }
+
+    fn qualified_table(&self, name: &ObjectName) -> Result<&TableScope> {
+        let ident = single_ident_from_object_name(self.sql, name, "multi-part wildcard qualifier")?;
+        let qualifier = TableName::new(normalize_ident(ident));
+        let Some(table) = self.tables.iter().find(|table| table.scope_name == qualifier) else {
+            let span = sql_span(self.sql, name.span());
+            return Err(FrontendError::SpannedIr {
+                source: IrError::UnknownTable(qualifier),
+                span,
+            });
+        };
+        Ok(table)
+    }
+}
+
+fn bare_column_alias(sql: &str, expr: &Expr) -> Result<ColumnName> {
     match column_ref(sql, expr)? {
         Some(col_ref) => Ok(col_ref.column),
         None => Err(FrontendError::MissingAlias {
@@ -334,63 +381,6 @@ fn bare_column_alias(sql: &str, expr: &Expr) -> Result<ColumnName, FrontendError
     }
 }
 
-fn expand_wildcard(
-    sql: &str,
-    catalog: &Catalog,
-    tables: &[TableScope],
-    options: &WildcardAdditionalOptions,
-    qualifier: Option<&SelectItemQualifiedWildcardKind>,
-) -> Result<Vec<ProjectionItem>, FrontendError> {
-    let options_span = sql_span(sql, options.span());
-    if has_wildcard_options(options) {
-        return Err(unsupported("wildcard modifier", options_span));
-    }
-    let (tables, span) = match qualifier {
-        None => (tables, options_span),
-        Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => (
-            std::slice::from_ref(qualified_wildcard_table(sql, tables, name)?),
-            sql_span(sql, name.span()),
-        ),
-        Some(SelectItemQualifiedWildcardKind::Expr(expr)) => {
-            return Err(unsupported("expression wildcard", sql_span(sql, expr.span())));
-        }
-    };
-    let mut items = Vec::new();
-    for table in tables {
-        let Some(schema) = catalog.table(&table.table) else {
-            return Err(FrontendError::SpannedIr {
-                source: IrError::UnknownTable(table.table.clone()),
-                span,
-            });
-        };
-        items.extend(schema.columns.iter().map(|column| ProjectionItem {
-            expr: ScalarExpression::Column(ColumnRef::qualified(
-                table.scope_name.clone(),
-                column.name.clone(),
-            )),
-            alias: column.name.clone(),
-        }));
-    }
-    Ok(items)
-}
-
-fn qualified_wildcard_table<'t>(
-    sql: &str,
-    tables: &'t [TableScope],
-    name: &ObjectName,
-) -> Result<&'t TableScope, FrontendError> {
-    let ident = single_ident_from_object_name(sql, name, "multi-part wildcard qualifier")?;
-    let qualifier = TableName::new(normalize_ident(ident));
-    match tables.iter().find(|table| table.scope_name == qualifier) {
-        Some(table) => Ok(table),
-        None => Err(FrontendError::SpannedIr {
-            source: IrError::UnknownTable(qualifier),
-            span: sql_span(sql, name.span()),
-        }),
-    }
-}
-
-#[must_use]
 fn has_wildcard_options(options: &WildcardAdditionalOptions) -> bool {
     let WildcardAdditionalOptions {
         wildcard_token: _,
@@ -409,30 +399,25 @@ fn has_wildcard_options(options: &WildcardAdditionalOptions) -> bool {
         || opt_alias.is_some()
 }
 
-/// Marks a present clause that has no source span of its own; it is reported at the enclosing
-/// span passed to [`reject_first_present`].
+/// A present clause without a source span of its own, for [`reject_first_present`].
 fn unspanned(present: bool) -> Option<Span> {
     present.then(Span::empty)
 }
 
-/// Rejects the first clause that is present (`Some`), reporting it at its own span or, when that
-/// span is unavailable, at `enclosing_span`.
+/// Rejects the first present (`Some`) clause at its own span, falling back to `enclosing_span`.
 fn reject_first_present<'c>(
     sql: &str,
     enclosing_span: Option<TextSpan>,
     clauses: impl IntoIterator<Item = (Option<Span>, &'c str)>,
-) -> Result<(), FrontendError> {
+) -> Result<()> {
     let first_present = clauses.into_iter().find_map(|(span, construct)| Some((span?, construct)));
-    match first_present {
-        Some((span, construct)) => {
-            Err(unsupported(construct, sql_span(sql, span).or(enclosing_span)))
-        }
-        None => Ok(()),
-    }
+    let Some((span, construct)) = first_present else {
+        return Ok(());
+    };
+    Err(unsupported(construct, sql_span(sql, span).or(enclosing_span)))
 }
 
 // PostgreSQL folds unquoted identifiers to ASCII lowercase and preserves quoted identifier case.
-#[must_use]
 fn normalize_ident(ident: &Ident) -> String {
     match ident.quote_style {
         Some(_) => ident.value.clone(),
@@ -440,23 +425,21 @@ fn normalize_ident(ident: &Ident) -> String {
     }
 }
 
-fn single_ident_from_object_name<'a>(
+fn single_ident_from_object_name<'n>(
     sql: &str,
-    name: &'a ObjectName,
+    name: &'n ObjectName,
     construct: &str,
-) -> Result<&'a Ident, FrontendError> {
+) -> Result<&'n Ident> {
     match name.0.as_slice() {
         [ObjectNamePart::Identifier(ident)] => Ok(ident),
         _ => Err(unsupported(construct, sql_span(sql, name.span()))),
     }
 }
 
-#[must_use]
 fn sql_span(sql: &str, span: Span) -> Option<TextSpan> {
     from_sqlparser_span(sql, span)
 }
 
-#[must_use]
 fn unsupported(construct: impl Into<String>, span: Option<TextSpan>) -> FrontendError {
     FrontendError::UnsupportedConstruct { construct: construct.into(), span }
 }

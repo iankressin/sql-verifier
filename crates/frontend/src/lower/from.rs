@@ -6,10 +6,10 @@ use sqlparser::ast::{
 use crate::error::FrontendError;
 use crate::span::TextSpan;
 
-use super::expr::{RowScope, lower_expr};
+use super::expr::{Scope, lower_expr};
 use super::{
-    normalize_ident, reject_first_present, single_ident_from_object_name, sql_span, unspanned,
-    unsupported,
+    Result, normalize_ident, reject_first_present, single_ident_from_object_name, sql_span,
+    unspanned, unsupported,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,7 +22,7 @@ pub(super) fn lower_from(
     sql: &str,
     from: &[TableWithJoins],
     select_span: Option<TextSpan>,
-) -> Result<(RelationalExpression, Vec<TableScope>), FrontendError> {
+) -> Result<(RelationalExpression, Vec<TableScope>)> {
     let table_with_joins = match from {
         [] => return Err(unsupported("SELECT without FROM", select_span)),
         [single] => single,
@@ -46,7 +46,7 @@ fn lower_join(
     left: RelationalExpression,
     join: &Join,
     scopes: &mut Vec<TableScope>,
-) -> Result<RelationalExpression, FrontendError> {
+) -> Result<RelationalExpression> {
     let (kind, on_expr) = join_kind_and_on(sql, join)?;
     let (right, right_scope, scope_span) = lower_table_factor(sql, &join.relation)?;
     if scopes.iter().any(|scope| scope.scope_name == right_scope.scope_name) {
@@ -55,12 +55,12 @@ fn lower_join(
             span: scope_span,
         });
     }
-    let on = lower_expr(sql, on_expr, &mut RowScope)?;
+    let on = lower_expr(sql, on_expr, &mut Scope::Rows)?;
     scopes.push(right_scope);
     Ok(RelationalExpression::Join { kind, left: Box::new(left), right: Box::new(right), on })
 }
 
-fn join_kind_and_on<'a>(sql: &str, join: &'a Join) -> Result<(JoinKind, &'a Expr), FrontendError> {
+fn join_kind_and_on<'a>(sql: &str, join: &'a Join) -> Result<(JoinKind, &'a Expr)> {
     let join_span = sql_span(sql, join.span());
     if join.global {
         return Err(unsupported("GLOBAL JOIN", join_span));
@@ -97,7 +97,7 @@ fn join_kind_and_on<'a>(sql: &str, join: &'a Join) -> Result<(JoinKind, &'a Expr
 fn lower_table_factor(
     sql: &str,
     factor: &TableFactor,
-) -> Result<(RelationalExpression, TableScope, Option<TextSpan>), FrontendError> {
+) -> Result<(RelationalExpression, TableScope, Option<TextSpan>)> {
     let factor_span = sql_span(sql, factor.span());
     let TableFactor::Table {
         name,
@@ -141,10 +141,7 @@ fn lower_table_factor(
     Ok((plan, TableScope { scope_name, table }, scope_span))
 }
 
-fn lower_table_alias(
-    sql: &str,
-    table_alias: &TableAlias,
-) -> Result<(TableName, Option<TextSpan>), FrontendError> {
+fn lower_table_alias(sql: &str, table_alias: &TableAlias) -> Result<(TableName, Option<TextSpan>)> {
     let TableAlias { explicit: _, name, columns, at } = table_alias;
     let modifiers = [
         (unspanned(!columns.is_empty()), "table column aliases"),
