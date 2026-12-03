@@ -1,10 +1,5 @@
 mod expr;
 
-use ir::{
-    Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputSchema, ProjectionItem,
-    RelationalExpression, ScalarExpression, TableName, VerificationSpec, validate_plan,
-    validate_spec,
-};
 use sqlparser::ast::{
     Distinct, Expr, GroupByExpr, Ident, Join, JoinConstraint, JoinOperator, ObjectName,
     ObjectNamePart, Query, Select, SelectFlavor, SelectItem, SelectItemQualifiedWildcardKind,
@@ -14,6 +9,11 @@ use sqlparser::ast::{
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
+use sqlws_ir::{
+    Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputSchema, ProjectionItem,
+    RelationalExpression, ScalarExpression, TableName, VerificationSpec, validate_plan,
+    validate_spec,
+};
 
 use crate::directives::{SpannedLaw, parse_sql_directives};
 use crate::error::{ErrorSource, FrontendError};

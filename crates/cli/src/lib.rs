@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, ValueEnum};
 
 #[derive(Debug, Parser)]
-#[command(name = "sql-verifier", version, about = "Static SQL law verifier")]
+#[command(name = "sqlws", version, about = "Static SQL law verifier")]
 pub enum Cli {
     Check(CheckArgs),
 }
@@ -78,14 +78,14 @@ mod tests {
     fn help_and_version_write_to_stdout_with_exit_zero() {
         let mut help_out = Vec::new();
         let mut help_err = Vec::new();
-        let help_code = run_from_iter(["sql-verifier", "--help"], &mut help_out, &mut help_err);
+        let help_code = run_from_iter(["sqlws", "--help"], &mut help_out, &mut help_err);
         assert_exit_code(help_code, 0);
         assert!(!help_out.is_empty());
         assert!(help_err.is_empty());
 
         let mut ver_out = Vec::new();
         let mut ver_err = Vec::new();
-        let ver_code = run_from_iter(["sql-verifier", "--version"], &mut ver_out, &mut ver_err);
+        let ver_code = run_from_iter(["sqlws", "--version"], &mut ver_out, &mut ver_err);
         assert_exit_code(ver_code, 0);
         let ver_text = String::from_utf8(ver_out).unwrap();
         assert!(ver_text.contains(env!("CARGO_PKG_VERSION")));
@@ -96,7 +96,7 @@ mod tests {
     fn missing_subcommand_writes_to_stderr_with_exit_two() {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = run_from_iter(["sql-verifier"], &mut out, &mut err);
+        let code = run_from_iter(["sqlws"], &mut out, &mut err);
         assert_exit_code(code, 2);
         assert!(out.is_empty());
         assert!(!err.is_empty());
@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn parses_trailing_flags_after_queries() {
         let cli = Cli::try_parse_from([
-            "sql-verifier",
+            "sqlws",
             "check",
             "--schema",
             "schema.toml",
@@ -131,8 +131,7 @@ mod tests {
 
     #[test]
     fn defaults_format_to_text_and_bound_to_none() {
-        let cli =
-            Cli::try_parse_from(["sql-verifier", "check", "--schema", "s.toml", "q.sql"]).unwrap();
+        let cli = Cli::try_parse_from(["sqlws", "check", "--schema", "s.toml", "q.sql"]).unwrap();
         let Cli::Check(args) = cli;
         assert_eq!(args.bound, None);
         assert_eq!(args.format, OutputFormat::Text);
@@ -143,30 +142,17 @@ mod tests {
     fn rejects_invalid_format_and_missing_queries() {
         assert!(
             Cli::try_parse_from([
-                "sql-verifier",
-                "check",
-                "--schema",
-                "s.toml",
-                "q.sql",
-                "--format",
-                "yaml",
+                "sqlws", "check", "--schema", "s.toml", "q.sql", "--format", "yaml",
             ])
             .is_err()
         );
-        assert!(Cli::try_parse_from(["sql-verifier", "check", "--schema", "s.toml"]).is_err());
+        assert!(Cli::try_parse_from(["sqlws", "check", "--schema", "s.toml"]).is_err());
     }
 
     #[test]
     fn parses_interleaved_flags_between_positional_queries() {
         let cli = Cli::try_parse_from([
-            "sql-verifier",
-            "check",
-            "a.sql",
-            "--schema",
-            "s.toml",
-            "b.sql",
-            "--bound",
-            "2",
+            "sqlws", "check", "a.sql", "--schema", "s.toml", "b.sql", "--bound", "2",
         ])
         .unwrap();
         let Cli::Check(args) = cli;

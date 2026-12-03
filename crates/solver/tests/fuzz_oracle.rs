@@ -8,18 +8,18 @@ use fuzz::r#gen::{
 };
 use fuzz::sample::sample_valid_datasets;
 use fuzz::sql_render::render_sql;
-use ir::{
-    AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef,
-    Counterexample, JoinKind, Law, LawResult, Literal, ProjectionItem, RelationalExpression, Row,
-    ScalarExpression, SqlType, TableInstance, TableName, TableSchema, VerificationOutcome,
-    validate_plan,
-};
 use oracle::{
     DuckDbSession, assert_bag_eq, check_schema_and_axioms, evaluate_law, execute_in_duckdb,
     verify_counterexample,
 };
 use proptest::prelude::{BoxedStrategy, any};
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
+use sqlws_ir::{
+    AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef,
+    Counterexample, JoinKind, Law, LawResult, Literal, ProjectionItem, RelationalExpression, Row,
+    ScalarExpression, SqlType, TableInstance, TableName, TableSchema, VerificationOutcome,
+    validate_plan,
+};
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
 
@@ -59,10 +59,10 @@ fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
 #[cfg(test)]
 fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &DuckDbSession) {
     let sql = render_sql(&case.plan);
-    let results = match solver::verify(&case.plan, &case.spec) {
+    let results = match sqlws_solver::verify(&case.plan, &case.spec) {
         Ok(results) => results,
         Err(err) => panic!(
-            "solver::verify failed:\nsql: {sql}\nplan: {:#?}\nspec: {:#?}\nerror: {err:?}",
+            "sqlws_solver::verify failed:\nsql: {sql}\nplan: {:#?}\nspec: {:#?}\nerror: {err:?}",
             case.plan, case.spec,
         ),
     };

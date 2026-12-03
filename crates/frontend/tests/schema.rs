@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use frontend::error::{ErrorSource, FrontendError};
-use frontend::schema::{SchemaSpec, parse_schema_toml};
-use ir::{
+use miette::NarratableReportHandler;
+use sqlws_frontend::error::{ErrorSource, FrontendError};
+use sqlws_frontend::schema::{SchemaSpec, parse_schema_toml};
+use sqlws_ir::{
     Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, SqlType, TableName, TableSchema,
 };
-use miette::NarratableReportHandler;
 
 fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable }

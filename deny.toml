@@ -41,15 +41,15 @@ allow-wildcard-paths = true
 highlight = "all"
 deny = [
   { crate = "anyhow", reason = "Libraries expose typed thiserror enums; cli uses miette." },
-  { crate = "frontend", wrappers = ["cli"], reason = "Only the cli shell may wire the frontend." },
-  { crate = "solver", wrappers = ["cli"], reason = "Only the cli shell may wire the solver." },
-  { crate = "sqlparser", wrappers = ["frontend"], reason = "SQL ASTs must not leak past the frontend." },
-  { crate = "toml", wrappers = ["frontend"], reason = "Law/schema file loading belongs to the frontend." },
-  { crate = "z3", wrappers = ["solver"], reason = "Z3 must stay behind the solver boundary." },
-  { crate = "clap", wrappers = ["cli"], reason = "Argument parsing belongs to the cli shell." },
-  { crate = "comfy-table", wrappers = ["cli", "arrow-cast"], reason = "Terminal rendering belongs to the cli shell (arrow-cast is a transitive dev-dep of duckdb)." },
-  { crate = "miette", wrappers = ["frontend", "cli"], reason = "Diagnostics rendering stays at the presentation edge." },
-  { crate = "duckdb", wrappers = ["solver"], reason = "The SQL oracle is a solver dev-dependency only (ADR 0003)." },
+  { crate = "sqlws-frontend", wrappers = ["sqlws"], reason = "Only the cli shell may wire the frontend." },
+  { crate = "sqlws-solver", wrappers = ["sqlws"], reason = "Only the cli shell may wire the solver." },
+  { crate = "sqlparser", wrappers = ["sqlws-frontend"], reason = "SQL ASTs must not leak past the frontend." },
+  { crate = "toml", wrappers = ["sqlws-frontend"], reason = "Law/schema file loading belongs to the frontend." },
+  { crate = "z3", wrappers = ["sqlws-solver"], reason = "Z3 must stay behind the solver boundary." },
+  { crate = "clap", wrappers = ["sqlws"], reason = "Argument parsing belongs to the cli shell." },
+  { crate = "comfy-table", wrappers = ["sqlws", "arrow-cast"], reason = "Terminal rendering belongs to the cli shell (arrow-cast is a transitive dev-dep of duckdb)." },
+  { crate = "miette", wrappers = ["sqlws-frontend", "sqlws"], reason = "Diagnostics rendering stays at the presentation edge." },
+  { crate = "duckdb", wrappers = ["sqlws-solver"], reason = "The SQL oracle is a solver dev-dependency only (ADR 0003)." },
   { crate = "rusqlite", reason = "ADR 0003 superseded ADR 0002 and selected duckdb as the SQL oracle." },
 ]
 skip = [

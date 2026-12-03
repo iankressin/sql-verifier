@@ -1,5 +1,5 @@
 [package]
-name = "solver"
+name = "sqlws-solver"
 description = "Encodes ir values into Z3, runs bounded checks, and extracts counterexamples."
 version.workspace = true
 edition.workspace = true
@@ -12,7 +12,7 @@ prebuilt-z3 = ["z3/gh-release"]
 vendored-z3 = ["z3/vendored"]
 
 [dependencies]
-ir.workspace = true
+sqlws-ir.workspace = true
 thiserror.workspace = true
 z3.workspace = true
 

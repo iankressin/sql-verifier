@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ir::{ColumnName, ColumnRef, SqlType, TableName};
+use sqlws_ir::{ColumnName, ColumnRef, SqlType, TableName};
 use z3::ast::{Ast, Bool, Dynamic, Int};
 
 use crate::error::{Result, SolverError};
@@ -189,7 +189,7 @@ pub(crate) fn lookup_table<'a>(inputs: &'a SymInputs, table: &TableName) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use ir::{ColumnName, ColumnRef, SqlType, TableName};
+    use sqlws_ir::{ColumnName, ColumnRef, SqlType, TableName};
     use z3::ast::{Bool, Int};
     use z3::{Config, Model, SatResult, Solver};
 

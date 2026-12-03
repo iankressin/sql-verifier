@@ -1,4 +1,4 @@
-use ir::{Axiom, CellValue, ColumnName, Law, SqlType, TableInstance, TableName};
+use sqlws_ir::{Axiom, CellValue, ColumnName, Law, SqlType, TableInstance, TableName};
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum OracleError {

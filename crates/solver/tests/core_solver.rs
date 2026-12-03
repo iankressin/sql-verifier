@@ -2,14 +2,14 @@
 
 pub mod oracle;
 
-use ir::{
+use oracle::verify_counterexample;
+use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
     ColumnRef, Counterexample, IrError, JoinKind, Law, Literal, ProjectionItem,
     RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, UnaryOp,
     VerificationOutcome, VerificationSpec,
 };
-use oracle::verify_counterexample;
-use solver::{SolverError, dump_smt2, verify};
+use sqlws_solver::{SolverError, dump_smt2, verify};
 
 const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, p.payment_id AS payment_id ",
@@ -145,7 +145,7 @@ fn orders_customers_left_join_plan() -> RelationalExpression {
 }
 
 #[cfg(test)]
-fn unwrap_single_violated(results: Vec<ir::LawResult>, expected_law: &Law) -> Counterexample {
+fn unwrap_single_violated(results: Vec<sqlws_ir::LawResult>, expected_law: &Law) -> Counterexample {
     assert_eq!(results.len(), 1);
     let result = results.into_iter().next().expect("single law result must exist");
     assert_eq!(&result.law, expected_law);
@@ -161,7 +161,11 @@ fn unwrap_single_violated(results: Vec<ir::LawResult>, expected_law: &Law) -> Co
 }
 
 #[cfg(test)]
-fn assert_single_proven(results: Vec<ir::LawResult>, expected_law: &Law, expected_bound: usize) {
+fn assert_single_proven(
+    results: Vec<sqlws_ir::LawResult>,
+    expected_law: &Law,
+    expected_bound: usize,
+) {
     assert_eq!(results.len(), 1);
     let result = results.into_iter().next().expect("single law result must exist");
     assert_eq!(&result.law, expected_law);

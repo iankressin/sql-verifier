@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use duckdb::types::{Decimal, Value};
 use duckdb::{Config, Connection, Row as DuckDbRow, Statement, params_from_iter};
-use ir::{Catalog, CellValue, ColumnName, Row, SqlType, TableInstance, TableName, TableSchema};
+use sqlws_ir::{
+    Catalog, CellValue, ColumnName, Row, SqlType, TableInstance, TableName, TableSchema,
+};
 
 use super::error::OracleError;
 use super::eval::cell_matches_type;

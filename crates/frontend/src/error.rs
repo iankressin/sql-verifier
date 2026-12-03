@@ -1,5 +1,5 @@
-use ir::{IrError, TableName};
 use miette::{NamedSource, Report};
+use sqlws_ir::{IrError, TableName};
 
 use crate::span::TextSpan;
 
@@ -144,8 +144,8 @@ struct FrontendDiagnostic(
 mod tests {
     use std::error::Error as _;
 
-    use ir::{IrError, TableName};
     use miette::NarratableReportHandler;
+    use sqlws_ir::{IrError, TableName};
 
     use super::{ErrorSource, FrontendError};
     use crate::span::TextSpan;

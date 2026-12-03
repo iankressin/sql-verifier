@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ir::{Literal, RelationalExpression, ScalarExpression};
+use sqlws_ir::{Literal, RelationalExpression, ScalarExpression};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TextDomain {
@@ -87,7 +87,7 @@ fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) 
 mod tests {
     use std::collections::BTreeMap;
 
-    use ir::{
+    use sqlws_ir::{
         AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, JoinKind, Literal,
         ProjectionItem, RelationalExpression, ScalarExpression, TableName, UnaryOp,
     };

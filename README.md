@@ -1,6 +1,6 @@
-# sql-verifier
+# sqlws
 
-Static SQL invariant verifier powered by Z3. Annotate a query with `-- @law` comments, pass your schema in TOML, and `sql-verifier` either proves the law holds for every valid database up to `N` rows per table or prints a concrete counterexample table that breaks it.
+Static SQL invariant verifier powered by Z3. Annotate a query with `-- @law` comments, pass your schema in TOML, and `sqlws` either proves the law holds for every valid database up to `N` rows per table or prints a concrete counterexample table that breaks it.
 
 No database server or hand-written seed data required.
 
@@ -19,10 +19,10 @@ FROM orders o
 LEFT JOIN payments p ON o.order_id = p.order_id
 ```
 
-Run `sql-verifier`:
+Run `sqlws`:
 
 ```sh
-sql-verifier check --schema schema.toml order_revenue.sql
+sqlws check --schema schema.toml order_revenue.sql
 ```
 
 ```text
@@ -100,17 +100,17 @@ Requires Rust 1.93+ (`rustup` picks up `rust-toolchain.toml` automatically).
 ```sh
 git clone https://github.com/iankressin/sql-verifier.git
 cd sql-verifier
-cargo build --release --bin sql-verifier
+cargo build --release --bin sqlws
 ```
 
-The binary is written to `target/release/sql-verifier`.
+The binary is written to `target/release/sqlws`.
 
-> **Z3 build note:** The default `prebuilt-z3` feature downloads a prebuilt static `libz3` on macOS (arm64/x64) and glibc Linux (glibc 2.38+, x64/arm64), so no system Z3 install is required. If you hit GitHub's 60 req/hr unauthenticated rate limit on a cold build, set `READ_ONLY_GITHUB_TOKEN`. For building `solver` offline from source with `cmake` and a C++ compiler, see [`CONTRIBUTING.md`](CONTRIBUTING.md) (`cargo build -p solver --no-default-features --features vendored-z3`; never pass `--all-features`).
+> **Z3 build note:** The default `prebuilt-z3` feature downloads a prebuilt static `libz3` on macOS (arm64/x64) and glibc Linux (glibc 2.38+, x64/arm64), so no system Z3 install is required. If you hit GitHub's 60 req/hr unauthenticated rate limit on a cold build, set `READ_ONLY_GITHUB_TOKEN`. For building `sqlws-solver` offline from source with `cmake` and a C++ compiler, see [`CONTRIBUTING.md`](CONTRIBUTING.md) (`cargo build -p sqlws-solver --no-default-features --features vendored-z3`; never pass `--all-features`).
 
 Want to try it right away against the repository's sample queries?
 
 ```sh
-cargo run --bin sql-verifier -- check \
+cargo run --bin sqlws -- check \
   --schema crates/cli/tests/fixtures/schema.toml \
   crates/cli/tests/fixtures/failing_left_join_fanout.sql \
   crates/cli/tests/fixtures/passing_order_totals.sql
@@ -161,7 +161,7 @@ LEFT JOIN payments p ON o.order_id = p.order_id
 Run the check:
 
 ```sh
-./target/release/sql-verifier check --schema schema.toml order_revenue.sql
+./target/release/sqlws check --schema schema.toml order_revenue.sql
 ```
 
 Both laws fail with counterexamples because `payments.order_id` is not unique. If your database actually enforces at most one payment per order, add that axiom to `schema.toml`:
@@ -190,7 +190,7 @@ If orders genuinely can have multiple payments, the counterexample showed a real
 ### CLI Usage & Exit Codes
 
 ```sh
-sql-verifier check --schema <PATH> [--bound <N>] [--format text|json] <QUERIES>...
+sqlws check --schema <PATH> [--bound <N>] [--format text|json] <QUERIES>...
 ```
 
 Flags and query paths can appear in any order. All queries are validated before verification runs; any parse or validation error exits without emitting partial output.
@@ -274,7 +274,7 @@ flowchart TD
     Check -->|"UNKNOWN"| Err["SolverError::SolverUnknown"]
 ```
 
-Every base table gets `k` symbolic row slots, and each slot has a boolean `present` flag, so bound `k` already covers every database with `0` to `k` rows per table (including empty tables). Iterating `1, 2, ..., max_bound` does not expand coverage beyond `max_bound`; it guarantees that whenever a counterexample exists, `sql-verifier` stops at the smallest per-table row bound that can trigger it.
+Every base table gets `k` symbolic row slots, and each slot has a boolean `present` flag, so bound `k` already covers every database with `0` to `k` rows per table (including empty tables). Iterating `1, 2, ..., max_bound` does not expand coverage beyond `max_bound`; it guarantees that whenever a counterexample exists, `sqlws` stops at the smallest per-table row bound that can trigger it.
 
 ### Symbolic Encoding of SQL Semantics
 
@@ -327,7 +327,7 @@ A `PASS [proven up to N rows/table]` result rules out every valid database with 
 
 Two modeling boundaries apply to the SMT encoding: `INT` values are unbounded mathematical integers (64-bit integer overflow is not modeled), and `TEXT` models equality only (no collation, ordering, or string length).
 
-To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sql-verifier`). Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
+To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sqlws`). Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
 
 ---
 

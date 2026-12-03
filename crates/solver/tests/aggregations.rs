@@ -3,14 +3,14 @@
 
 pub mod oracle;
 
-use ir::{
+use oracle::verify_counterexample;
+use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
     ColumnRef, Counterexample, JoinKind, Law, LawResult, Literal, ProjectionItem,
     RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, VerificationOutcome,
     VerificationSpec,
 };
-use oracle::verify_counterexample;
-use solver::{dump_smt2, verify};
+use sqlws_solver::{dump_smt2, verify};
 
 const LEFT_JOIN_ORDERS_AMOUNT_SQL: &str = concat!(
     "SELECT o.order_id AS order_id, o.amount AS total_amount ",

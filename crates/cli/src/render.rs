@@ -1,8 +1,8 @@
 use std::io::{self, Write};
 
 use comfy_table::{Table, presets};
-use ir::{CellValue, ColumnName, Law, LawResult, Row, TableInstance, VerificationOutcome};
 use serde::Serialize;
+use sqlws_ir::{CellValue, ColumnName, Law, LawResult, Row, TableInstance, VerificationOutcome};
 
 use crate::OutputFormat;
 
@@ -109,7 +109,7 @@ fn row_word(count: usize) -> &'static str {
 mod tests {
     use std::collections::BTreeMap;
 
-    use ir::{
+    use sqlws_ir::{
         CellValue, ColumnName, Counterexample, Law, LawResult, Row, TableInstance, TableName,
         VerificationOutcome,
     };

@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use ir::{
+use serde::Deserialize;
+use sqlws_ir::{
     Axiom, Catalog, ColumnDef, ColumnName, OutputSchema, SqlType, TableName, TableSchema,
     VerificationSpec, validate_spec,
 };
-use serde::Deserialize;
 
 use crate::error::{ErrorSource, FrontendError};
 use crate::span::from_byte_range;

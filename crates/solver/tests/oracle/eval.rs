@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ir::{
+use sqlws_ir::{
     Axiom, Catalog, CellValue, ColumnDef, ColumnName, Law, Row, SqlType, TableInstance, TableName,
     TableSchema, VerificationSpec,
 };

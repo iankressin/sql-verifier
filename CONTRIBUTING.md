@@ -34,7 +34,7 @@ needed. For offline or fully static builds, compile Z3 from source instead (slow
 `cmake` and a C++ toolchain):
 
 ```sh
-cargo build -p solver --no-default-features --features vendored-z3
+cargo build -p sqlws-solver --no-default-features --features vendored-z3
 ```
 
 Do not pass `--all-features` to workspace-wide commands; it would enable `vendored-z3` and

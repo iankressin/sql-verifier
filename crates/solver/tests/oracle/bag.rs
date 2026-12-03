@@ -1,4 +1,4 @@
-use ir::{Row, TableInstance};
+use sqlws_ir::{Row, TableInstance};
 
 use super::error::OracleError;
 

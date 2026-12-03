@@ -1,11 +1,11 @@
-use frontend::span::from_sqlparser_span;
-use frontend::{
+use sqlparser::tokenizer::{Location, Span};
+use sqlws_frontend::span::from_sqlparser_span;
+use sqlws_frontend::{
     ErrorSource, FrontendError, LoweredQuery, PreparedQuery, QueryDirectives, SchemaSpec,
     SpannedLaw, TextSpan, parse_and_lower_sql, parse_schema_toml, parse_sql_directives,
     prepare_query,
 };
-use ir::{ColumnName, IrError, Law, OutputColumn, SqlType, TableName};
-use sqlparser::tokenizer::{Location, Span};
+use sqlws_ir::{ColumnName, IrError, Law, OutputColumn, SqlType, TableName};
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
 max_bound = 3

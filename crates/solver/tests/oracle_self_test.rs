@@ -4,13 +4,13 @@ pub mod oracle;
 
 use std::collections::BTreeMap;
 
-use ir::{
-    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Counterexample, Law, Row, SqlType,
-    TableInstance, TableName, TableSchema, VerificationSpec,
-};
 use oracle::{
     DuckDbSession, OracleError, assert_bag_eq, check_schema_and_axioms, evaluate_law,
     execute_in_duckdb, verify_counterexample,
+};
+use sqlws_ir::{
+    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Counterexample, Law, Row, SqlType,
+    TableInstance, TableName, TableSchema, VerificationSpec,
 };
 
 const LEFT_JOIN_SQL: &str = concat!(

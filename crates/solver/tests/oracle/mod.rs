@@ -5,7 +5,7 @@ mod eval;
 
 use std::collections::BTreeMap;
 
-use ir::{Catalog, Counterexample, Law, TableInstance, TableName, VerificationSpec};
+use sqlws_ir::{Catalog, Counterexample, Law, TableInstance, TableName, VerificationSpec};
 
 pub use bag::assert_bag_eq;
 pub use db::{DuckDbSession, execute_in_duckdb};

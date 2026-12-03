@@ -1,4 +1,4 @@
-use ir::{ColumnName, ColumnRef, IrError, TableName};
+use sqlws_ir::{ColumnName, ColumnRef, IrError, TableName};
 
 pub(crate) type Result<T, E = SolverError> = std::result::Result<T, E>;
 
@@ -42,7 +42,7 @@ impl SolverError {
 mod tests {
     use std::error::Error as _;
 
-    use ir::{ColumnName, ColumnRef, IrError, TableName};
+    use sqlws_ir::{ColumnName, ColumnRef, IrError, TableName};
 
     use super::SolverError;
 

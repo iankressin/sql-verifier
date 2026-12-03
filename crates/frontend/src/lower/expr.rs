@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
 
-use ir::{
-    AggOp, AggregateExpression, BinaryOp, Catalog, ColumnName, ColumnRef, IrError, Literal,
-    OutputColumn, OutputSchema, RelationalExpression, ScalarExpression, TableName, UnaryOp,
-    validate_plan,
-};
 use sqlparser::ast::{
     BinaryOperator, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
     FunctionArguments, ObjectNamePart, SelectItem, SelectItemQualifiedWildcardKind, Spanned,
     UnaryOperator, Value, ValueWithSpan,
+};
+use sqlws_ir::{
+    AggOp, AggregateExpression, BinaryOp, Catalog, ColumnName, ColumnRef, IrError, Literal,
+    OutputColumn, OutputSchema, RelationalExpression, ScalarExpression, TableName, UnaryOp,
+    validate_plan,
 };
 
 use crate::error::FrontendError;

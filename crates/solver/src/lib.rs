@@ -11,7 +11,7 @@ mod relational;
 mod sym;
 mod text_domain;
 
-use ir::{
+use sqlws_ir::{
     Counterexample, IrError, Law, LawResult, OutputSchema, RelationalExpression,
     VerificationOutcome, VerificationSpec,
 };
@@ -62,7 +62,7 @@ pub fn dump_smt2(
         laws: vec![law.clone()],
         max_bound: bound,
     };
-    ir::validate_spec(&standalone, &problem.output_schema)?;
+    sqlws_ir::validate_spec(&standalone, &problem.output_schema)?;
     problem.solve(law, bound, |solver, _, _| Ok(solver.to_string()))
 }
 
@@ -78,8 +78,8 @@ impl<'a> Problem<'a> {
         plan: &'a RelationalExpression,
         spec: &'a VerificationSpec,
     ) -> Result<Self, SolverError> {
-        let output_schema = ir::validate_plan(&spec.catalog, plan)?;
-        ir::validate_spec(spec, &output_schema)?;
+        let output_schema = sqlws_ir::validate_plan(&spec.catalog, plan)?;
+        sqlws_ir::validate_spec(spec, &output_schema)?;
         Ok(Self { plan, spec, output_schema, text_domain: TextDomain::from_plan(plan) })
     }
 

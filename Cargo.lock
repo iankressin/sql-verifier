@@ -504,21 +504,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
-name = "cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "comfy-table",
- "frontend",
- "insta",
- "ir",
- "miette",
- "serde",
- "serde_json",
- "solver",
-]
-
-[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -825,19 +810,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
-]
-
-[[package]]
-name = "frontend"
-version = "0.1.0"
-dependencies = [
- "insta",
- "ir",
- "miette",
- "serde",
- "sqlparser",
- "thiserror",
- "toml",
 ]
 
 [[package]]
@@ -1284,14 +1256,6 @@ name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
-
-[[package]]
-name = "ir"
-version = "0.1.0"
-dependencies = [
- "serde",
- "thiserror",
-]
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -2158,18 +2122,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "solver"
-version = "0.1.0"
-dependencies = [
- "duckdb",
- "insta",
- "ir",
- "proptest",
- "thiserror",
- "z3",
-]
-
-[[package]]
 name = "sqlparser"
 version = "0.64.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2177,6 +2129,54 @@ checksum = "92e0d273b4f8ddd14a35ed36862acbc9cc96cec578e36ee1881a9d42e0e0f2c8"
 dependencies = [
  "log",
  "recursive",
+]
+
+[[package]]
+name = "sqlws"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "comfy-table",
+ "insta",
+ "miette",
+ "serde",
+ "serde_json",
+ "sqlws-frontend",
+ "sqlws-ir",
+ "sqlws-solver",
+]
+
+[[package]]
+name = "sqlws-frontend"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "miette",
+ "serde",
+ "sqlparser",
+ "sqlws-ir",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "sqlws-ir"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "sqlws-solver"
+version = "0.1.0"
+dependencies = [
+ "duckdb",
+ "insta",
+ "proptest",
+ "sqlws-ir",
+ "thiserror",
+ "z3",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-use ir::{ColumnName, Law, TableName};
+use sqlws_ir::{ColumnName, Law, TableName};
 
 use crate::error::{ErrorSource, FrontendError};
 use crate::span::{TextSpan, from_byte_range};

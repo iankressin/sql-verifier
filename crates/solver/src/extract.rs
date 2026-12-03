@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ir::{
+use sqlws_ir::{
     Catalog, CellValue, ColumnName, ColumnRef, Counterexample, OutputSchema, Row, TableInstance,
 };
 use z3::Model;
@@ -117,7 +117,7 @@ fn parse_smt_int(raw: &str) -> Result<i128> {
 
 #[cfg(test)]
 mod tests {
-    use ir::{CellValue, ColumnName, ColumnRef, RelationalExpression, SqlType, TableName};
+    use sqlws_ir::{CellValue, ColumnName, ColumnRef, RelationalExpression, SqlType, TableName};
     use z3::ast::{Bool, Int};
     use z3::{Config, SatResult, Solver};
 

@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ir::{
-    AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, ColumnDef, ColumnName, ColumnRef,
-    JoinKind, Law, Literal, OutputColumn, OutputSchema, ProjectionItem, RelationalExpression,
-    ScalarExpression, SqlType, TableName, TableSchema, UnaryOp, VerificationSpec, validate_plan,
-    validate_spec,
-};
 use proptest::collection::vec;
 use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::select;
+use sqlws_ir::{
+    AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, ColumnDef, ColumnName, ColumnRef,
+    JoinKind, Law, Literal, OutputColumn, OutputSchema, ProjectionItem, RelationalExpression,
+    ScalarExpression, SqlType, TableName, TableSchema, UnaryOp, VerificationSpec, validate_plan,
+    validate_spec,
+};
 
 #[derive(Clone, Debug)]
 pub struct FuzzCase {

@@ -1,4 +1,4 @@
-use ir::{
+use sqlws_ir::{
     AggOp, AggregateExpression, ColumnRef, JoinKind, ProjectionItem, RelationalExpression,
     ScalarExpression, SqlType,
 };
@@ -241,7 +241,7 @@ fn eval_sum(rows: &[SymRow], members: &[Bool], col_ref: &ColumnRef) -> Result<Sy
 
 #[cfg(test)]
 mod tests {
-    use ir::{AggOp, AggregateExpression, ColumnName, ColumnRef, SqlType, TableName};
+    use sqlws_ir::{AggOp, AggregateExpression, ColumnName, ColumnRef, SqlType, TableName};
     use z3::ast::{Bool, Int};
     use z3::{Config, SatResult, Solver, with_z3_config};
 

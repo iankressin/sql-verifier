@@ -1,4 +1,4 @@
-use ir::{BinaryOp, Literal, ScalarExpression, UnaryOp};
+use sqlws_ir::{BinaryOp, Literal, ScalarExpression, UnaryOp};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -181,7 +181,7 @@ fn coerce_bool(val: SymVal) -> Result<SymBool> {
 
 #[cfg(test)]
 mod tests {
-    use ir::{
+    use sqlws_ir::{
         BinaryOp, ColumnName, ColumnRef, Literal, RelationalExpression, ScalarExpression, SqlType,
         TableName, UnaryOp,
     };

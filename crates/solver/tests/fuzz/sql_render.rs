@@ -1,4 +1,4 @@
-use ir::{
+use sqlws_ir::{
     AggOp, AggregateExpression, BinaryOp, ColumnRef, JoinKind, Literal, ProjectionItem,
     RelationalExpression, ScalarExpression, TableName, UnaryOp,
 };
@@ -338,7 +338,7 @@ fn quote_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ir::{
+    use sqlws_ir::{
         AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, JoinKind, Literal,
         ProjectionItem, RelationalExpression, ScalarExpression, TableName, UnaryOp,
     };

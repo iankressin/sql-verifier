@@ -1,8 +1,8 @@
-use frontend::{
+use sqlws_frontend::{
     ErrorSource, FrontendError, QueryDirectives, SchemaSpec, SpannedLaw, TextSpan,
     parse_schema_toml, parse_sql_directives, prepare_query,
 };
-use ir::{ColumnName, ColumnRef, IrError, Law, TableName};
+use sqlws_ir::{ColumnName, ColumnRef, IrError, Law, TableName};
 
 fn span_slice(source: &str, offset: usize, len: usize) -> Option<&str> {
     source.get(offset..(offset + len))

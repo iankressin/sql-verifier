@@ -1,4 +1,4 @@
-use ir::{Axiom, Catalog, ColumnName, ColumnRef, Law, SqlType, TableName, TableSchema};
+use sqlws_ir::{Axiom, Catalog, ColumnName, ColumnRef, Law, SqlType, TableName, TableSchema};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -175,7 +175,7 @@ fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<Int> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use ir::{
+    use sqlws_ir::{
         Axiom, Catalog, ColumnDef, ColumnName, Literal, ProjectionItem, RelationalExpression,
         ScalarExpression, SqlType, TableName, TableSchema,
     };
@@ -309,7 +309,7 @@ mod tests {
 mod law_tests {
     use std::collections::BTreeMap;
 
-    use ir::{ColumnName, Law, SqlType, TableName};
+    use sqlws_ir::{ColumnName, Law, SqlType, TableName};
     use z3::ast::{Bool, Int};
     use z3::{Config, SatResult, Solver};
 

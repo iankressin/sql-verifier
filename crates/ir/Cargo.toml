@@ -1,5 +1,5 @@
 [package]
-name = "ir"
+name = "sqlws-ir"
 description = "Pure relational domain model shared by every other crate."
 version.workspace = true
 edition.workspace = true

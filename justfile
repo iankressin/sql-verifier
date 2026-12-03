@@ -54,7 +54,7 @@ snapshot-hygiene:
 oracle-isolation:
     #!/usr/bin/env bash
     set -euo pipefail
-    leaked="$(cargo tree -p cli -e normal,build --prefix none --format '{p}' | grep -E '^(rusqlite|libsqlite3-sys|duckdb|libduckdb-sys) ' || true)"
+    leaked="$(cargo tree -p sqlws -e normal,build --prefix none --format '{p}' | grep -E '^(rusqlite|libsqlite3-sys|duckdb|libduckdb-sys) ' || true)"
     if [[ -n "$leaked" ]]; then
         echo "SQL oracle crates must stay in [dev-dependencies]; found in the cli runtime graph:" >&2
         echo "$leaked" >&2

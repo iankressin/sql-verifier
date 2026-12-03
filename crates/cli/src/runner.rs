@@ -3,9 +3,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use frontend::{ErrorSource, FrontendError, PreparedQuery, SchemaSpec};
-use ir::{LawResult, VerificationOutcome};
 use miette::{GraphicalReportHandler, GraphicalTheme};
+use sqlws_frontend::{ErrorSource, FrontendError, PreparedQuery, SchemaSpec};
+use sqlws_ir::{LawResult, VerificationOutcome};
 
 use crate::CheckArgs;
 use crate::render::{FileReport, Report};
@@ -37,7 +37,7 @@ struct PreparedFile {
 
 pub(crate) fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, String> {
     let schema = read_source(&args.schema, SourceKind::Schema)?;
-    let spec = frontend::parse_schema_toml(&schema.text)
+    let spec = sqlws_frontend::parse_schema_toml(&schema.text)
         .map_err(|err| render_frontend_error(err, &schema))?;
     let prepare = |path: &PathBuf| prepare_query(path, &schema, &spec, args.bound);
     let prepared: Vec<_> = args.queries.iter().map(prepare).collect::<Result<_, _>>()?;
@@ -61,7 +61,7 @@ fn prepare_query(
     bound: Option<usize>,
 ) -> Result<PreparedFile, String> {
     let query = read_source(path, SourceKind::Query)?;
-    let prepared = frontend::prepare_query(&query.text, spec, bound).map_err(|err| {
+    let prepared = sqlws_frontend::prepare_query(&query.text, spec, bound).map_err(|err| {
         let source = match err.error_source() {
             ErrorSource::Schema => schema,
             ErrorSource::Query => &query,
@@ -72,7 +72,7 @@ fn prepare_query(
 }
 
 fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileReport, String> {
-    let results = solver::verify(&prepared.plan, &prepared.spec)
+    let results = sqlws_solver::verify(&prepared.plan, &prepared.spec)
         .map_err(|err| format!("solver error for `{query}`: {err}"))?;
     Ok(FileReport { query, bound: prepared.spec.max_bound, results })
 }
@@ -113,8 +113,10 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
 
-    use frontend::{FrontendError, TextSpan};
-    use ir::{ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome};
+    use sqlws_frontend::{FrontendError, TextSpan};
+    use sqlws_ir::{
+        ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome,
+    };
 
     use super::{SourceFile, compute_exit_code, display_path, render_frontend_error};
     use crate::render::FileReport;
