@@ -18,13 +18,10 @@ pub enum Command {
 pub struct CheckArgs {
     #[arg(long)]
     pub schema: PathBuf,
-
     #[arg(long)]
     pub bound: Option<usize>,
-
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
-
     #[arg(required = true)]
     pub queries: Vec<PathBuf>,
 }

@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use frontend::{ErrorSource, FrontendError, PreparedQuery, SchemaSpec};
@@ -28,7 +28,7 @@ pub fn run(cli: Cli, out: &mut dyn Write, err_out: &mut dyn Write) -> ExitCode {
     check(&args, out).unwrap_or_else(|diagnostic| write_failure(&diagnostic, err_out))
 }
 
-fn write_failure(diagnostic: &str, err_out: &mut dyn Write) -> ExitCode {
+pub(crate) fn write_failure(diagnostic: &str, err_out: &mut dyn Write) -> ExitCode {
     let _ = writeln!(err_out, "{diagnostic}");
     ExitCode::from(2)
 }
@@ -37,11 +37,8 @@ fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, String> {
     let schema = read_source(&args.schema, "schema")?;
     let spec = frontend::parse_schema_toml(&schema.text)
         .map_err(|err| render_frontend_error(err, &schema))?;
-    let prepared: Vec<_> = args
-        .queries
-        .iter()
-        .map(|path| prepare_query(path, &schema, &spec, args.bound))
-        .collect::<Result<_, _>>()?;
+    let prepare = |path: &PathBuf| prepare_query(path, &schema, &spec, args.bound);
+    let prepared: Vec<_> = args.queries.iter().map(prepare).collect::<Result<_, _>>()?;
     let reports: Vec<_> = prepared.into_iter().map(verify_query).collect::<Result<_, _>>()?;
     write_report(args.format, &schema.display_path, &reports, out)
         .map_err(|err| format!("failed to write output: {err}"))?;

@@ -49,12 +49,8 @@ fn write_law_result(result: &LawResult, out: &mut dyn Write) -> io::Result<()> {
         }
         VerificationOutcome::Unsupported(reason) => writeln!(out, "UNSUPPORTED  {law}  [{reason}]"),
         VerificationOutcome::Violated(counterexample) => {
-            let total: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
-            writeln!(
-                out,
-                "FAIL  {law}  [counterexample found: {total} input {}]",
-                row_word(total)
-            )?;
+            let rows: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
+            writeln!(out, "FAIL  {law}  [counterexample found: {rows} input {}]", row_word(rows))?;
             for (table_name, instance) in &counterexample.inputs {
                 write_table(&format!("Input table: {table_name}"), instance, out)?;
             }
