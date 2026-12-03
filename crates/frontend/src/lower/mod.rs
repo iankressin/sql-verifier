@@ -1,28 +1,28 @@
-mod aggregate;
 mod expr;
-mod from;
 
 use ir::{
-    Catalog, ColumnName, ColumnRef, IrError, OutputSchema, ProjectionItem, RelationalExpression,
-    ScalarExpression, TableName, VerificationSpec, validate_plan, validate_spec,
+    Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputSchema, ProjectionItem,
+    RelationalExpression, ScalarExpression, TableName, VerificationSpec, validate_plan,
+    validate_spec,
 };
 use sqlparser::ast::{
-    Distinct, Expr, GroupByExpr, Ident, ObjectName, ObjectNamePart, Query, Select, SelectFlavor,
-    SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Spanned, Statement,
+    Distinct, Expr, GroupByExpr, Ident, Join, JoinConstraint, JoinOperator, ObjectName,
+    ObjectNamePart, Query, Select, SelectFlavor, SelectItem, SelectItemQualifiedWildcardKind,
+    SetExpr, Spanned, Statement, TableAlias, TableFactor, TableWithJoins,
     WildcardAdditionalOptions,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
 
-use crate::directives::parse_sql_directives;
+use crate::directives::{SpannedLaw, parse_sql_directives};
 use crate::error::{ErrorSource, FrontendError};
 use crate::schema::SchemaSpec;
 use crate::span::{TextSpan, from_sqlparser_span as sql_span};
 
-use self::aggregate::GroupScope;
-use self::expr::{Scope, column_ref, lower_aliased_expr, lower_expr};
-use self::from::TableScope;
+use self::expr::{
+    GroupScope, Scope, column_ref, lower_aliased_expr, lower_expr, projection_has_aggregate,
+};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
@@ -88,18 +88,14 @@ pub fn prepare_query(
         laws,
         max_bound,
     };
-
-    let schema_spec = spec_with(schema.axioms.clone(), Vec::new());
-    validate_spec(&schema_spec, &output_schema).map_err(FrontendError::SchemaIr)?;
-    for spanned_law in &directives.laws {
-        let single_law_spec = spec_with(Vec::new(), vec![spanned_law.law.clone()]);
-        validate_spec(&single_law_spec, &output_schema)
-            .map_err(|source| ir_error(source, Some(spanned_law.span)))?;
+    validate_spec(&spec_with(schema.axioms.clone(), Vec::new()), &output_schema)
+        .map_err(FrontendError::SchemaIr)?;
+    for SpannedLaw { law, span } in &directives.laws {
+        validate_spec(&spec_with(Vec::new(), vec![law.clone()]), &output_schema)
+            .map_err(|source| ir_error(source, Some(*span)))?;
     }
     let laws = directives.laws.into_iter().map(|spanned| spanned.law).collect();
-    let spec = spec_with(schema.axioms.clone(), laws);
-    validate_spec(&spec, &output_schema).map_err(|source| ir_error(source, None))?;
-    Ok(PreparedQuery { plan, output_schema, spec })
+    Ok(PreparedQuery { plan, output_schema, spec: spec_with(schema.axioms.clone(), laws) })
 }
 
 fn lower_query(sql: &str, catalog: &Catalog, query: &Query) -> Result<LoweredQuery> {
@@ -147,17 +143,16 @@ fn lower_select(sql: &str, catalog: &Catalog, select: &Select) -> Result<Lowered
     let group_by = group_by_exprs(sql, &select.group_by, select_span)?;
 
     // SQL logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
-    let (mut input, tables) = from::lower_from(sql, &select.from, select_span)?;
+    let (mut input, tables) = lower_from(sql, &select.from, select_span)?;
     if let Some(predicate) = &select.selection {
         let predicate = lower_expr(sql, predicate, &mut Scope::Rows)?;
         input = RelationalExpression::Filter { input: Box::new(input), predicate };
     }
-    let mut scope =
-        if !group_by.is_empty() || aggregate::projection_has_aggregate(&select.projection) {
-            Scope::Groups(GroupScope::new(sql, catalog, &input, group_by, select_span)?)
-        } else {
-            Scope::Rows
-        };
+    let mut scope = if !group_by.is_empty() || projection_has_aggregate(&select.projection) {
+        Scope::Groups(GroupScope::new(sql, catalog, &input, group_by, select_span)?)
+    } else {
+        Scope::Rows
+    };
     let projection = ProjectionContext { sql, catalog, tables: &tables };
     let items = projection.lower(&select.projection, &mut scope)?;
     let input = match scope {
@@ -255,6 +250,132 @@ fn group_by_exprs<'g>(
         }
         GroupByExpr::Expressions(exprs, _) => Ok(exprs),
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TableScope {
+    scope_name: TableName,
+    table: TableName,
+}
+
+fn lower_from(
+    sql: &str,
+    from: &[TableWithJoins],
+    select_span: Option<TextSpan>,
+) -> Result<(RelationalExpression, Vec<TableScope>)> {
+    let table_with_joins = match from {
+        [] => return Err(unsupported("SELECT without FROM", select_span)),
+        [single] => single,
+        [_, second, ..] => {
+            return Err(unsupported(
+                "comma-separated FROM (implicit cross join)",
+                sql_span(sql, second.span()),
+            ));
+        }
+    };
+    let (mut plan, first_scope, _) = lower_table_factor(sql, &table_with_joins.relation)?;
+    let mut scopes = vec![first_scope];
+    for join in &table_with_joins.joins {
+        let (kind, on_expr) = join_kind_and_on(sql, join)?;
+        let (right, right_scope, scope_span) = lower_table_factor(sql, &join.relation)?;
+        if scopes.iter().any(|scope| scope.scope_name == right_scope.scope_name) {
+            let source = IrError::DuplicateTableScope(right_scope.scope_name);
+            return Err(ir_error(source, scope_span));
+        }
+        let on = lower_expr(sql, on_expr, &mut Scope::Rows)?;
+        scopes.push(right_scope);
+        plan =
+            RelationalExpression::Join { kind, left: Box::new(plan), right: Box::new(right), on };
+    }
+    Ok((plan, scopes))
+}
+
+fn join_kind_and_on<'a>(sql: &str, join: &'a Join) -> Result<(JoinKind, &'a Expr)> {
+    let join_span = sql_span(sql, join.span());
+    if join.global {
+        return Err(unsupported("GLOBAL JOIN", join_span));
+    }
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
+    let (kind, constraint) = match &join.join_operator {
+        JoinOperator::Join(constraint) | JoinOperator::Inner(constraint) => {
+            (JoinKind::Inner, constraint)
+        }
+        JoinOperator::Left(constraint) | JoinOperator::LeftOuter(constraint) => {
+            (JoinKind::Left, constraint)
+        }
+        _ => {
+            return Err(unsupported(
+                "unsupported JOIN type (only INNER JOIN and LEFT JOIN are supported)",
+                sql_span(sql, join.join_operator.span()).or(join_span),
+            ));
+        }
+    };
+    let constraint_span = sql_span(sql, constraint.span()).or(join_span);
+    match constraint {
+        JoinConstraint::On(expr) => Ok((kind, expr)),
+        JoinConstraint::Using(_) | JoinConstraint::UsingAlias(_, _) => {
+            Err(unsupported("JOIN USING", constraint_span))
+        }
+        JoinConstraint::Natural => Err(unsupported("NATURAL JOIN", constraint_span)),
+        JoinConstraint::None => Err(unsupported("JOIN without ON clause", join_span)),
+    }
+}
+
+fn lower_table_factor(
+    sql: &str,
+    factor: &TableFactor,
+) -> Result<(RelationalExpression, TableScope, Option<TextSpan>)> {
+    let factor_span = sql_span(sql, factor.span());
+    let TableFactor::Table {
+        name,
+        alias,
+        args,
+        with_hints,
+        version,
+        with_ordinality,
+        partitions,
+        json_path,
+        sample,
+        index_directives,
+        inheritance,
+    } = factor
+    else {
+        return Err(unsupported("non-table FROM item", factor_span));
+    };
+    let clauses = [
+        (unspanned(args.is_some()), "table-valued function"),
+        (unspanned(!with_hints.is_empty()), "table hints"),
+        (unspanned(version.is_some()), "table version"),
+        (unspanned(*with_ordinality), "WITH ORDINALITY"),
+        (unspanned(!partitions.is_empty()), "table partitions"),
+        (unspanned(json_path.is_some()), "table JSON path"),
+        (unspanned(sample.is_some()), "TABLESAMPLE"),
+        (unspanned(!index_directives.is_empty()), "index directives"),
+        (unspanned(inheritance.is_some()), "table inheritance modifier"),
+    ];
+    reject_first_present(sql, factor_span, clauses)?;
+
+    let table_ident = single_ident_from_object_name(sql, name, "multi-part table name")?;
+    let table = TableName::new(normalize_ident(table_ident));
+    let (alias_name, scope_name, scope_span) = match alias {
+        Some(table_alias) => {
+            let (alias_name, alias_span) = lower_table_alias(sql, table_alias)?;
+            (Some(alias_name.clone()), alias_name, alias_span)
+        }
+        None => (None, table.clone(), sql_span(sql, table_ident.span)),
+    };
+    let plan = RelationalExpression::Scan { table: table.clone(), alias: alias_name };
+    Ok((plan, TableScope { scope_name, table }, scope_span))
+}
+
+fn lower_table_alias(sql: &str, table_alias: &TableAlias) -> Result<(TableName, Option<TextSpan>)> {
+    let TableAlias { explicit: _, name, columns, at } = table_alias;
+    let clauses = [
+        (unspanned(!columns.is_empty()), "table column aliases"),
+        (unspanned(at.is_some()), "table AT alias"),
+    ];
+    reject_first_present(sql, sql_span(sql, table_alias.span()), clauses)?;
+    Ok((TableName::new(normalize_ident(name)), sql_span(sql, name.span)))
 }
 
 #[derive(Debug)]
