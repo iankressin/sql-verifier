@@ -12,8 +12,8 @@ mod sym;
 mod text_domain;
 
 use ir::{
-    Counterexample, IrError, Law, LawResult, OutputSchema, RelationalExpression,
-    VerificationOutcome, VerificationSpec,
+    IrError, Law, LawResult, OutputSchema, RelationalExpression, VerificationOutcome,
+    VerificationSpec,
 };
 use z3::{Config, SatResult, Solver};
 
@@ -63,11 +63,7 @@ pub fn dump_smt2(
         max_bound: bound,
     };
     ir::validate_spec(&standalone, &problem.output_schema)?;
-    z3::with_z3_config(&Config::new(), || {
-        let solver = Solver::new();
-        problem.assert_bounded(&solver, law, bound)?;
-        Ok(solver.to_string())
-    })
+    problem.solve(law, bound, |solver, _, _| Ok(solver.to_string()))
 }
 
 pub(crate) struct Problem<'a> {
@@ -89,50 +85,45 @@ impl<'a> Problem<'a> {
 
     fn verify(&self, law: &Law) -> Result<VerificationOutcome, SolverError> {
         for bound in 1..=self.spec.max_bound {
-            if let Some(cx) = self.find_counterexample(law, bound)? {
+            let counterexample =
+                self.solve(law, bound, |solver, inputs, output| match solver.check() {
+                    SatResult::Unsat => Ok(None),
+                    SatResult::Sat => {
+                        let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
+                        extract_counterexample(&model, self, &inputs, &output).map(Some)
+                    }
+                    SatResult::Unknown => {
+                        let reason = solver.get_reason_unknown();
+                        let reason = reason.unwrap_or_else(|| String::from("unspecified"));
+                        Err(SolverError::SolverUnknown { reason })
+                    }
+                })?;
+            if let Some(cx) = counterexample {
                 return Ok(VerificationOutcome::Violated(cx));
             }
         }
         Ok(VerificationOutcome::ProvenUpToBound { bound: self.spec.max_bound })
     }
 
-    fn find_counterexample(
+    /// Runs `inspect` in a fresh Z3 context on a solver holding every constraint of `law` at
+    /// `bound`: input schema, axioms, and the negated law over the encoded plan output.
+    fn solve<T: Send + Sync>(
         &self,
         law: &Law,
         bound: usize,
-    ) -> Result<Option<Counterexample>, SolverError> {
+        inspect: impl FnOnce(&Solver, SymInputs, SymTable) -> Result<T, SolverError> + Send + Sync,
+    ) -> Result<T, SolverError> {
         z3::with_z3_config(&Config::new(), || {
             let solver = Solver::new();
-            let (inputs, output) = self.assert_bounded(&solver, law, bound)?;
-            match solver.check() {
-                SatResult::Unsat => Ok(None),
-                SatResult::Sat => {
-                    let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
-                    extract_counterexample(&model, self, &inputs, &output).map(Some)
-                }
-                SatResult::Unknown => {
-                    let reason =
-                        solver.get_reason_unknown().unwrap_or_else(|| String::from("unspecified"));
-                    Err(SolverError::SolverUnknown { reason })
-                }
+            let (inputs, schema_constraints) = alloc_input_tables(&self.spec.catalog, bound);
+            let axiom_constraints = encode_axioms(&self.spec.axioms, &inputs)?;
+            let output = encode_rel(self.plan, &inputs, &self.text_domain)?;
+            let violation = encode_law_violation(law, &inputs, &output)?;
+            for constraint in schema_constraints.iter().chain(&axiom_constraints) {
+                solver.assert(constraint);
             }
+            solver.assert(&violation);
+            inspect(&solver, inputs, output)
         })
-    }
-
-    fn assert_bounded(
-        &self,
-        solver: &Solver,
-        law: &Law,
-        bound: usize,
-    ) -> Result<(SymInputs, SymTable), SolverError> {
-        let (inputs, schema_constraints) = alloc_input_tables(&self.spec.catalog, bound);
-        let axiom_constraints = encode_axioms(&self.spec.axioms, &inputs)?;
-        let output = encode_rel(self.plan, &inputs, &self.text_domain)?;
-        let violation = encode_law_violation(law, &inputs, &output)?;
-        for constraint in schema_constraints.iter().chain(&axiom_constraints) {
-            solver.assert(constraint);
-        }
-        solver.assert(&violation);
-        Ok((inputs, output))
     }
 }
