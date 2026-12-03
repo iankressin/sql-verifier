@@ -1,8 +1,7 @@
 //! Command-line shell wiring the frontend and solver together.
 
 mod args;
-mod render_json;
-mod render_text;
+mod render;
 mod runner;
 
 use std::ffi::OsString;

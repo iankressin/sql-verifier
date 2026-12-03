@@ -1,26 +1,42 @@
 use std::io::{self, Write};
 
 use comfy_table::{Table, presets};
-use ir::{
-    CellValue, ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome,
-};
+use ir::{CellValue, ColumnName, Law, LawResult, TableInstance, VerificationOutcome};
+use serde::Serialize;
 
+use crate::args::OutputFormat;
 use crate::runner::FileReport;
 
-pub(crate) fn write_text_report(reports: &[FileReport], out: &mut dyn Write) -> io::Result<()> {
-    for (index, report) in reports.iter().enumerate() {
+#[derive(Debug, Serialize)]
+struct JsonReport<'a> {
+    schema: &'a str,
+    files: &'a [FileReport],
+}
+
+pub(crate) fn write_report(
+    format: OutputFormat,
+    schema: &str,
+    files: &[FileReport],
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    match format {
+        OutputFormat::Text => write_text_report(files, out),
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut *out, &JsonReport { schema, files })?;
+            writeln!(out)
+        }
+    }
+}
+
+fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()> {
+    for (index, file) in files.iter().enumerate() {
         if index > 0 {
             writeln!(out)?;
         }
-        write_file_report(report, out)?;
-    }
-    Ok(())
-}
-
-fn write_file_report(report: &FileReport, out: &mut dyn Write) -> io::Result<()> {
-    writeln!(out, "==> {} (bound: {})", report.query, report.bound)?;
-    for result in &report.results {
-        write_law_result(result, out)?;
+        writeln!(out, "==> {} (bound: {})", file.query, file.bound)?;
+        for result in &file.results {
+            write_law_result(result, out)?;
+        }
     }
     Ok(())
 }
@@ -31,59 +47,36 @@ fn write_law_result(result: &LawResult, out: &mut dyn Write) -> io::Result<()> {
         VerificationOutcome::ProvenUpToBound { bound } => {
             writeln!(out, "PASS  {law}  [proven up to {bound} {}/table]", row_word(*bound))
         }
-        VerificationOutcome::Unsupported(reason) => {
-            writeln!(out, "UNSUPPORTED  {law}  [{reason}]")
-        }
+        VerificationOutcome::Unsupported(reason) => writeln!(out, "UNSUPPORTED  {law}  [{reason}]"),
         VerificationOutcome::Violated(counterexample) => {
-            let total_rows: usize =
-                counterexample.inputs.values().map(|table| table.rows.len()).sum();
+            let total: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
             writeln!(
                 out,
-                "FAIL  {law}  [counterexample found: {total_rows} input {}]",
-                row_word(total_rows),
+                "FAIL  {law}  [counterexample found: {total} input {}]",
+                row_word(total)
             )?;
-            write_counterexample(counterexample, out)
+            for (table_name, instance) in &counterexample.inputs {
+                write_table(&format!("Input table: {table_name}"), instance, out)?;
+            }
+            write_table("Query output", &counterexample.output, out)
         }
     }
 }
 
-fn write_counterexample(counterexample: &Counterexample, out: &mut dyn Write) -> io::Result<()> {
-    for (table_name, instance) in &counterexample.inputs {
-        let count = instance.rows.len();
-        if count == 0 {
-            writeln!(out, "  Input table: {table_name} (0 rows)")?;
-        } else {
-            writeln!(out, "  Input table: {table_name} ({count} {})", row_word(count))?;
-            write_indented_table(instance, out)?;
-        }
+fn write_table(title: &str, instance: &TableInstance, out: &mut dyn Write) -> io::Result<()> {
+    let count = instance.rows.len();
+    writeln!(out, "  {title} ({count} {})", row_word(count))?;
+    if count == 0 {
+        return Ok(());
     }
-
-    let output_count = counterexample.output.rows.len();
-    if output_count == 0 {
-        writeln!(out, "  Query output (0 rows)")
-    } else {
-        writeln!(out, "  Query output ({output_count} {})", row_word(output_count))?;
-        write_indented_table(&counterexample.output, out)
-    }
-}
-
-fn write_indented_table(instance: &TableInstance, out: &mut dyn Write) -> io::Result<()> {
+    let rows = instance.rows.iter().map(|row| {
+        let cell = move |column| format_cell(row.cells.get(column).unwrap_or(&CellValue::Null));
+        instance.columns.iter().map(cell)
+    });
     let mut table = Table::new();
-    table.load_style(presets::UTF8_FULL);
-    table.force_no_tty();
-    table.set_header(instance.columns.iter().map(ColumnName::as_str));
-
-    for row in &instance.rows {
-        let cells: Vec<String> = instance
-            .columns
-            .iter()
-            .map(|col| row.cells.get(col).map_or_else(|| String::from("<NULL>"), format_cell))
-            .collect();
-        table.add_row(cells);
-    }
-
-    let rendered = table.to_string();
-    for line in rendered.lines() {
+    table.load_style(presets::UTF8_FULL).force_no_tty();
+    table.set_header(instance.columns.iter().map(ColumnName::as_str)).add_rows(rows);
+    for line in table.to_string().lines() {
         writeln!(out, "  {line}")?;
     }
     Ok(())
@@ -92,17 +85,11 @@ fn write_indented_table(instance: &TableInstance, out: &mut dyn Write) -> io::Re
 fn format_law(law: &Law) -> String {
     match law {
         Law::Unique { columns, nulls_distinct } => {
-            let cols: Vec<&str> = columns.iter().map(ColumnName::as_str).collect();
-            let joined = cols.join(", ");
+            let mut args: Vec<&str> = columns.iter().map(ColumnName::as_str).collect();
             if *nulls_distinct {
-                if joined.is_empty() {
-                    String::from("unique(nulls_distinct = true)")
-                } else {
-                    format!("unique({joined}, nulls_distinct = true)")
-                }
-            } else {
-                format!("unique({joined})")
+                args.push("nulls_distinct = true");
             }
+            format!("unique({})", args.join(", "))
         }
         Law::NotNull { column } => format!("not_null({column})"),
         Law::PreservesSum { input_table, input_column, output_column } => {
@@ -133,7 +120,8 @@ mod tests {
         VerificationOutcome,
     };
 
-    use super::{format_cell, format_law, write_text_report};
+    use super::{format_cell, format_law, write_report, write_text_report};
+    use crate::args::OutputFormat;
     use crate::runner::FileReport;
 
     fn make_row(entries: &[(&str, CellValue)]) -> Row {
@@ -151,6 +139,12 @@ mod tests {
     fn render_to_string(reports: &[FileReport]) -> String {
         let mut buf = Vec::new();
         write_text_report(reports, &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    fn render_json(schema: &str, files: &[FileReport]) -> String {
+        let mut buf = Vec::new();
+        write_report(OutputFormat::Json, schema, files, &mut buf).unwrap();
         String::from_utf8(buf).unwrap()
     }
 
@@ -373,5 +367,92 @@ PASS  not_null(b)  [proven up to 3 rows/table]
     #[test]
     fn renders_empty_report_slice_as_empty_output() {
         assert_eq!(render_to_string(&[]), "");
+    }
+
+    #[test]
+    fn renders_empty_files_pretty_json_with_trailing_newline() {
+        let output = render_json("schema.toml", &[]);
+        assert!(output.ends_with('\n'));
+        assert!(!output.ends_with("\n\n"));
+
+        let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "schema": "schema.toml",
+                "files": []
+            })
+        );
+    }
+
+    fn sample_counterexample() -> Counterexample {
+        let mut cells = BTreeMap::new();
+        cells.insert(ColumnName::new("id"), CellValue::Int(1));
+        cells.insert(ColumnName::new("flag"), CellValue::Bool(true));
+        cells.insert(ColumnName::new("label"), CellValue::Text(String::from("x")));
+        cells.insert(ColumnName::new("empty"), CellValue::Null);
+
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            TableName::new("orders"),
+            TableInstance {
+                columns: vec![
+                    ColumnName::new("id"),
+                    ColumnName::new("flag"),
+                    ColumnName::new("label"),
+                    ColumnName::new("empty"),
+                ],
+                rows: vec![Row { cells }],
+            },
+        );
+
+        Counterexample { inputs, output: TableInstance::default() }
+    }
+
+    #[test]
+    fn renders_all_outcomes_and_law_variants_in_pretty_json() {
+        let files = vec![
+            FileReport {
+                query: String::from("q1.sql"),
+                bound: 3,
+                results: vec![
+                    LawResult {
+                        law: Law::Unique {
+                            columns: vec![ColumnName::new("id")],
+                            nulls_distinct: true,
+                        },
+                        outcome: VerificationOutcome::ProvenUpToBound { bound: 3 },
+                    },
+                    LawResult {
+                        law: Law::NotNull { column: ColumnName::new("id") },
+                        outcome: VerificationOutcome::Violated(sample_counterexample()),
+                    },
+                ],
+            },
+            FileReport {
+                query: String::from("q2.sql"),
+                bound: 2,
+                results: vec![LawResult {
+                    law: Law::PreservesSum {
+                        input_table: TableName::new("orders"),
+                        input_column: ColumnName::new("amount"),
+                        output_column: ColumnName::new("total"),
+                    },
+                    outcome: VerificationOutcome::Unsupported(String::from("cte")),
+                }],
+            },
+        ];
+
+        let output = render_json("db/schema.toml", &files);
+        assert!(output.ends_with('\n'));
+        assert!(output.contains("\n  \"schema\": \"db/schema.toml\","));
+
+        let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(parsed["schema"], "db/schema.toml");
+        assert_eq!(parsed["files"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["files"][0]["query"], "q1.sql");
+        assert_eq!(parsed["files"][0]["bound"], 3);
+        assert_eq!(parsed["files"][0]["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 3);
+        assert_eq!(parsed["files"][1]["results"][0]["outcome"]["Unsupported"], "cte");
     }
 }

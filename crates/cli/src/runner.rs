@@ -5,11 +5,11 @@ use std::process::ExitCode;
 
 use frontend::{ErrorSource, FrontendError, PreparedQuery, SchemaSpec};
 use ir::{LawResult, VerificationOutcome};
-use miette::{GraphicalReportHandler, GraphicalTheme, Report};
+use miette::{GraphicalReportHandler, GraphicalTheme};
 use serde::Serialize;
 
-use crate::args::{CheckArgs, Cli, Command, OutputFormat};
-use crate::{render_json, render_text};
+use crate::args::{CheckArgs, Cli, Command};
+use crate::render::write_report;
 
 #[derive(Debug, Serialize)]
 pub struct FileReport {
@@ -18,40 +18,80 @@ pub struct FileReport {
     pub results: Vec<LawResult>,
 }
 
-struct LoadedSchema {
+struct SourceFile {
     display_path: String,
-    source_text: String,
-    spec: SchemaSpec,
-}
-
-struct PreparedFile {
-    query: String,
-    prepared: PreparedQuery,
+    text: String,
 }
 
 pub fn run(cli: Cli, out: &mut dyn Write, err_out: &mut dyn Write) -> ExitCode {
-    match cli.command {
-        Command::Check(args) => run_check(&args, out, err_out),
+    let Command::Check(args) = cli.command;
+    check(&args, out).unwrap_or_else(|diagnostic| write_failure(&diagnostic, err_out))
+}
+
+fn write_failure(diagnostic: &str, err_out: &mut dyn Write) -> ExitCode {
+    let _ = writeln!(err_out, "{diagnostic}");
+    ExitCode::from(2)
+}
+
+fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, String> {
+    let schema = read_source(&args.schema, "schema")?;
+    let spec = frontend::parse_schema_toml(&schema.text)
+        .map_err(|err| render_frontend_error(err, &schema))?;
+    let prepared: Vec<_> = args
+        .queries
+        .iter()
+        .map(|path| prepare_query(path, &schema, &spec, args.bound))
+        .collect::<Result<_, _>>()?;
+    let reports: Vec<_> = prepared.into_iter().map(verify_query).collect::<Result<_, _>>()?;
+    write_report(args.format, &schema.display_path, &reports, out)
+        .map_err(|err| format!("failed to write output: {err}"))?;
+    Ok(compute_exit_code(&reports))
+}
+
+fn read_source(path: &Path, kind: &str) -> Result<SourceFile, String> {
+    let display_path = display_path(path);
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(SourceFile { display_path, text }),
+        Err(err) => Err(format!("failed to read {kind} `{display_path}`: {err}")),
     }
 }
 
-fn run_check(args: &CheckArgs, out: &mut dyn Write, err_out: &mut dyn Write) -> ExitCode {
-    let schema = match load_schema(&args.schema, err_out) {
-        Ok(schema) => schema,
-        Err(code) => return code,
+fn prepare_query(
+    path: &Path,
+    schema: &SourceFile,
+    spec: &SchemaSpec,
+    bound: Option<usize>,
+) -> Result<(String, PreparedQuery), String> {
+    let query = read_source(path, "query")?;
+    let prepared = frontend::prepare_query(&query.text, spec, bound).map_err(|err| {
+        let source = match err.error_source() {
+            ErrorSource::Schema => schema,
+            ErrorSource::Query => &query,
+        };
+        render_frontend_error(err, source)
+    })?;
+    Ok((query.display_path, prepared))
+}
+
+fn verify_query((query, prepared): (String, PreparedQuery)) -> Result<FileReport, String> {
+    let results = solver::verify(&prepared.plan, &prepared.spec)
+        .map_err(|err| format!("solver error for `{query}`: {err}"))?;
+    Ok(FileReport { query, bound: prepared.spec.max_bound, results })
+}
+
+fn render_frontend_error(err: FrontendError, source: &SourceFile) -> String {
+    let source_line = match err.span() {
+        Some(_) => String::new(),
+        None => format!("source: {}\n", source.display_path),
     };
-    let prepared_files = match prepare_queries(args, &schema, err_out) {
-        Ok(files) => files,
-        Err(code) => return code,
-    };
-    let reports = match verify_queries(prepared_files, err_out) {
-        Ok(reports) => reports,
-        Err(code) => return code,
-    };
-    if let Err(code) = write_report(args.format, &schema.display_path, &reports, out, err_out) {
-        return code;
+    let report = err.into_miette_report(source.display_path.clone(), source.text.clone());
+    let handler =
+        GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor()).with_width(100);
+    let mut rendered = String::new();
+    match handler.render_report(&mut rendered, report.as_ref()) {
+        Ok(()) => format!("{source_line}{}", rendered.trim_end_matches('\n')),
+        Err(_) => format!("{source_line}{report}"),
     }
-    compute_exit_code(&reports)
 }
 
 fn display_path(path: &Path) -> String {
@@ -60,134 +100,6 @@ fn display_path(path: &Path) -> String {
 
 fn normalize_display_path(raw: &str, is_windows: bool) -> String {
     if is_windows { raw.replace('\\', "/") } else { raw.to_owned() }
-}
-
-fn write_miette_report(report: &Report, source_path: Option<&str>, err_out: &mut dyn Write) {
-    let handler =
-        GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor()).with_width(100);
-    let mut buf = String::new();
-    if let Some(source_path) = source_path {
-        let _ = writeln!(err_out, "source: {source_path}");
-    }
-    if handler.render_report(&mut buf, report.as_ref()).is_ok() {
-        let trimmed = buf.trim_end_matches('\n');
-        let _ = writeln!(err_out, "{trimmed}");
-    } else {
-        let _ = writeln!(err_out, "{report}");
-    }
-}
-
-fn load_schema(path: &Path, err_out: &mut dyn Write) -> Result<LoadedSchema, ExitCode> {
-    let display = display_path(path);
-    let source_text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) => {
-            let _ = writeln!(err_out, "failed to read schema `{display}`: {err}");
-            return Err(ExitCode::from(2));
-        }
-    };
-    let spec = match frontend::parse_schema_toml(&source_text) {
-        Ok(spec) => spec,
-        Err(err) => {
-            let (report, source_path) = frontend_error_report(err, display, source_text);
-            write_miette_report(&report, source_path.as_deref(), err_out);
-            return Err(ExitCode::from(2));
-        }
-    };
-    Ok(LoadedSchema { display_path: display, source_text, spec })
-}
-
-fn frontend_error_report(
-    err: FrontendError,
-    source_path: String,
-    source_text: String,
-) -> (Report, Option<String>) {
-    let explicit_source_path = err.span().is_none().then(|| source_path.clone());
-    let report = err.into_miette_report(source_path, source_text);
-    (report, explicit_source_path)
-}
-
-fn prepare_single_query(
-    path: &Path,
-    schema: &LoadedSchema,
-    bound: Option<usize>,
-    err_out: &mut dyn Write,
-) -> Result<PreparedFile, ExitCode> {
-    let query_display = display_path(path);
-    let sql_text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) => {
-            let _ = writeln!(err_out, "failed to read query `{query_display}`: {err}");
-            return Err(ExitCode::from(2));
-        }
-    };
-    let prepared = match frontend::prepare_query(&sql_text, &schema.spec, bound) {
-        Ok(prepared) => prepared,
-        Err(err) => {
-            let (source_path, source_text) = match err.error_source() {
-                ErrorSource::Schema => (schema.display_path.clone(), schema.source_text.clone()),
-                ErrorSource::Query => (query_display, sql_text),
-            };
-            let (report, explicit_source_path) =
-                frontend_error_report(err, source_path, source_text);
-            write_miette_report(&report, explicit_source_path.as_deref(), err_out);
-            return Err(ExitCode::from(2));
-        }
-    };
-    Ok(PreparedFile { query: query_display, prepared })
-}
-
-fn prepare_queries(
-    args: &CheckArgs,
-    schema: &LoadedSchema,
-    err_out: &mut dyn Write,
-) -> Result<Vec<PreparedFile>, ExitCode> {
-    let mut prepared_files = Vec::with_capacity(args.queries.len());
-    for query_path in &args.queries {
-        let prepared = prepare_single_query(query_path, schema, args.bound, err_out)?;
-        prepared_files.push(prepared);
-    }
-    Ok(prepared_files)
-}
-
-fn verify_queries(
-    prepared_files: Vec<PreparedFile>,
-    err_out: &mut dyn Write,
-) -> Result<Vec<FileReport>, ExitCode> {
-    let mut reports = Vec::with_capacity(prepared_files.len());
-    for file in prepared_files {
-        let results = match solver::verify(&file.prepared.plan, &file.prepared.spec) {
-            Ok(results) => results,
-            Err(err) => {
-                let _ = writeln!(err_out, "solver error for `{}`: {err}", file.query);
-                return Err(ExitCode::from(2));
-            }
-        };
-        reports.push(FileReport {
-            query: file.query,
-            bound: file.prepared.spec.max_bound,
-            results,
-        });
-    }
-    Ok(reports)
-}
-
-fn write_report(
-    format: OutputFormat,
-    schema_display: &str,
-    reports: &[FileReport],
-    out: &mut dyn Write,
-    err_out: &mut dyn Write,
-) -> Result<(), ExitCode> {
-    let write_result = match format {
-        OutputFormat::Text => render_text::write_text_report(reports, out),
-        OutputFormat::Json => render_json::write_json_report(schema_display, reports, out),
-    };
-    if let Err(err) = write_result {
-        let _ = writeln!(err_out, "failed to write output: {err}");
-        return Err(ExitCode::from(2));
-    }
-    Ok(())
 }
 
 fn compute_exit_code(reports: &[FileReport]) -> ExitCode {
@@ -212,8 +124,8 @@ mod tests {
     use ir::{ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome};
 
     use super::{
-        FileReport, compute_exit_code, display_path, frontend_error_report, normalize_display_path,
-        run, write_miette_report, write_report,
+        FileReport, SourceFile, compute_exit_code, display_path, normalize_display_path,
+        render_frontend_error, run, write_failure,
     };
     use crate::args::{CheckArgs, Cli, Command, OutputFormat};
 
@@ -294,12 +206,16 @@ mod tests {
             name: String::from("bogus"),
             span: TextSpan { offset: 3, len: 6 },
         };
-        let report = err.into_miette_report("queries/bad.sql", sql);
+        let source =
+            SourceFile { display_path: String::from("queries/bad.sql"), text: String::from(sql) };
 
         let mut first = Vec::new();
         let mut second = Vec::new();
-        write_miette_report(&report, None, &mut first);
-        write_miette_report(&report, None, &mut second);
+        assert_exit_code(
+            write_failure(&render_frontend_error(err.clone(), &source), &mut first),
+            2,
+        );
+        write_failure(&render_frontend_error(err, &source), &mut second);
 
         assert_eq!(first, second);
         let rendered = String::from_utf8(first).expect("miette output should be valid UTF-8");
@@ -309,13 +225,12 @@ mod tests {
         assert!(rendered.ends_with('\n'));
         assert!(!rendered.ends_with("\n\n"));
 
-        let (unspanned, source_path) = frontend_error_report(
+        let unspanned = render_frontend_error(
             FrontendError::EmptyQuery,
-            String::from("queries/empty.sql"),
-            String::new(),
+            &SourceFile { display_path: String::from("queries/empty.sql"), text: String::new() },
         );
         let mut unspanned_buf = Vec::new();
-        write_miette_report(&unspanned, source_path.as_deref(), &mut unspanned_buf);
+        write_failure(&unspanned, &mut unspanned_buf);
         let unspanned_rendered =
             String::from_utf8(unspanned_buf).expect("miette output should be valid UTF-8");
         assert!(!unspanned_rendered.contains('\x1b'));
@@ -324,13 +239,12 @@ mod tests {
         assert!(unspanned_rendered.ends_with('\n'));
         assert!(!unspanned_rendered.ends_with("\n\n"));
 
-        let (schema_report, schema_path) = frontend_error_report(
+        let schema_report = render_frontend_error(
             FrontendError::EmptyCatalog,
-            String::from("schemas/empty.toml"),
-            String::new(),
+            &SourceFile { display_path: String::from("schemas/empty.toml"), text: String::new() },
         );
         let mut schema_buf = Vec::new();
-        write_miette_report(&schema_report, schema_path.as_deref(), &mut schema_buf);
+        write_failure(&schema_report, &mut schema_buf);
         let schema_rendered = String::from_utf8(schema_buf).expect("stderr should be valid UTF-8");
         assert!(schema_rendered.contains("source: schemas/empty.toml"));
     }
@@ -372,14 +286,19 @@ mod tests {
 
     #[test]
     fn write_report_io_error_returns_two_and_logs_to_stderr() {
-        let reports =
-            vec![report_with_outcomes(vec![VerificationOutcome::ProvenUpToBound { bound: 2 }])];
+        let cli = Cli {
+            command: Command::Check(CheckArgs {
+                schema: PathBuf::from("tests/fixtures/schema.toml"),
+                bound: None,
+                format: OutputFormat::Text,
+                queries: vec![PathBuf::from("tests/fixtures/passing_order_totals.sql")],
+            }),
+        };
         let mut out = FailingWriter;
         let mut err_out = Vec::new();
 
-        let err = write_report(OutputFormat::Text, "schema.toml", &reports, &mut out, &mut err_out)
-            .unwrap_err();
-        assert_exit_code(err, 2);
+        let code = run(cli, &mut out, &mut err_out);
+        assert_exit_code(code, 2);
         let stderr = String::from_utf8(err_out).expect("stderr should be valid UTF-8");
         assert!(stderr.contains("failed to write output"));
     }
