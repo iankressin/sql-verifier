@@ -3,13 +3,12 @@ use sqlparser::ast::{
     Expr, Join, JoinConstraint, JoinOperator, Spanned, TableAlias, TableFactor, TableWithJoins,
 };
 
-use crate::error::FrontendError;
 use crate::span::TextSpan;
 
 use super::expr::{Scope, lower_expr};
 use super::{
-    Result, normalize_ident, reject_first_present, single_ident_from_object_name, sql_span,
-    unspanned, unsupported,
+    Result, ir_error, normalize_ident, reject_first_present, single_ident_from_object_name,
+    sql_span, unspanned, unsupported,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,10 +49,7 @@ fn lower_join(
     let (kind, on_expr) = join_kind_and_on(sql, join)?;
     let (right, right_scope, scope_span) = lower_table_factor(sql, &join.relation)?;
     if scopes.iter().any(|scope| scope.scope_name == right_scope.scope_name) {
-        return Err(FrontendError::SpannedIr {
-            source: IrError::DuplicateTableScope(right_scope.scope_name),
-            span: scope_span,
-        });
+        return Err(ir_error(IrError::DuplicateTableScope(right_scope.scope_name), scope_span));
     }
     let on = lower_expr(sql, on_expr, &mut Scope::Rows)?;
     scopes.push(right_scope);
@@ -65,10 +61,7 @@ fn join_kind_and_on<'a>(sql: &str, join: &'a Join) -> Result<(JoinKind, &'a Expr
     if join.global {
         return Err(unsupported("GLOBAL JOIN", join_span));
     }
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     let (kind, constraint) = match &join.join_operator {
         JoinOperator::Join(constraint) | JoinOperator::Inner(constraint) => {
             (JoinKind::Inner, constraint)

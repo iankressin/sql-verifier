@@ -19,13 +19,6 @@ pub(super) enum Scope<'a> {
 }
 
 impl Scope<'_> {
-    fn column(&mut self, col_ref: ColumnRef, span: Option<TextSpan>) -> Result<ScalarExpression> {
-        match self {
-            Self::Rows => Ok(ScalarExpression::Column(col_ref)),
-            Self::Groups(groups) => groups.column(col_ref, span),
-        }
-    }
-
     fn function(
         &mut self,
         func: &Function,
@@ -45,22 +38,23 @@ impl Scope<'_> {
 pub(super) fn lower_expr(sql: &str, expr: &Expr, scope: &mut Scope) -> Result<ScalarExpression> {
     let span = sql_span(sql, expr.span());
     if let Some(col_ref) = column_ref(sql, expr)? {
-        return scope.column(col_ref, span);
+        return match scope {
+            Scope::Rows => Ok(ScalarExpression::Column(col_ref)),
+            Scope::Groups(groups) => groups.column(col_ref, span),
+        };
     }
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     match expr {
         Expr::Value(value) => Ok(ScalarExpression::Literal(lower_literal(sql, value)?)),
         Expr::Nested(inner) => lower_expr(sql, inner, scope),
-        Expr::IsNull(inner) => lower_unary(sql, UnaryOp::IsNull, inner, scope),
-        Expr::IsNotNull(inner) => lower_unary(sql, UnaryOp::IsNotNull, inner, scope),
+        Expr::IsNull(inner) => Ok(unary(UnaryOp::IsNull, lower_expr(sql, inner, scope)?)),
+        Expr::IsNotNull(inner) => Ok(unary(UnaryOp::IsNotNull, lower_expr(sql, inner, scope)?)),
         Expr::UnaryOp { op, expr: inner } => {
             if is_min_i64_negation(*op, inner) {
                 return Ok(ScalarExpression::Literal(Literal::Int(i64::MIN)));
             }
-            lower_unary(sql, lower_unary_op(*op, span)?, inner, scope)
+            let op = lower_unary_op(*op, span)?;
+            Ok(unary(op, lower_expr(sql, inner, scope)?))
         }
         Expr::BinaryOp { left, op, right } => {
             let op = lower_binary_op(op, span)?;
@@ -86,21 +80,13 @@ pub(super) fn lower_aliased_expr(
     lower_expr(sql, expr, scope)
 }
 
-fn lower_unary(
-    sql: &str,
-    op: UnaryOp,
-    inner: &Expr,
-    scope: &mut Scope,
-) -> Result<ScalarExpression> {
-    Ok(ScalarExpression::Unary { op, expr: Box::new(lower_expr(sql, inner, scope)?) })
+fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
+    ScalarExpression::Unary { op, expr: Box::new(expr) }
 }
 
 /// Returns `Ok(None)` when `expr` is not a (possibly table-qualified) column reference.
 pub(super) fn column_ref(sql: &str, expr: &Expr) -> Result<Option<ColumnRef>> {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     let idents = match expr {
         Expr::Identifier(ident) => std::slice::from_ref(ident),
         Expr::CompoundIdentifier(idents) => idents.as_slice(),
@@ -129,10 +115,7 @@ fn is_min_i64_negation(op: UnaryOperator, inner: &Expr) -> bool {
 
 fn lower_literal(sql: &str, value: &ValueWithSpan) -> Result<Literal> {
     let span = sql_span(sql, value.span);
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     match &value.value {
         Value::Null => Ok(Literal::Null),
         Value::Boolean(value) => Ok(Literal::Bool(*value)),
@@ -156,10 +139,7 @@ fn lower_integer_literal(raw: &str, span: Option<TextSpan>) -> Result<Literal> {
 }
 
 fn lower_unary_op(op: UnaryOperator, span: Option<TextSpan>) -> Result<UnaryOp> {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     match op {
         UnaryOperator::Not => Ok(UnaryOp::Not),
         UnaryOperator::Minus => Ok(UnaryOp::Neg),
@@ -168,10 +148,7 @@ fn lower_unary_op(op: UnaryOperator, span: Option<TextSpan>) -> Result<UnaryOp> 
 }
 
 fn lower_binary_op(op: &BinaryOperator, span: Option<TextSpan>) -> Result<BinaryOp> {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     let lowered = match op {
         BinaryOperator::Eq => BinaryOp::Eq,
         BinaryOperator::NotEq => BinaryOp::Neq,

@@ -9,13 +9,12 @@ use sqlparser::ast::{
     ObjectNamePart, SelectItem, SelectItemQualifiedWildcardKind, Spanned,
 };
 
-use crate::error::FrontendError;
 use crate::span::TextSpan;
 
 use super::expr::column_ref;
 use super::{
-    Result, normalize_ident, reject_first_present, single_ident_from_object_name, sql_span,
-    unspanned, unsupported,
+    Result, ir_error, normalize_ident, reject_first_present, single_ident_from_object_name,
+    sql_span, unspanned, unsupported,
 };
 
 pub(super) fn projection_has_aggregate(projection: &[SelectItem]) -> bool {
@@ -32,10 +31,7 @@ pub(super) fn projection_has_aggregate(projection: &[SelectItem]) -> bool {
 }
 
 fn expr_contains_aggregate(expr: &Expr) -> bool {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     match expr {
         Expr::Function(func) => is_aggregate_function(func),
         Expr::Nested(inner)
@@ -78,17 +74,14 @@ impl<'a> GroupScope<'a> {
     ) -> Result<Self> {
         let group_by: Vec<_> =
             group_by.iter().map(|expr| group_by_column(sql, expr)).collect::<Result<_>>()?;
-        let pre_agg_schema = validate_plan(catalog, input)
-            .map_err(|source| FrontendError::SpannedIr { source, span: select_span })?;
+        let pre_agg_schema =
+            validate_plan(catalog, input).map_err(|source| ir_error(source, select_span))?;
         let mut grouped_columns = BTreeSet::new();
         let mut used_output_names = BTreeSet::new();
         for (col_ref, span) in &group_by {
             let resolved = resolve_column(&pre_agg_schema, col_ref, *span)?;
             if !used_output_names.insert(resolved.name.clone()) {
-                return Err(FrontendError::SpannedIr {
-                    source: IrError::DuplicateColumnName(resolved.name.clone()),
-                    span: *span,
-                });
+                return Err(ir_error(IrError::DuplicateColumnName(resolved.name.clone()), *span));
             }
             grouped_columns.insert((resolved.qualifier.clone(), resolved.name.clone()));
         }
@@ -170,12 +163,11 @@ fn resolve_column<'s>(
         col.name == col_ref.column
             && col_ref.table.as_ref().is_none_or(|table| col.qualifier.as_ref() == Some(table))
     });
-    let spanned = |source| FrontendError::SpannedIr { source, span };
     let Some(first) = matches.next() else {
-        return Err(spanned(IrError::UnknownColumn(col_ref.clone())));
+        return Err(ir_error(IrError::UnknownColumn(col_ref.clone()), span));
     };
     if matches.next().is_some() {
-        return Err(spanned(IrError::AmbiguousColumn(col_ref.column.clone())));
+        return Err(ir_error(IrError::AmbiguousColumn(col_ref.column.clone()), span));
     }
     Ok(first)
 }
@@ -206,8 +198,8 @@ fn lower_aggregate_call(sql: &str, func: &Function, func_span: Option<TextSpan>)
     reject_first_present(sql, func_span, modifiers)?;
     let ident = single_ident_from_object_name(sql, name, "qualified function name")?;
     let lower_argument = match normalize_ident(ident).as_str() {
-        "count" => lower_count_argument,
-        "sum" => lower_sum_argument,
+        "count" => lower_count_arg,
+        "sum" => lower_sum_arg,
         _ => {
             let construct = format!("function `{name}` (only COUNT and SUM are supported)");
             return Err(unsupported(construct, func_span));
@@ -249,12 +241,8 @@ fn single_argument<'f>(
     }
 }
 
-fn lower_count_argument(
-    sql: &str,
-    argument: &FunctionArgExpr,
-    span: Option<TextSpan>,
-) -> Result<AggOp> {
-    match argument {
+fn lower_count_arg(sql: &str, arg: &FunctionArgExpr, span: Option<TextSpan>) -> Result<AggOp> {
+    match arg {
         FunctionArgExpr::Wildcard => Ok(AggOp::CountStar),
         FunctionArgExpr::Expr(expr) => Ok(AggOp::CountColumn(argument_column(sql, expr, "COUNT")?)),
         FunctionArgExpr::QualifiedWildcard(_) => {
@@ -266,12 +254,8 @@ fn lower_count_argument(
     }
 }
 
-fn lower_sum_argument(
-    sql: &str,
-    argument: &FunctionArgExpr,
-    span: Option<TextSpan>,
-) -> Result<AggOp> {
-    match argument {
+fn lower_sum_arg(sql: &str, arg: &FunctionArgExpr, span: Option<TextSpan>) -> Result<AggOp> {
+    match arg {
         FunctionArgExpr::Expr(expr) => Ok(AggOp::Sum(argument_column(sql, expr, "SUM")?)),
         FunctionArgExpr::Wildcard
         | FunctionArgExpr::QualifiedWildcard(_)

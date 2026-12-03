@@ -88,12 +88,11 @@ pub fn prepare_query(
     for spanned_law in &directives.laws {
         let single_law_spec = spec_with(Vec::new(), vec![spanned_law.law.clone()]);
         validate_spec(&single_law_spec, &output_schema)
-            .map_err(|source| FrontendError::SpannedIr { source, span: Some(spanned_law.span) })?;
+            .map_err(|source| ir_error(source, Some(spanned_law.span)))?;
     }
     let laws = directives.laws.into_iter().map(|spanned| spanned.law).collect();
     let spec = spec_with(schema.axioms.clone(), laws);
-    validate_spec(&spec, &output_schema)
-        .map_err(|source| FrontendError::SpannedIr { source, span: None })?;
+    validate_spec(&spec, &output_schema).map_err(|source| ir_error(source, None))?;
     Ok(PreparedQuery { plan, output_schema, spec })
 }
 
@@ -115,10 +114,7 @@ fn resolve_max_bound(
 
 fn lower_query(sql: &str, catalog: &Catalog, query: &Query) -> Result<LoweredQuery> {
     reject_query_clauses(sql, query)?;
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "sqlparser AST whitelist; reject all unsupported variants"
-    )]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
     let construct = match query.body.as_ref() {
         SetExpr::Select(select) => return lower_select(sql, catalog, select),
         SetExpr::Query(_) => "parenthesized query",
@@ -186,8 +182,8 @@ fn lower_select(sql: &str, catalog: &Catalog, select: &Select) -> Result<Lowered
     if is_distinct {
         plan = RelationalExpression::Distinct { input: Box::new(plan) };
     }
-    let output_schema = validate_plan(catalog, &plan)
-        .map_err(|source| FrontendError::SpannedIr { source, span: select_span })?;
+    let output_schema =
+        validate_plan(catalog, &plan).map_err(|source| ir_error(source, select_span))?;
     Ok(LoweredQuery { plan, output_schema })
 }
 
@@ -322,13 +318,15 @@ impl ProjectionContext<'_> {
         qualifier: Option<&SelectItemQualifiedWildcardKind>,
     ) -> Result<Vec<ProjectionItem>> {
         if let Scope::Groups(_) = scope {
-            return Err(unsupported(
-                "wildcard in aggregate query",
-                sql_span(self.sql, item.span()),
-            ));
+            let span = sql_span(self.sql, item.span());
+            return Err(unsupported("wildcard in aggregate query", span));
         }
         let options_span = sql_span(self.sql, options.span());
-        if has_wildcard_options(options) {
+        let plain_wildcard = WildcardAdditionalOptions {
+            wildcard_token: options.wildcard_token.clone(),
+            ..WildcardAdditionalOptions::default()
+        };
+        if *options != plain_wildcard {
             return Err(unsupported("wildcard modifier", options_span));
         }
         let (tables, span) = match qualifier {
@@ -343,15 +341,14 @@ impl ProjectionContext<'_> {
         let mut items = Vec::new();
         for table in tables {
             let Some(schema) = self.catalog.table(&table.table) else {
-                let source = IrError::UnknownTable(table.table.clone());
-                return Err(FrontendError::SpannedIr { source, span });
+                return Err(ir_error(IrError::UnknownTable(table.table.clone()), span));
             };
-            items.extend(schema.columns.iter().map(|column| ProjectionItem {
-                expr: ScalarExpression::Column(ColumnRef::qualified(
-                    table.scope_name.clone(),
-                    column.name.clone(),
-                )),
-                alias: column.name.clone(),
+            items.extend(schema.columns.iter().map(|column| {
+                let col_ref = ColumnRef::qualified(table.scope_name.clone(), column.name.clone());
+                ProjectionItem {
+                    expr: ScalarExpression::Column(col_ref),
+                    alias: column.name.clone(),
+                }
             }));
         }
         Ok(items)
@@ -360,14 +357,9 @@ impl ProjectionContext<'_> {
     fn qualified_table(&self, name: &ObjectName) -> Result<&TableScope> {
         let ident = single_ident_from_object_name(self.sql, name, "multi-part wildcard qualifier")?;
         let qualifier = TableName::new(normalize_ident(ident));
-        let Some(table) = self.tables.iter().find(|table| table.scope_name == qualifier) else {
-            let span = sql_span(self.sql, name.span());
-            return Err(FrontendError::SpannedIr {
-                source: IrError::UnknownTable(qualifier),
-                span,
-            });
-        };
-        Ok(table)
+        let span = sql_span(self.sql, name.span());
+        let table = self.tables.iter().find(|table| table.scope_name == qualifier);
+        table.ok_or_else(|| ir_error(IrError::UnknownTable(qualifier), span))
     }
 }
 
@@ -379,24 +371,6 @@ fn bare_column_alias(sql: &str, expr: &Expr) -> Result<ColumnName> {
             span: sql_span(sql, expr.span()),
         }),
     }
-}
-
-fn has_wildcard_options(options: &WildcardAdditionalOptions) -> bool {
-    let WildcardAdditionalOptions {
-        wildcard_token: _,
-        opt_ilike,
-        opt_exclude,
-        opt_except,
-        opt_replace,
-        opt_rename,
-        opt_alias,
-    } = options;
-    opt_ilike.is_some()
-        || opt_exclude.is_some()
-        || opt_except.is_some()
-        || opt_replace.is_some()
-        || opt_rename.is_some()
-        || opt_alias.is_some()
 }
 
 /// A present clause without a source span of its own, for [`reject_first_present`].
@@ -442,4 +416,8 @@ fn sql_span(sql: &str, span: Span) -> Option<TextSpan> {
 
 fn unsupported(construct: impl Into<String>, span: Option<TextSpan>) -> FrontendError {
     FrontendError::UnsupportedConstruct { construct: construct.into(), span }
+}
+
+fn ir_error(source: IrError, span: Option<TextSpan>) -> FrontendError {
+    FrontendError::SpannedIr { source, span }
 }
