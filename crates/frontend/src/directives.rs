@@ -111,13 +111,14 @@ fn block_comment_end(sql: &str, interior_start: usize) -> Option<usize> {
     let mut cursor = interior_start;
     while depth > 0 {
         let rest = sql.get(cursor..)?;
-        let close = rest.find("*/")?;
-        if let Some(open) = rest.find("/*").filter(|&open| open < close) {
+        if rest.starts_with("/*") {
             depth += 1;
-            cursor += open + 2;
-        } else {
+            cursor += 2;
+        } else if rest.starts_with("*/") {
             depth -= 1;
-            cursor += close + 2;
+            cursor += 2;
+        } else {
+            cursor += rest.chars().next()?.len_utf8();
         }
     }
     Some(cursor)
