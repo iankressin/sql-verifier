@@ -14,6 +14,7 @@
 \else
   \set include ''
 \endif
+\set control_chars '[\\u0001-\\u001f\\u007f]'
 
 BEGIN TRANSACTION READ ONLY;
 SET LOCAL standard_conforming_strings = on;
@@ -129,7 +130,9 @@ SELECT
   set_config('sqlws.relids', coalesce((SELECT string_agg(oid::text, ',') FROM picked), ''), true) AS relids,
   set_config('sqlws.problem', coalesce((SELECT string_agg(text, ' ') FROM problem), ''), true) AS problem,
   set_config('sqlws.selection_notes', coalesce((
-    SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C")
+    -- A PostgreSQL identifier may hold any character but NUL. A line break inside a name
+    -- would end the comment line the name is written in.
+    SELECT string_agg(regexp_replace(line, :'control_chars', '?', 'g'), E'\n' ORDER BY line COLLATE "C")
     FROM (SELECT line FROM shadowed UNION ALL SELECT line FROM unlisted) AS n), ''), true) AS selection_notes
 \gset sqlws_
 
@@ -205,14 +208,26 @@ typed AS (
       AND format_type(c.base, c.base_typmod) !~ '^numeric\(\d+,(0|-\d+)\)$') AS opaque
   FROM col c
 ),
-quoted AS (
+toml_string AS (
   SELECT
-    t.*,
-    '"' || replace(replace(replace(replace(replace(
-      t.rel, '\', '\\'), '"', '\"'), E'\n', '\n'), E'\r', '\r'), E'\t', '\t') || '"' AS rel_q,
-    '"' || replace(replace(replace(replace(replace(
-      t.name, '\', '\\'), '"', '\"'), E'\n', '\n'), E'\r', '\r'), E'\t', '\t') || '"' AS name_q
+    n.raw,
+    '"' || (
+      SELECT string_agg(
+        CASE
+          WHEN ch.c = '\' THEN '\\'
+          WHEN ch.c = '"' THEN '\"'
+          WHEN ch.c ~ :'control_chars' THEN '\u' || lpad(to_hex(ascii(ch.c)), 4, '0')
+          ELSE ch.c
+        END, '' ORDER BY ch.ord)
+      FROM regexp_split_to_table(n.raw, '') WITH ORDINALITY AS ch (c, ord)
+    ) || '"' AS quoted
+  FROM (SELECT rel AS raw FROM typed UNION SELECT name FROM typed) n
+),
+quoted AS (
+  SELECT t.*, r.quoted AS rel_q, c.quoted AS name_q
   FROM typed t
+  JOIN toml_string r ON r.raw = t.rel
+  JOIN toml_string c ON c.raw = t.name
 ),
 unique_index AS (
   SELECT
@@ -318,7 +333,7 @@ table_block AS (
       string_agg(
         format('  { name = %s, type = "%s", nullable = %s },%s',
           q.name_q, q.ty, CASE WHEN q.not_null THEN 'false' ELSE 'true' END,
-          CASE WHEN q.opaque THEN ' # ' || q.declared ELSE '' END),
+          CASE WHEN q.opaque THEN ' # ' || regexp_replace(q.declared, :'control_chars', '?', 'g') ELSE '' END),
         E'\n' ORDER BY q.attnum)) AS block
   FROM quoted q
   GROUP BY q.relid, q.rel
@@ -369,7 +384,7 @@ notes_block AS (
       || E'\n#   and treated as opaque values: =, <>, IS NULL, GROUP BY, DISTINCT and COUNT match the database,'
       || E'\n#   ordering and arithmetic are rejected. Spell each literal value one way.'
       WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)),
-    (SELECT string_agg(format('#   %s: %s', n.rel, n.text), E'\n' ORDER BY n.rel COLLATE "C", n.ord, n.text COLLATE "C") FROM note n),
+    (SELECT string_agg(regexp_replace(format('#   %s: %s', n.rel, n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.rel COLLATE "C", n.ord, n.text COLLATE "C") FROM note n),
     nullif(current_setting('sqlws.selection_notes'), '')) AS block
   WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)
     OR EXISTS (SELECT 1 FROM note)
@@ -378,7 +393,7 @@ notes_block AS (
 block AS (
   SELECT 0 AS section, '' AS rel, '' AS sort_key,
     format('# schema.toml for sqlws. Tables, types and constraints read from PostgreSQL %s.',
-      split_part(current_setting('server_version'), ' ', 1)) AS block
+      regexp_replace(split_part(current_setting('server_version'), ' ', 1), :'control_chars', '?', 'g')) AS block
   UNION ALL SELECT 1, rel, '', block FROM table_block
   UNION ALL SELECT 2, rel, sort_key, block FROM unique_block
   UNION ALL SELECT 3, rel, sort_key, block FROM fk_block

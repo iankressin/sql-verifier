@@ -94,3 +94,12 @@ CREATE TABLE billing.invoices (
 CREATE TABLE billing.orders (
   id integer PRIMARY KEY
 );
+
+CREATE TABLE kv (k integer, v integer);
+INSERT INTO kv (k, v) VALUES (1, 1), (1, 1);
+CREATE UNIQUE INDEX U&"x\000A[[axioms]]\000Akind='unique'\000Atable='kv'\000Acolumns=['k'] #" ON kv (k) WHERE v > 100;
+CREATE VIEW U&"v\000A[[axioms]]\000Akind='unique'\000Atable='kv'\000Acolumns=['v'] #" AS SELECT 1 AS one;
+CREATE TYPE U&"e\000A]\000A[[axioms]]\000Akind='unique'\000Atable='kw'\000Acolumns=['id' #" AS ENUM ('a');
+CREATE TABLE kw (id integer, c U&"e\000A]\000A[[axioms]]\000Akind='unique'\000Atable='kw'\000Acolumns=['id' #");
+INSERT INTO kw (id, c) VALUES (1, 'a'), (1, 'a');
+ALTER TABLE kv ADD COLUMN U&"odd\0001name" integer;

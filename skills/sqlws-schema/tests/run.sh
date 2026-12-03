@@ -123,7 +123,7 @@ for image in "${images[@]}"; do
   psql "$url" -X -v include='paid_orders' -f "$script" -o "$added"
   expect_note "include adds a view" 'paid_orders: is a view' "$added"
   expect_note "include keeps the default tables" 'name = "customers"' "$added"
-  expect_absent "an included view is no longer reported as skipped" 'Not listed \(view\)' "$added"
+  expect_absent "an included view is no longer reported as skipped" 'Not listed \(view\): paid_orders' "$added"
 
   both="$work/both.toml"
   psql "$url" -X -v schemas='billing,public' -f "$script" -o "$both"
