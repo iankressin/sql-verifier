@@ -3,6 +3,8 @@ use ir::{ColumnName, Law, TableName};
 use crate::error::{ErrorSource, FrontendError};
 use crate::span::{TextSpan, from_byte_range};
 
+const HORIZONTAL_WHITESPACE: [char; 2] = [' ', '\t'];
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpannedLaw {
     pub law: Law,
@@ -24,384 +26,261 @@ pub struct QueryDirectives {
 /// appears after SQL tokens begin.
 pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError> {
     let mut directives = QueryDirectives { bound_override: None, laws: Vec::new() };
-    let body_start = parse_header_directives(sql, &mut directives)?;
-    scan_body_for_misplaced_directives(sql, body_start)?;
+    let mut in_header = true;
+    let mut pos = 0;
+    while let Some((segment, next_pos)) = next_segment(sql, pos) {
+        match segment {
+            Segment::Blank => {}
+            Segment::Code => in_header = false,
+            Segment::LineDirective(text, span) if in_header => directives.add(text, span)?,
+            Segment::LineDirective(text, span) => {
+                if names_law_or_bound(text) {
+                    return Err(FrontendError::DirectiveAfterSql { span });
+                }
+            }
+            Segment::BlockComment(text, span) => {
+                let is_directive =
+                    if in_header { text.starts_with('@') } else { names_law_or_bound(text) };
+                if is_directive {
+                    return Err(FrontendError::UnsupportedDirectiveStyle { span });
+                }
+            }
+        }
+        pos = next_pos;
+    }
     Ok(directives)
 }
 
-#[derive(Copy, Clone)]
-struct LineComment<'a> {
-    trimmed_directive: Option<(&'a str, TextSpan)>,
-    next_pos: usize,
+enum Segment<'a> {
+    Blank,
+    Code,
+    LineDirective(&'a str, TextSpan),
+    BlockComment(&'a str, TextSpan),
 }
 
-struct BlockComment<'a> {
-    interior: &'a str,
-    span: TextSpan,
-    next_pos: usize,
-}
-
-fn parse_header_directives(
-    sql: &str,
-    directives: &mut QueryDirectives,
-) -> Result<usize, FrontendError> {
-    let mut pos = 0;
-    loop {
-        pos = skip_whitespace(sql, pos);
-        let Some(current) = sql.get(pos..) else {
-            return Ok(pos);
-        };
-        if current.starts_with("--") {
-            let line = scan_line_comment(sql, pos);
-            pos = line.next_pos;
-            parse_header_line_comment(line, directives)?;
-        } else if current.starts_with("/*") {
-            let block = scan_block_comment(sql, pos);
-            if block.interior.trim().starts_with('@') {
-                return Err(FrontendError::UnsupportedDirectiveStyle { span: block.span });
-            }
-            pos = block.next_pos;
-        } else {
-            return Ok(pos);
-        }
+fn next_segment(sql: &str, start: usize) -> Option<(Segment<'_>, usize)> {
+    let rest = sql.get(start..)?;
+    let first = rest.chars().next()?;
+    if rest.starts_with("--") {
+        return Some(line_comment(sql, start + 2));
     }
+    if rest.starts_with("/*") {
+        return Some(block_comment(sql, start));
+    }
+    let next_pos = start + first.len_utf8();
+    if first.is_whitespace() {
+        return Some((Segment::Blank, next_pos));
+    }
+    if first == '\'' || first == '"' {
+        return Some((Segment::Code, quoted_segment_end(sql, next_pos, first)));
+    }
+    Some((Segment::Code, next_pos))
 }
 
-fn scan_line_comment(sql: &str, start: usize) -> LineComment<'_> {
-    let body_start = start + 2;
-    let rest = sql.get(body_start..).unwrap_or("");
-    let (raw_body, next_pos) = match rest.find('\n') {
-        Some(rel_nl) => (rest.get(..rel_nl).unwrap_or(""), body_start + rel_nl + 1),
-        None => (rest, sql.len()),
+fn line_comment(sql: &str, body_start: usize) -> (Segment<'_>, usize) {
+    let body = sql.get(body_start..).unwrap_or("");
+    let (line, next_pos) = match body.split_once('\n') {
+        Some((line, _)) => (line, body_start + line.len() + 1),
+        None => (body, sql.len()),
     };
-    let line_body = raw_body.strip_suffix('\r').unwrap_or(raw_body);
-    let leading_hws = count_leading_hws(line_body);
-    let after_hws = line_body.get(leading_hws..).unwrap_or("");
-    let trimmed_directive = if after_hws.starts_with('@') {
-        let trimmed = after_hws.trim_end_matches(is_hws);
-        let at_offset = body_start + leading_hws;
-        Some((trimmed, from_byte_range(at_offset..(at_offset + trimmed.len()))))
-    } else {
-        None
-    };
-    LineComment { trimmed_directive, next_pos }
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let text = line.trim_start_matches(HORIZONTAL_WHITESPACE);
+    if !text.starts_with('@') {
+        return (Segment::Blank, next_pos);
+    }
+    let offset = body_start + (line.len() - text.len());
+    let text = text.trim_end_matches(HORIZONTAL_WHITESPACE);
+    (Segment::LineDirective(text, TextSpan { offset, len: text.len() }), next_pos)
 }
 
-fn scan_block_comment(sql: &str, start: usize) -> BlockComment<'_> {
-    let mut cursor = start + 2;
-    let mut depth: usize = 1;
+fn block_comment(sql: &str, start: usize) -> (Segment<'_>, usize) {
+    let interior_start = start + 2;
+    let (interior_end, end) = match block_comment_end(sql, interior_start) {
+        Some(end) => (end - 2, end),
+        None => (sql.len(), sql.len()),
+    };
+    let interior = sql.get(interior_start..interior_end).unwrap_or("").trim();
+    (Segment::BlockComment(interior, from_byte_range(start..end)), end)
+}
+
+// SQL block comments nest: every `/*` inside a comment needs its own matching `*/`.
+fn block_comment_end(sql: &str, interior_start: usize) -> Option<usize> {
+    let mut depth = 1_usize;
+    let mut cursor = interior_start;
     while depth > 0 {
-        let Some(rest) = sql.get(cursor..) else {
-            break;
-        };
-        if rest.starts_with("/*") {
+        let rest = sql.get(cursor..)?;
+        let close = rest.find("*/")?;
+        if let Some(open) = rest.find("/*").filter(|&open| open < close) {
             depth += 1;
-            cursor += 2;
-        } else if rest.starts_with("*/") {
-            depth -= 1;
-            cursor += 2;
-        } else if let Some(ch) = rest.chars().next() {
-            cursor += ch.len_utf8();
+            cursor += open + 2;
         } else {
-            break;
+            depth -= 1;
+            cursor += close + 2;
         }
     }
-    let interior_end = if depth == 0 { cursor.saturating_sub(2) } else { cursor };
-    let interior = sql.get((start + 2)..interior_end).unwrap_or("");
-    let span = from_byte_range(start..cursor);
-    BlockComment { interior, span, next_pos: cursor }
+    Some(cursor)
 }
 
-fn parse_header_line_comment(
-    line: LineComment<'_>,
-    directives: &mut QueryDirectives,
-) -> Result<(), FrontendError> {
-    let Some((text, span)) = line.trimmed_directive else {
-        return Ok(());
-    };
-    let after_at = text.strip_prefix('@').unwrap_or("");
-    let name_len = bare_word_len(after_at);
-    if name_len == 0 {
-        return Err(FrontendError::InvalidDirectiveSyntax {
-            message: String::from("expected directive name after `@`"),
-            span,
-        });
-    }
-    let name = after_at.get(..name_len).unwrap_or("");
-    let tail = after_at.get(name_len..).unwrap_or("");
-    match name {
-        "law" => parse_law_directive(directives, tail, span),
-        "bound" => parse_bound_directive(directives, tail, span),
-        other => Err(FrontendError::UnknownDirective { name: other.to_owned(), span }),
-    }
-}
-
-fn parse_law_directive(
-    directives: &mut QueryDirectives,
-    tail: &str,
-    span: TextSpan,
-) -> Result<(), FrontendError> {
-    let Some(args) = strip_required_hws(tail) else {
-        return Err(FrontendError::InvalidDirectiveSyntax {
-            message: String::from("expected whitespace and law specification after `@law`"),
-            span,
-        });
-    };
-    match DirectiveParser::new(args).parse_law() {
-        Ok(law) => {
-            directives.laws.push(SpannedLaw { law, span });
-            Ok(())
-        }
-        Err(message) => Err(FrontendError::InvalidDirectiveSyntax { message, span }),
-    }
-}
-
-fn parse_bound_directive(
-    directives: &mut QueryDirectives,
-    tail: &str,
-    span: TextSpan,
-) -> Result<(), FrontendError> {
-    let Some(arg) = strip_required_hws(tail) else {
-        return Err(FrontendError::InvalidDirectiveSyntax {
-            message: String::from("expected whitespace and positive integer after `@bound`"),
-            span,
-        });
-    };
-    if !arg.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(FrontendError::InvalidDirectiveSyntax {
-            message: format!("invalid `@bound` value `{arg}`; expected a positive integer"),
-            span,
-        });
-    }
-    let Ok(bound) = arg.parse::<usize>() else {
-        return Err(FrontendError::InvalidDirectiveSyntax {
-            message: format!("`@bound` value `{arg}` exceeds maximum supported bound"),
-            span,
-        });
-    };
-    if directives.bound_override.is_some() {
-        return Err(FrontendError::DuplicateBoundDirective { span });
-    }
-    if bound == 0 {
-        return Err(FrontendError::InvalidBound {
-            max_bound: 0,
-            source: ErrorSource::Query,
-            span: Some(span),
-        });
-    }
-    directives.bound_override = Some((bound, span));
-    Ok(())
-}
-
-fn scan_body_for_misplaced_directives(sql: &str, mut pos: usize) -> Result<(), FrontendError> {
-    while let Some(next_pos) = step_body_scan(sql, pos)? {
-        pos = next_pos;
-    }
-    Ok(())
-}
-
-fn step_body_scan(sql: &str, pos: usize) -> Result<Option<usize>, FrontendError> {
-    let rest = sql.get(pos..).unwrap_or("");
-    let Some(first) = rest.chars().next() else {
-        return Ok(None);
-    };
-    match first {
-        '\'' | '"' => Ok(Some(skip_quoted_segment(sql, pos, first))),
-        '-' if rest.starts_with("--") => check_body_line_comment(sql, pos).map(Some),
-        '/' if rest.starts_with("/*") => check_body_block_comment(sql, pos).map(Some),
-        _ => Ok(Some(pos + first.len_utf8())),
-    }
-}
-
-fn check_body_line_comment(sql: &str, pos: usize) -> Result<usize, FrontendError> {
-    let line = scan_line_comment(sql, pos);
-    let next_pos = line.next_pos;
-    if let Some((text, span)) = line.trimmed_directive
-        && starts_with_directive_keyword(text)
-    {
-        return Err(FrontendError::DirectiveAfterSql { span });
-    }
-    Ok(next_pos)
-}
-
-fn check_body_block_comment(sql: &str, pos: usize) -> Result<usize, FrontendError> {
-    let block = scan_block_comment(sql, pos);
-    if starts_with_directive_keyword(block.interior.trim()) {
-        return Err(FrontendError::UnsupportedDirectiveStyle { span: block.span });
-    }
-    Ok(block.next_pos)
-}
-
-fn skip_quoted_segment(sql: &str, start: usize, quote: char) -> usize {
-    let mut cursor = start + quote.len_utf8();
-    while let Some(ch) = sql.get(cursor..).and_then(|rest| rest.chars().next()) {
-        cursor += ch.len_utf8();
-        if ch != quote {
-            continue;
-        }
+fn quoted_segment_end(sql: &str, content_start: usize, quote: char) -> usize {
+    let mut rest = sql.get(content_start..).unwrap_or("");
+    while let Some((_, after_quote)) = rest.split_once(quote) {
         // SQL string literals and delimited identifiers escape quotes by doubling ('' and "").
-        if sql.get(cursor..).is_some_and(|rest| rest.starts_with(quote)) {
-            cursor += quote.len_utf8();
-            continue;
-        }
-        break;
+        let Some(after_escape) = after_quote.strip_prefix(quote) else {
+            return sql.len() - after_quote.len();
+        };
+        rest = after_escape;
     }
-    cursor
+    sql.len()
 }
 
-fn starts_with_directive_keyword(trimmed: &str) -> bool {
+fn names_law_or_bound(text: &str) -> bool {
     ["@law", "@bound"].into_iter().any(|keyword| {
-        trimmed.strip_prefix(keyword).is_some_and(|after| {
+        text.strip_prefix(keyword).is_some_and(|after| {
             after.chars().next().is_none_or(|ch| ch == '(' || ch.is_whitespace())
         })
     })
 }
 
-fn skip_whitespace(sql: &str, mut pos: usize) -> usize {
-    while let Some(ch) = sql.get(pos..).and_then(|rest| rest.chars().next()) {
-        if !ch.is_whitespace() {
-            break;
+impl QueryDirectives {
+    fn add(&mut self, text: &str, span: TextSpan) -> Result<(), FrontendError> {
+        let syntax_error = |message| FrontendError::InvalidDirectiveSyntax { message, span };
+        let Some((name, tail)) = text.strip_prefix('@').and_then(split_bare_word) else {
+            return Err(syntax_error(String::from("expected directive name after `@`")));
+        };
+        match name {
+            "law" => {
+                let law = parse_law(tail).map_err(syntax_error)?;
+                self.laws.push(SpannedLaw { law, span });
+            }
+            "bound" => {
+                let bound = parse_bound(tail).map_err(syntax_error)?;
+                if self.bound_override.is_some() {
+                    return Err(FrontendError::DuplicateBoundDirective { span });
+                }
+                if bound == 0 {
+                    let source = ErrorSource::Query;
+                    return Err(FrontendError::InvalidBound {
+                        max_bound: 0,
+                        source,
+                        span: Some(span),
+                    });
+                }
+                self.bound_override = Some((bound, span));
+            }
+            other => return Err(FrontendError::UnknownDirective { name: other.to_owned(), span }),
         }
-        pos += ch.len_utf8();
+        Ok(())
     }
-    pos
 }
 
-fn is_hws(ch: char) -> bool {
-    matches!(ch, ' ' | '\t')
+fn parse_bound(tail: &str) -> Result<usize, String> {
+    let arg = strip_required_whitespace(tail)
+        .ok_or("expected whitespace and positive integer after `@bound`")?;
+    if !arg.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("invalid `@bound` value `{arg}`; expected a positive integer"));
+    }
+    arg.parse().map_err(|_| format!("`@bound` value `{arg}` exceeds maximum supported bound"))
 }
 
-fn count_leading_hws(text: &str) -> usize {
-    text.bytes().take_while(|byte| matches!(byte, b' ' | b'\t')).count()
+fn parse_law(tail: &str) -> Result<Law, String> {
+    let args = strip_required_whitespace(tail)
+        .ok_or("expected whitespace and law specification after `@law`")?;
+    let mut parser = LawParser { rest: args };
+    let law = match parser.bare_word() {
+        Some("unique") => parser.unique()?,
+        Some("not_null") => parser.not_null()?,
+        Some("preserves_sum") => parser.preserves_sum()?,
+        Some(other) => {
+            return Err(format!(
+                "unknown law `{other}`; expected `unique`, `not_null`, or `preserves_sum`"
+            ));
+        }
+        None => {
+            return Err(String::from(
+                "expected law kind (`unique`, `not_null`, or `preserves_sum`)",
+            ));
+        }
+    };
+    parser.skip_whitespace();
+    if !parser.rest.is_empty() {
+        return Err(format!("unexpected trailing token `{}`", parser.rest));
+    }
+    Ok(law)
 }
 
-fn strip_required_hws(text: &str) -> Option<&str> {
-    let leading = count_leading_hws(text);
-    if leading == 0 {
+fn strip_required_whitespace(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(HORIZONTAL_WHITESPACE)?.trim_start_matches(HORIZONTAL_WHITESPACE);
+    (!rest.is_empty()).then_some(rest)
+}
+
+fn split_bare_word(text: &str) -> Option<(&str, &str)> {
+    if !text.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_') {
         return None;
     }
-    text.get(leading..).filter(|rest| !rest.is_empty())
+    let len = text.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'));
+    text.split_at_checked(len.unwrap_or(text.len()))
 }
 
-fn bare_word_len(text: &str) -> usize {
-    let mut bytes = text.bytes();
-    let Some(first) = bytes.next() else {
-        return 0;
-    };
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return 0;
-    }
-    1 + bytes.take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count()
+struct LawParser<'a> {
+    rest: &'a str,
 }
 
-struct DirectiveParser<'a> {
-    input: &'a str,
-    pos: usize,
-}
-
-impl<'a> DirectiveParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self { input, pos: 0 }
-    }
-
-    fn rest(&self) -> &'a str {
-        self.input.get(self.pos..).unwrap_or("")
-    }
-
-    fn is_eof(&self) -> bool {
-        self.pos >= self.input.len()
-    }
-
-    fn skip_hws(&mut self) {
-        self.pos += count_leading_hws(self.rest());
-    }
-
-    fn eat_str(&mut self, token: &str) -> bool {
-        if self.rest().starts_with(token) {
-            self.pos += token.len();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn expect_str(&mut self, token: &str) -> Result<(), String> {
-        if self.eat_str(token) { Ok(()) } else { Err(format!("expected `{token}`")) }
-    }
-
-    fn take_bare_word(&mut self) -> Option<&'a str> {
-        let len = bare_word_len(self.rest());
-        if len == 0 {
-            return None;
-        }
-        let start = self.pos;
-        self.pos += len;
-        self.input.get(start..self.pos)
-    }
-
-    fn parse_law(&mut self) -> Result<Law, String> {
-        let law = match self.take_bare_word() {
-            Some("unique") => self.parse_unique_law()?,
-            Some("not_null") => self.parse_not_null_law()?,
-            Some("preserves_sum") => self.parse_preserves_sum_law()?,
-            Some(other) => {
-                return Err(format!(
-                    "unknown law `{other}`; expected `unique`, `not_null`, or `preserves_sum`"
-                ));
-            }
-            None => {
-                return Err(String::from(
-                    "expected law kind (`unique`, `not_null`, or `preserves_sum`)",
-                ));
-            }
-        };
-        self.skip_hws();
-        if !self.is_eof() {
-            return Err(format!("unexpected trailing token `{}`", self.rest()));
-        }
-        Ok(law)
-    }
-
-    fn parse_unique_law(&mut self) -> Result<Law, String> {
-        self.skip_hws();
-        self.expect_str("(")?;
-        self.skip_hws();
-        if self.peek_nulls_distinct_option() {
+impl<'a> LawParser<'a> {
+    fn unique(&mut self) -> Result<Law, String> {
+        self.token("(")?;
+        if self.eat_nulls_distinct_option() {
             return Err(String::from(
                 "`unique` law requires at least one column before `nulls_distinct`",
             ));
         }
-        let mut columns = vec![ColumnName::new(self.parse_ident()?)];
+        let mut columns = vec![ColumnName::new(self.ident()?)];
         let mut nulls_distinct = false;
-        loop {
-            self.skip_hws();
-            if self.eat_str(")") {
-                return Ok(Law::Unique { columns, nulls_distinct });
+        while !self.eat(")") {
+            self.token(",")?;
+            if self.eat_nulls_distinct_option() {
+                nulls_distinct = self.bool_value()?;
+                self.token(")")?;
+                break;
             }
-            self.expect_str(",")?;
-            self.skip_hws();
-            if self.peek_nulls_distinct_option() {
-                nulls_distinct = self.parse_nulls_distinct_option()?;
-                self.skip_hws();
-                self.expect_str(")")?;
-                return Ok(Law::Unique { columns, nulls_distinct });
-            }
-            columns.push(ColumnName::new(self.parse_ident()?));
+            columns.push(ColumnName::new(self.ident()?));
         }
+        Ok(Law::Unique { columns, nulls_distinct })
     }
 
-    fn peek_nulls_distinct_option(&self) -> bool {
-        self.rest()
+    fn not_null(&mut self) -> Result<Law, String> {
+        self.token("(")?;
+        let column = ColumnName::new(self.ident()?);
+        self.token(")")?;
+        Ok(Law::NotNull { column })
+    }
+
+    fn preserves_sum(&mut self) -> Result<Law, String> {
+        self.token("(")?;
+        let input_table = TableName::new(self.ident()?);
+        self.rest = self.rest.strip_prefix('.').ok_or("expected `.`")?;
+        let input_column = ColumnName::new(self.adjacent_ident()?);
+        self.token("->")?;
+        let output_column = ColumnName::new(self.ident()?);
+        self.token(")")?;
+        Ok(Law::PreservesSum { input_table, input_column, output_column })
+    }
+
+    fn eat_nulls_distinct_option(&mut self) -> bool {
+        self.skip_whitespace();
+        let Some(value) = self
+            .rest
             .strip_prefix("nulls_distinct")
-            .is_some_and(|after| after.trim_start_matches(is_hws).starts_with('='))
+            .and_then(|after| after.trim_start_matches(HORIZONTAL_WHITESPACE).strip_prefix('='))
+        else {
+            return false;
+        };
+        self.rest = value;
+        true
     }
 
-    fn parse_nulls_distinct_option(&mut self) -> Result<bool, String> {
-        self.expect_str("nulls_distinct")?;
-        self.skip_hws();
-        self.expect_str("=")?;
-        self.skip_hws();
-        match self.take_bare_word() {
+    fn bool_value(&mut self) -> Result<bool, String> {
+        self.skip_whitespace();
+        match self.bare_word() {
             Some("true") => Ok(true),
             Some("false") => Ok(false),
             Some(other) => {
@@ -411,67 +290,61 @@ impl<'a> DirectiveParser<'a> {
         }
     }
 
-    fn parse_not_null_law(&mut self) -> Result<Law, String> {
-        self.skip_hws();
-        self.expect_str("(")?;
-        self.skip_hws();
-        let column = ColumnName::new(self.parse_ident()?);
-        self.skip_hws();
-        self.expect_str(")")?;
-        Ok(Law::NotNull { column })
+    fn ident(&mut self) -> Result<String, String> {
+        self.skip_whitespace();
+        self.adjacent_ident()
     }
 
-    fn parse_preserves_sum_law(&mut self) -> Result<Law, String> {
-        self.skip_hws();
-        self.expect_str("(")?;
-        self.skip_hws();
-        let input_table = TableName::new(self.parse_ident()?);
-        self.expect_str(".")?;
-        let input_column = ColumnName::new(self.parse_ident()?);
-        self.skip_hws();
-        self.expect_str("->")?;
-        self.skip_hws();
-        let output_column = ColumnName::new(self.parse_ident()?);
-        self.skip_hws();
-        self.expect_str(")")?;
-        Ok(Law::PreservesSum { input_table, input_column, output_column })
-    }
-
-    fn parse_ident(&mut self) -> Result<String, String> {
-        if self.rest().starts_with('"') {
-            self.parse_quoted_ident()
-        } else {
-            self.parse_unquoted_ident()
+    fn adjacent_ident(&mut self) -> Result<String, String> {
+        if let Some(quoted) = self.rest.strip_prefix('"') {
+            return self.quoted_ident(quoted);
         }
-    }
-
-    fn parse_unquoted_ident(&mut self) -> Result<String, String> {
-        let Some(word) = self.take_bare_word() else {
-            return Err(String::from("expected identifier"));
-        };
         // SQL unquoted identifiers fold ASCII letters to lowercase.
-        Ok(word.to_ascii_lowercase())
+        self.bare_word()
+            .map(str::to_ascii_lowercase)
+            .ok_or_else(|| String::from("expected identifier"))
     }
 
-    fn parse_quoted_ident(&mut self) -> Result<String, String> {
-        self.expect_str("\"")?;
+    fn quoted_ident(&mut self, mut rest: &'a str) -> Result<String, String> {
         let mut ident = String::new();
-        while let Some(ch) = self.rest().chars().next() {
-            self.pos += ch.len_utf8();
-            if ch != '"' {
-                ident.push(ch);
-                continue;
-            }
+        loop {
+            let (chunk, after_quote) =
+                rest.split_once('"').ok_or("unterminated quoted identifier")?;
+            ident.push_str(chunk);
             // SQL delimited identifiers escape an embedded double quote as "".
-            if self.eat_str("\"") {
+            if let Some(after_escape) = after_quote.strip_prefix('"') {
                 ident.push('"');
+                rest = after_escape;
                 continue;
             }
             if ident.is_empty() {
                 return Err(String::from("quoted identifier cannot be empty"));
             }
+            self.rest = after_quote;
             return Ok(ident);
         }
-        Err(String::from("unterminated quoted identifier"))
+    }
+
+    fn bare_word(&mut self) -> Option<&'a str> {
+        let (word, rest) = split_bare_word(self.rest)?;
+        self.rest = rest;
+        Some(word)
+    }
+
+    fn eat(&mut self, token: &str) -> bool {
+        self.skip_whitespace();
+        let Some(rest) = self.rest.strip_prefix(token) else {
+            return false;
+        };
+        self.rest = rest;
+        true
+    }
+
+    fn token(&mut self, token: &str) -> Result<(), String> {
+        if self.eat(token) { Ok(()) } else { Err(format!("expected `{token}`")) }
+    }
+
+    fn skip_whitespace(&mut self) {
+        self.rest = self.rest.trim_start_matches(HORIZONTAL_WHITESPACE);
     }
 }
