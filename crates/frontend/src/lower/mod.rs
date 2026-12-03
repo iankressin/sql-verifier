@@ -44,7 +44,7 @@ pub struct PreparedQuery {
 /// # Errors
 /// Returns [`FrontendError`] if the SQL fails to parse, is not exactly one supported `SELECT`
 /// statement, omits a required column alias, or fails IR plan validation.
-pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery> {
+pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery, FrontendError> {
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
         .map_err(|err| FrontendError::SqlParse { message: err.to_string(), span: None })?;
     match statements.as_slice() {
@@ -68,7 +68,7 @@ pub fn prepare_query(
     sql: &str,
     schema: &SchemaSpec,
     cli_bound_override: Option<usize>,
-) -> Result<PreparedQuery> {
+) -> Result<PreparedQuery, FrontendError> {
     let directives = parse_sql_directives(sql)?;
     if directives.laws.is_empty() {
         return Err(FrontendError::NoLawsDeclared);
