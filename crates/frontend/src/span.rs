@@ -1,3 +1,4 @@
+use std::iter;
 use std::ops::Range;
 
 use miette::SourceSpan;
@@ -22,36 +23,21 @@ pub fn from_byte_range(range: Range<usize>) -> TextSpan {
 
 #[must_use]
 pub fn from_sqlparser_span(sql: &str, span: Span) -> Option<TextSpan> {
-    if span == Span::empty() {
-        return None;
-    }
     let start = location_to_byte_offset(sql, span.start)?;
     let end = location_to_byte_offset(sql, span.end)?;
-    let len = end.checked_sub(start)?;
-    Some(TextSpan { offset: start, len })
+    Some(TextSpan { offset: start, len: end.checked_sub(start)? })
 }
 
+/// Maps a 1-based line/column location (columns count chars) to a byte offset; `0` means unknown.
 fn location_to_byte_offset(sql: &str, target: Location) -> Option<usize> {
-    if target.line == 0 || target.column == 0 {
-        return None;
-    }
-    let mut line: u64 = 1;
-    let mut column: u64 = 1;
-    for (byte_idx, ch) in sql.char_indices() {
-        if line == target.line && column == target.column {
-            return Some(byte_idx);
-        }
-        if ch == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
-    }
-    if line == target.line && column == target.column {
-        return Some(sql.len());
-    }
-    None
+    let line_index = usize::try_from(target.line.checked_sub(1)?).ok()?;
+    let column_index = usize::try_from(target.column.checked_sub(1)?).ok()?;
+    let mut line_starts =
+        iter::once(0).chain(sql.match_indices('\n').map(|(newline, _)| newline + 1));
+    let line_start = line_starts.nth(line_index)?;
+    let line = sql.get(line_start..)?.split('\n').next()?;
+    let mut char_offsets = line.char_indices().map(|(offset, _)| offset).chain([line.len()]);
+    Some(line_start + char_offsets.nth(column_index)?)
 }
 
 #[cfg(test)]
