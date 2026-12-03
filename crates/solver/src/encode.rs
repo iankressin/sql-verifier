@@ -111,7 +111,7 @@ fn encode_fk_row(
     let any_parent = try_or(parent.rows.iter().map(|parent_row| {
         let parent_val = &parent_row.resolve(parent_ref)?.val;
         let vals_eq = match child_val.typed_pair(parent_val)? {
-            Some(pair) => pair.vals_eq(),
+            Some([child, parent]) => child.val.eq(&parent.val),
             None => Bool::from_bool(false),
         };
         Ok(Bool::and(&[&parent_row.present, &parent_val.is_null_bool().not(), &vals_eq]))
@@ -135,10 +135,10 @@ pub(crate) fn keys_collide(
         if !nulls_distinct {
             return sym_is_not_distinct_from(val_a, val_b);
         }
-        let Some(pair) = val_a.typed_pair(val_b)? else {
+        let Some([left, right]) = val_a.typed_pair(val_b)? else {
             return Ok(Bool::from_bool(false));
         };
-        Ok(Bool::and(&[&pair.left_null.not(), &pair.right_null.not(), &pair.vals_eq()]))
+        Ok(Bool::and(&[&left.is_null.not(), &right.is_null.not(), &left.val.eq(&right.val)]))
     }))
 }
 

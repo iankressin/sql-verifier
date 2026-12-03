@@ -21,6 +21,12 @@ impl<T> Nullable<T> {
     }
 }
 
+impl<T: Ast> Nullable<T> {
+    fn erased(&self) -> Nullable<Dynamic> {
+        Nullable { is_null: self.is_null.clone(), val: Dynamic::from_ast(&self.val) }
+    }
+}
+
 impl SymInt {
     pub(crate) fn null() -> Self {
         Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
@@ -41,29 +47,6 @@ pub(crate) enum SymVal {
     UntypedNull,
 }
 
-pub(crate) struct TypedPair<'a> {
-    pub(crate) left_null: &'a Bool,
-    pub(crate) right_null: &'a Bool,
-    left: Dynamic,
-    right: Dynamic,
-}
-
-impl<'a> TypedPair<'a> {
-    fn new<T: Ast>(left: &'a Nullable<T>, right: &'a Nullable<T>) -> Self {
-        let (left_val, right_val) = (Dynamic::from_ast(&left.val), Dynamic::from_ast(&right.val));
-        Self {
-            left_null: &left.is_null,
-            right_null: &right.is_null,
-            left: left_val,
-            right: right_val,
-        }
-    }
-
-    pub(crate) fn vals_eq(&self) -> Bool {
-        self.left.eq(&self.right)
-    }
-}
-
 impl SymVal {
     pub(crate) fn null_of_type(ty: SqlType) -> Self {
         match ty {
@@ -73,13 +56,16 @@ impl SymVal {
         }
     }
 
-    pub(crate) fn is_null_bool(&self) -> Bool {
+    fn erased(&self) -> Option<Nullable<Dynamic>> {
         match self {
-            Self::Int(Nullable { is_null, .. })
-            | Self::Bool(Nullable { is_null, .. })
-            | Self::Text(Nullable { is_null, .. }) => is_null.clone(),
-            Self::UntypedNull => Bool::from_bool(true),
+            Self::Int(val) | Self::Text(val) => Some(val.erased()),
+            Self::Bool(val) => Some(val.erased()),
+            Self::UntypedNull => None,
         }
+    }
+
+    pub(crate) fn is_null_bool(&self) -> Bool {
+        self.erased().map_or_else(|| Bool::from_bool(true), |val| val.is_null)
     }
 
     pub(crate) fn type_name(&self) -> &'static str {
@@ -91,24 +77,15 @@ impl SymVal {
         }
     }
 
-    /// Pairs two values of the same SQL type; `Ok(None)` when either is an untyped NULL literal.
-    pub(crate) fn typed_pair<'a>(&'a self, other: &'a Self) -> Result<Option<TypedPair<'a>>> {
-        match (self, other) {
-            (Self::Int(left), Self::Int(right)) | (Self::Text(left), Self::Text(right)) => {
-                Ok(Some(TypedPair::new(left, right)))
-            }
-            (Self::Bool(left), Self::Bool(right)) => Ok(Some(TypedPair::new(left, right))),
-            (
-                Self::UntypedNull,
-                Self::UntypedNull | Self::Int(_) | Self::Bool(_) | Self::Text(_),
-            )
-            | (Self::Int(_) | Self::Bool(_) | Self::Text(_), Self::UntypedNull) => Ok(None),
-            (Self::Int(_), Self::Bool(_) | Self::Text(_))
-            | (Self::Bool(_), Self::Int(_) | Self::Text(_))
-            | (Self::Text(_), Self::Int(_) | Self::Bool(_)) => {
-                Err(SolverError::type_mismatch(self.type_name(), other.type_name()))
-            }
+    /// Type-erases two values of the same SQL type; `Ok(None)` when either is an untyped NULL.
+    pub(crate) fn typed_pair(&self, other: &Self) -> Result<Option<[Nullable<Dynamic>; 2]>> {
+        let (Some(left), Some(right)) = (self.erased(), other.erased()) else {
+            return Ok(None);
+        };
+        if self.type_name() != other.type_name() {
+            return Err(SolverError::type_mismatch(self.type_name(), other.type_name()));
         }
+        Ok(Some([left, right]))
     }
 }
 

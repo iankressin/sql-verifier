@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use ir::{CellValue, ColumnDef, ColumnRef, Counterexample, OutputColumn, Row, TableInstance};
+use ir::{CellValue, ColumnName, Counterexample, Row, TableInstance};
 use z3::Model;
 use z3::ast::{Bool, Int};
 
 use crate::Problem;
 use crate::error::{Result, SolverError};
-use crate::sym::{SymInputs, SymRow, SymTable, SymVal, lookup_table};
+use crate::sym::{SymInputs, SymTable, SymVal, lookup_table};
 use crate::text_domain::TextDomain;
 
 pub(crate) fn extract_counterexample(
@@ -19,17 +19,13 @@ pub(crate) fn extract_counterexample(
         Extractor { model, text_domain: &problem.text_domain, fresh_texts: BTreeMap::new() };
     let mut input_instances = BTreeMap::new();
     for (table_name, schema) in &problem.spec.catalog.tables {
+        let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
         let sym_table = lookup_table(inputs, table_name)?;
-        let qualify = |col: &ColumnDef| ColumnRef::qualified(table_name.clone(), col.name.clone());
-        let columns: Vec<ColumnRef> = schema.columns.iter().map(qualify).collect();
-        let instance = extractor.table(sym_table, table_name.as_ref(), &columns)?;
+        let instance = extractor.table(sym_table, table_name.as_ref(), columns)?;
         input_instances.insert(table_name.clone(), instance);
     }
-    let output_ref =
-        |col: &OutputColumn| ColumnRef { table: col.qualifier.clone(), column: col.name.clone() };
-    let output_columns: Vec<ColumnRef> =
-        problem.output_schema.columns.iter().map(output_ref).collect();
-    let output = extractor.table(output, "output", &output_columns)?;
+    let output_columns = problem.output_schema.columns.iter().map(|col| col.name.clone());
+    let output = extractor.table(output, "output", output_columns.collect())?;
     Ok(Counterexample { inputs: input_instances, output })
 }
 
@@ -44,33 +40,20 @@ impl Extractor<'_> {
         &mut self,
         sym_table: &SymTable,
         label: &str,
-        columns: &[ColumnRef],
+        columns: Vec<ColumnName>,
     ) -> Result<TableInstance> {
         let mut rows = Vec::new();
         for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
-            if eval_bool(self.model, &sym_row.present, &format!("{label}[{row_idx}].present"))? {
-                rows.push(self.row(sym_row, label, columns)?);
+            if !eval_bool(self.model, &sym_row.present, &format!("{label}[{row_idx}].present"))? {
+                continue;
             }
+            let mut cells = BTreeMap::new();
+            for (name, sym_col) in columns.iter().zip(&sym_row.cols) {
+                cells.insert(name.clone(), self.cell(&sym_col.val, &format!("{label}.{name}"))?);
+            }
+            rows.push(Row { cells });
         }
-        let columns = columns.iter().map(|col_ref| col_ref.column.clone()).collect();
         Ok(TableInstance { columns, rows })
-    }
-
-    fn row(&mut self, sym_row: &SymRow, label: &str, columns: &[ColumnRef]) -> Result<Row> {
-        let mut cells = BTreeMap::new();
-        for (idx, col_ref) in columns.iter().enumerate() {
-            let positional = sym_row
-                .cols
-                .get(idx)
-                .filter(|col| col.name == col_ref.column && col.qualifier == col_ref.table);
-            let sym_col = match positional {
-                Some(col) => col,
-                None => sym_row.resolve(col_ref)?,
-            };
-            let cell = self.cell(&sym_col.val, &format!("{label}.{}", col_ref.column))?;
-            cells.insert(col_ref.column.clone(), cell);
-        }
-        Ok(Row { cells })
     }
 
     fn cell(&mut self, val: &SymVal, symbol: &str) -> Result<CellValue> {

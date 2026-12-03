@@ -64,16 +64,16 @@ pub(crate) fn kleene_or(a: &SymBool, b: &SymBool) -> SymBool {
 
 // SQL IS NOT DISTINCT FROM treats NULL as equal to NULL and yields 2-valued TRUE or FALSE.
 pub(crate) fn sym_is_not_distinct_from(a: &SymVal, b: &SymVal) -> Result<Bool> {
-    let Some(pair) = a.typed_pair(b)? else {
+    let Some([left, right]) = a.typed_pair(b)? else {
         // SQL: `x IS NOT DISTINCT FROM NULL` is exactly `x IS NULL`.
         return Ok(match a {
             SymVal::UntypedNull => b.is_null_bool(),
             SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => a.is_null_bool(),
         });
     };
-    let vals_eq = pair.vals_eq();
-    let both_null = Bool::and(&[pair.left_null, pair.right_null]);
-    let both_present_and_eq = Bool::and(&[&pair.left_null.not(), &pair.right_null.not(), &vals_eq]);
+    let vals_eq = left.val.eq(&right.val);
+    let both_null = Bool::and(&[&left.is_null, &right.is_null]);
+    let both_present_and_eq = Bool::and(&[&left.is_null.not(), &right.is_null.not(), &vals_eq]);
     Ok(Bool::or(&[&both_null, &both_present_and_eq]))
 }
 
@@ -159,11 +159,11 @@ fn eval_eq(
     right: &SymVal,
     eq_to_result: impl FnOnce(Bool) -> Bool,
 ) -> Result<SymBool> {
-    let Some(pair) = left.typed_pair(right)? else {
+    let Some([left, right]) = left.typed_pair(right)? else {
         return Ok(SymBool::null());
     };
-    let is_null = Bool::or(&[pair.left_null, pair.right_null]);
-    Ok(SymBool { is_null, val: eq_to_result(pair.vals_eq()) })
+    let is_null = Bool::or(&[&left.is_null, &right.is_null]);
+    Ok(SymBool { is_null, val: eq_to_result(left.val.eq(&right.val)) })
 }
 
 // SQL ordering comparisons and arithmetic evaluate to NULL (UNKNOWN) when an operand is NULL.
