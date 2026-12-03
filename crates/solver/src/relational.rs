@@ -43,7 +43,11 @@ pub(crate) fn encode_rel(
             .collect(),
         RelationalExpression::Join { kind, left, right, on } => {
             let left_table = encode_input(left)?;
-            encode_join(*kind, &left_table, &encode_input(right)?, on, text_domain)
+            let right_table = encode_input(right)?;
+            match kind {
+                JoinKind::Inner => inner_join(&left_table, &right_table, on, text_domain),
+                JoinKind::Left => left_join(&left_table, &right_table, on, text_domain),
+            }
         }
         RelationalExpression::Aggregate { input, group_by, aggregates } => {
             encode_aggregate(&encode_input(input)?, group_by, aggregates)
@@ -63,44 +67,56 @@ fn project_item(item: &ProjectionItem, row: &SymRow, text_domain: &TextDomain) -
     Ok(SymCol { qualifier: None, name: item.alias.clone(), ty, val })
 }
 
-fn encode_join(
-    kind: JoinKind,
+fn inner_join(
     left: &SymTable,
     right: &SymTable,
     on: &ScalarExpression,
     text_domain: &TextDomain,
 ) -> Result<SymTable> {
-    let right_nulls = match kind {
-        JoinKind::Inner => None,
-        JoinKind::Left => {
-            Some(right.rows.first().map_or_else(Vec::new, |row| null_padded(&row.cols)))
+    let mut rows = Vec::new();
+    for l_row in &left.rows {
+        for r_row in &right.rows {
+            let (cols, cond) = join_probe(l_row, r_row, on, text_domain)?;
+            let present = Bool::and(&[&l_row.present, &r_row.present, &cond]);
+            rows.push(SymRow { present, cols });
         }
-    };
+    }
+    Ok(SymTable { rows })
+}
+
+fn left_join(
+    left: &SymTable,
+    right: &SymTable,
+    on: &ScalarExpression,
+    text_domain: &TextDomain,
+) -> Result<SymTable> {
+    let right_nulls = right.rows.first().map_or_else(Vec::new, |row| null_padded(&row.cols));
     let mut rows = Vec::new();
     for l_row in &left.rows {
         let mut match_conds = Vec::with_capacity(right.rows.len());
         for r_row in &right.rows {
-            let cols = [l_row.cols.as_slice(), &r_row.cols].concat();
-            let probe = SymRow { present: Bool::from_bool(true), cols };
-            let cond = eval_predicate(on, &probe, text_domain)?;
-            let present = match kind {
-                JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, &cond]),
-                JoinKind::Left => {
-                    let matched = Bool::and(&[&r_row.present, &cond]);
-                    let present = Bool::and(&[&l_row.present, &matched]);
-                    match_conds.push(matched);
-                    present
-                }
-            };
-            rows.push(SymRow { present, cols: probe.cols });
+            let (cols, cond) = join_probe(l_row, r_row, on, text_domain)?;
+            let matched = Bool::and(&[&r_row.present, &cond]);
+            rows.push(SymRow { present: Bool::and(&[&l_row.present, &matched]), cols });
+            match_conds.push(matched);
         }
-        if let Some(null_cols) = &right_nulls {
-            // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
-            let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
-            rows.push(SymRow { present, cols: [l_row.cols.as_slice(), null_cols].concat() });
-        }
+        // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
+        let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
+        rows.push(SymRow { present, cols: [l_row.cols.as_slice(), &right_nulls].concat() });
     }
     Ok(SymTable { rows })
+}
+
+fn join_probe(
+    l_row: &SymRow,
+    r_row: &SymRow,
+    on: &ScalarExpression,
+    text_domain: &TextDomain,
+) -> Result<(Vec<SymCol>, Bool)> {
+    let cols = [l_row.cols.as_slice(), &r_row.cols].concat();
+    let probe = SymRow { present: Bool::from_bool(true), cols };
+    let cond = eval_predicate(on, &probe, text_domain)?;
+    Ok((probe.cols, cond))
 }
 
 fn null_padded(cols: &[SymCol]) -> Vec<SymCol> {
@@ -194,11 +210,7 @@ fn eval_aggregates(
                         Ok(Bool::and(&[member, &row.resolve(col_ref)?.val.is_null_bool().not()]))
                     }))?
                 }
-                AggOp::Sum(col_ref) => {
-                    let (actives, terms) = sum_terms(rows, members, col_ref)?;
-                    // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-                    SymInt { is_null: z3_or(&actives).not(), val: z3_sum_ints(&terms) }
-                }
+                AggOp::Sum(col_ref) => eval_sum(rows, members, col_ref)?,
             };
             let val = SymVal::Int(sym_int);
             Ok(SymCol { qualifier: None, name: agg.alias.clone(), ty: SqlType::Int, val })
@@ -212,12 +224,7 @@ fn count_true(conds: impl Iterator<Item = Result<Bool>>) -> Result<SymInt> {
     Ok(SymInt::non_null(z3_sum_ints(&terms)))
 }
 
-/// Per-row `(contributes, contribution)` terms of `SUM(col_ref)` over the `members` rows.
-pub(crate) fn sum_terms(
-    rows: &[SymRow],
-    members: &[Bool],
-    col_ref: &ColumnRef,
-) -> Result<(Vec<Bool>, Vec<Int>)> {
+fn eval_sum(rows: &[SymRow], members: &[Bool], col_ref: &ColumnRef) -> Result<SymInt> {
     let zero = Int::from_i64(0);
     let (mut actives, mut terms) = (Vec::new(), Vec::new());
     for (row, member) in rows.iter().zip(members) {
@@ -228,7 +235,8 @@ pub(crate) fn sum_terms(
         terms.push(active.ite(&sym_int.val, &zero));
         actives.push(active);
     }
-    Ok((actives, terms))
+    // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
+    Ok(SymInt { is_null: z3_or(&actives).not(), val: z3_sum_ints(&terms) })
 }
 
 #[cfg(test)]

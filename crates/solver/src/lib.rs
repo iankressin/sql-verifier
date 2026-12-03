@@ -12,13 +12,13 @@ mod sym;
 mod text_domain;
 
 use ir::{
-    IrError, Law, LawResult, OutputSchema, RelationalExpression, VerificationOutcome,
-    VerificationSpec,
+    Counterexample, IrError, Law, LawResult, OutputSchema, RelationalExpression,
+    VerificationOutcome, VerificationSpec,
 };
 use z3::{Config, SatResult, Solver};
 
 use crate::encode::{alloc_input_tables, encode_axioms, encode_law_violation};
-use crate::extract::extract_counterexample;
+use crate::extract::Extractor;
 use crate::relational::encode_rel;
 use crate::sym::{SymInputs, SymTable};
 use crate::text_domain::TextDomain;
@@ -88,10 +88,7 @@ impl<'a> Problem<'a> {
             let counterexample =
                 self.solve(law, bound, |solver, inputs, output| match solver.check() {
                     SatResult::Unsat => Ok(None),
-                    SatResult::Sat => {
-                        let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
-                        extract_counterexample(&model, self, &inputs, &output).map(Some)
-                    }
+                    SatResult::Sat => self.counterexample(solver, &inputs, &output).map(Some),
                     SatResult::Unknown => {
                         let reason = solver.get_reason_unknown();
                         let reason = reason.unwrap_or_else(|| String::from("unspecified"));
@@ -105,8 +102,17 @@ impl<'a> Problem<'a> {
         Ok(VerificationOutcome::ProvenUpToBound { bound: self.spec.max_bound })
     }
 
-    /// Runs `inspect` in a fresh Z3 context on a solver holding every constraint of `law` at
-    /// `bound`: input schema, axioms, and the negated law over the encoded plan output.
+    fn counterexample(
+        &self,
+        solver: &Solver,
+        inputs: &SymInputs,
+        output: &SymTable,
+    ) -> Result<Counterexample, SolverError> {
+        let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
+        let extractor = Extractor::new(&model, &self.text_domain);
+        extractor.counterexample(&self.spec.catalog, &self.output_schema, inputs, output)
+    }
+
     fn solve<T: Send + Sync>(
         &self,
         law: &Law,

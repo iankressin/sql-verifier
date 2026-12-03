@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ir::{Literal, RelationalExpression, ScalarExpression};
 
-/// Text literals of a plan, sorted; a literal's index is its Z3 integer id.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TextDomain {
     literals: Vec<String>,
@@ -33,13 +32,16 @@ impl TextDomain {
     }
 
     fn first_unused_synthetic_name(&self, extras: &BTreeMap<i128, String>) -> String {
-        let taken = |name: &String| {
-            self.id_for_literal(name).is_some() || extras.values().any(|extra| extra == name)
-        };
-        (0..=u64::MAX)
-            .map(|counter| format!("s{counter}"))
-            .find(|name| !taken(name))
-            .unwrap_or_default()
+        let mut counter: u64 = 0;
+        loop {
+            let candidate = format!("s{counter}");
+            let used_by_literal = self.id_for_literal(&candidate).is_some();
+            let used_by_extra = extras.values().any(|extra| *extra == candidate);
+            if !used_by_literal && !used_by_extra {
+                return candidate;
+            }
+            counter = counter.saturating_add(1);
+        }
     }
 }
 

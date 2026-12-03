@@ -13,7 +13,12 @@ pub(crate) struct Nullable<T> {
 
 pub(crate) type SymInt = Nullable<Int>;
 pub(crate) type SymBool = Nullable<Bool>;
-pub(crate) type SymText = Nullable<Int>;
+
+#[derive(Clone, Debug)]
+pub(crate) struct SymText {
+    pub(crate) is_null: Bool,
+    pub(crate) val: Int,
+}
 
 impl<T> Nullable<T> {
     pub(crate) fn non_null(val: T) -> Self {
@@ -39,11 +44,26 @@ impl SymBool {
     }
 }
 
+impl SymText {
+    pub(crate) fn null() -> Self {
+        Self { is_null: Bool::from_bool(true), val: Int::from_i64(0) }
+    }
+
+    pub(crate) fn non_null(id: Int) -> Self {
+        Self { is_null: Bool::from_bool(false), val: id }
+    }
+
+    fn erased(&self) -> Nullable<Dynamic> {
+        Nullable { is_null: self.is_null.clone(), val: Dynamic::from_ast(&self.val) }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum SymVal {
     Int(SymInt),
     Bool(SymBool),
     Text(SymText),
+    // SQL: a bare NULL literal has no type of its own and coerces to a NULL of any type.
     UntypedNull,
 }
 
@@ -56,16 +76,13 @@ impl SymVal {
         }
     }
 
-    fn erased(&self) -> Option<Nullable<Dynamic>> {
-        match self {
-            Self::Int(val) | Self::Text(val) => Some(val.erased()),
-            Self::Bool(val) => Some(val.erased()),
-            Self::UntypedNull => None,
-        }
-    }
-
     pub(crate) fn is_null_bool(&self) -> Bool {
-        self.erased().map_or_else(|| Bool::from_bool(true), |val| val.is_null)
+        match self {
+            Self::Int(sym_int) => sym_int.is_null.clone(),
+            Self::Bool(sym_bool) => sym_bool.is_null.clone(),
+            Self::Text(sym_text) => sym_text.is_null.clone(),
+            Self::UntypedNull => Bool::from_bool(true),
+        }
     }
 
     pub(crate) fn type_name(&self) -> &'static str {
@@ -77,7 +94,6 @@ impl SymVal {
         }
     }
 
-    /// `Ok(None)` for an untyped NULL literal, which coerces to a NULL of any type.
     pub(crate) fn into_int(self) -> Result<Option<SymInt>> {
         match self {
             Self::Int(sym_int) => Ok(Some(sym_int)),
@@ -88,7 +104,6 @@ impl SymVal {
         }
     }
 
-    /// `Ok(None)` for an untyped NULL literal, which coerces to a NULL of any type.
     pub(crate) fn into_bool(self) -> Result<Option<SymBool>> {
         match self {
             Self::Bool(sym_bool) => Ok(Some(sym_bool)),
@@ -99,15 +114,22 @@ impl SymVal {
         }
     }
 
-    /// Type-erases two values of the same SQL type; `Ok(None)` when either is an untyped NULL.
     pub(crate) fn typed_pair(&self, other: &Self) -> Result<Option<[Nullable<Dynamic>; 2]>> {
-        let (Some(left), Some(right)) = (self.erased(), other.erased()) else {
-            return Ok(None);
-        };
-        if self.type_name() != other.type_name() {
-            return Err(SolverError::type_mismatch(self.type_name(), other.type_name()));
+        match (self, other) {
+            (Self::Int(left), Self::Int(right)) => Ok(Some([left.erased(), right.erased()])),
+            (Self::Bool(left), Self::Bool(right)) => Ok(Some([left.erased(), right.erased()])),
+            (Self::Text(left), Self::Text(right)) => Ok(Some([left.erased(), right.erased()])),
+            (
+                Self::UntypedNull,
+                Self::UntypedNull | Self::Int(_) | Self::Bool(_) | Self::Text(_),
+            )
+            | (Self::Int(_) | Self::Bool(_) | Self::Text(_), Self::UntypedNull) => Ok(None),
+            (Self::Int(_), Self::Bool(_) | Self::Text(_))
+            | (Self::Bool(_), Self::Int(_) | Self::Text(_))
+            | (Self::Text(_), Self::Int(_) | Self::Bool(_)) => {
+                Err(SolverError::type_mismatch(self.type_name(), other.type_name()))
+            }
         }
-        Ok(Some([left, right]))
     }
 }
 

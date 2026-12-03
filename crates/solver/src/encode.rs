@@ -1,10 +1,9 @@
 use ir::{Axiom, Catalog, ColumnName, ColumnRef, Law, SqlType, TableName, TableSchema};
 use z3::ast::{Bool, Int};
 
-use crate::error::Result;
+use crate::error::{Result, SolverError};
 use crate::logic::{sym_is_not_distinct_from, try_and, try_or, z3_sum_ints};
-use crate::relational::sum_terms;
-use crate::sym::{Nullable, SymCol, SymInputs, SymRow, SymTable, SymVal, lookup_table};
+use crate::sym::{Nullable, SymCol, SymInputs, SymRow, SymTable, SymText, SymVal, lookup_table};
 
 pub(crate) fn alloc_input_tables(catalog: &Catalog, bound: usize) -> (SymInputs, Vec<Bool>) {
     let mut constraints = Vec::new();
@@ -36,7 +35,7 @@ fn alloc_row(
         let val = match col.ty {
             SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
             SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
-            SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
+            SqlType::Text => SymVal::Text(SymText { is_null, val: Int::new_const(val_name) }),
         };
         if !col.nullable {
             constraints.push(present.implies(val.is_null_bool().not()));
@@ -58,7 +57,10 @@ fn encode_axiom(axiom: &Axiom, inputs: &SymInputs) -> Result<Vec<Bool>> {
             let rows = &lookup_table(inputs, table)?.rows;
             let col_ref = ColumnRef::qualified(table.clone(), column.clone());
             rows.iter()
-                .map(|row| Ok(row.present.implies(row.resolve(&col_ref)?.val.is_null_bool().not())))
+                .map(|row| {
+                    let is_null = row.resolve(&col_ref)?.val.is_null_bool();
+                    Ok(row.present.implies(is_null.not()))
+                })
                 .collect()
         }
         Axiom::Unique { table, columns, nulls_distinct } => lookup_table(inputs, table)?
@@ -133,7 +135,8 @@ pub(crate) fn encode_law_violation(
         Law::NotNull { column } => {
             let col_ref = ColumnRef::unqualified(column.clone());
             try_or(output.rows.iter().map(|row| {
-                Ok(Bool::and(&[&row.present, &row.resolve(&col_ref)?.val.is_null_bool()]))
+                let is_null = row.resolve(&col_ref)?.val.is_null_bool();
+                Ok(Bool::and(&[&row.present, &is_null]))
             }))
         }
         Law::Unique { columns, nulls_distinct } => {
@@ -152,9 +155,19 @@ pub(crate) fn encode_law_violation(
 
 // SQL SUM ignores NULLs; PreservesSum compares COALESCE(SUM(col), 0) across input and output.
 fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<Int> {
-    let presents: Vec<Bool> = table.rows.iter().map(|row| row.present.clone()).collect();
     let col_ref = ColumnRef::unqualified(column.clone());
-    let (_, terms) = sum_terms(&table.rows, &presents, &col_ref)?;
+    let zero = Int::from_i64(0);
+    let mut terms = Vec::with_capacity(table.rows.len());
+    for row in &table.rows {
+        let sym_int = match &row.resolve(&col_ref)?.val {
+            SymVal::Int(sym_int) => sym_int,
+            val @ (SymVal::Bool(_) | SymVal::Text(_) | SymVal::UntypedNull) => {
+                return Err(SolverError::type_mismatch("INT", val.type_name()));
+            }
+        };
+        let active = Bool::and(&[&row.present, &sym_int.is_null.not()]);
+        terms.push(active.ite(&sym_int.val, &zero));
+    }
     Ok(z3_sum_ints(&terms))
 }
 
@@ -432,6 +445,44 @@ mod law_tests {
                 Err(SolverError::TypeMismatch {
                     expected: String::from("INT"),
                     actual: String::from("TEXT"),
+                })
+            );
+        });
+    }
+
+    #[test]
+    fn preserves_sum_rejects_untyped_null_column() {
+        z3::with_z3_config(&Config::new(), || {
+            let untyped_null_table = SymTable {
+                rows: vec![SymRow {
+                    present: Bool::from_bool(true),
+                    cols: vec![SymCol {
+                        qualifier: None,
+                        name: ColumnName::new("amount"),
+                        ty: SqlType::Int,
+                        val: SymVal::UntypedNull,
+                    }],
+                }],
+            };
+            let int_inputs = BTreeMap::from([(
+                TableName::new("orders"),
+                SymTable { rows: vec![int_row(true, "amount", Some(1))] },
+            )]);
+            assert_eq!(
+                encode_law_violation(&preserves_sum_law(), &int_inputs, &untyped_null_table),
+                Err(SolverError::TypeMismatch {
+                    expected: String::from("INT"),
+                    actual: String::from("NULL"),
+                })
+            );
+
+            let null_inputs = BTreeMap::from([(TableName::new("orders"), untyped_null_table)]);
+            let empty_output = SymTable { rows: Vec::new() };
+            assert_eq!(
+                encode_law_violation(&preserves_sum_law(), &null_inputs, &empty_output),
+                Err(SolverError::TypeMismatch {
+                    expected: String::from("INT"),
+                    actual: String::from("NULL"),
                 })
             );
         });

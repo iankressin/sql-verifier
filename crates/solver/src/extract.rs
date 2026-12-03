@@ -1,41 +1,45 @@
 use std::collections::BTreeMap;
 
-use ir::{CellValue, ColumnName, Counterexample, Row, TableInstance};
+use ir::{
+    Catalog, CellValue, ColumnName, ColumnRef, Counterexample, OutputSchema, Row, TableInstance,
+};
 use z3::Model;
 use z3::ast::{Bool, Int};
 
-use crate::Problem;
 use crate::error::{Result, SolverError};
-use crate::sym::{SymInputs, SymTable, SymVal, lookup_table};
+use crate::sym::{SymCol, SymInputs, SymRow, SymTable, SymVal, lookup_table};
 use crate::text_domain::TextDomain;
 
-pub(crate) fn extract_counterexample(
-    model: &Model,
-    problem: &Problem<'_>,
-    inputs: &SymInputs,
-    output: &SymTable,
-) -> Result<Counterexample> {
-    let mut extractor =
-        Extractor { model, text_domain: &problem.text_domain, fresh_texts: BTreeMap::new() };
-    let mut input_instances = BTreeMap::new();
-    for (table_name, schema) in &problem.spec.catalog.tables {
-        let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
-        let sym_table = lookup_table(inputs, table_name)?;
-        let instance = extractor.table(sym_table, table_name.as_ref(), columns)?;
-        input_instances.insert(table_name.clone(), instance);
-    }
-    let output_columns = problem.output_schema.columns.iter().map(|col| col.name.clone());
-    let output = extractor.table(output, "output", output_columns.collect())?;
-    Ok(Counterexample { inputs: input_instances, output })
-}
-
-struct Extractor<'a> {
+pub(crate) struct Extractor<'a> {
     model: &'a Model,
     text_domain: &'a TextDomain,
     fresh_texts: BTreeMap<i128, String>,
 }
 
-impl Extractor<'_> {
+impl<'a> Extractor<'a> {
+    pub(crate) fn new(model: &'a Model, text_domain: &'a TextDomain) -> Self {
+        Self { model, text_domain, fresh_texts: BTreeMap::new() }
+    }
+
+    pub(crate) fn counterexample(
+        mut self,
+        catalog: &Catalog,
+        output_schema: &OutputSchema,
+        inputs: &SymInputs,
+        output: &SymTable,
+    ) -> Result<Counterexample> {
+        let mut input_instances = BTreeMap::new();
+        for (table_name, schema) in &catalog.tables {
+            let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
+            let sym_table = lookup_table(inputs, table_name)?;
+            let instance = self.table(sym_table, table_name.as_ref(), columns)?;
+            input_instances.insert(table_name.clone(), instance);
+        }
+        let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
+        let output = self.table(output, "output", output_columns.collect())?;
+        Ok(Counterexample { inputs: input_instances, output })
+    }
+
     fn table(
         &mut self,
         sym_table: &SymTable,
@@ -48,7 +52,8 @@ impl Extractor<'_> {
                 continue;
             }
             let mut cells = BTreeMap::new();
-            for (name, sym_col) in columns.iter().zip(&sym_row.cols) {
+            for (col_idx, name) in columns.iter().enumerate() {
+                let sym_col = schema_column(sym_row, col_idx, name)?;
                 cells.insert(name.clone(), self.cell(&sym_col.val, &format!("{label}.{name}"))?);
             }
             rows.push(Row { cells });
@@ -72,6 +77,14 @@ impl Extractor<'_> {
             SymVal::UntypedNull => CellValue::Null,
         })
     }
+}
+
+fn schema_column<'r>(sym_row: &'r SymRow, col_idx: usize, name: &ColumnName) -> Result<&'r SymCol> {
+    sym_row
+        .cols
+        .get(col_idx)
+        .filter(|sym_col| sym_col.name == *name)
+        .ok_or_else(|| SolverError::UnknownColumn(ColumnRef::unqualified(name.clone())))
 }
 
 fn eval_bool(model: &Model, ast: &Bool, symbol: &str) -> Result<bool> {
@@ -104,12 +117,57 @@ fn parse_smt_int(raw: &str) -> Result<i128> {
 
 #[cfg(test)]
 mod tests {
-    use z3::ast::Int;
+    use ir::{CellValue, ColumnName, ColumnRef, RelationalExpression, SqlType, TableName};
+    use z3::ast::{Bool, Int};
     use z3::{Config, SatResult, Solver};
 
     use crate::error::SolverError;
+    use crate::sym::{SymCol, SymRow, SymTable, SymVal};
+    use crate::text_domain::TextDomain;
 
-    use super::{eval_int, parse_smt_int};
+    use super::{Extractor, eval_int, parse_smt_int};
+
+    #[test]
+    fn table_rejects_rows_that_disagree_with_schema_columns() {
+        z3::with_z3_config(&Config::new(), || {
+            let solver = Solver::new();
+            assert_eq!(solver.check(), SatResult::Sat);
+            let model = solver.get_model().expect("empty solver must produce a model");
+            let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
+            let text_domain = TextDomain::from_plan(&plan);
+            let mut extractor = Extractor::new(&model, &text_domain);
+            let table = SymTable {
+                rows: vec![SymRow {
+                    present: Bool::from_bool(true),
+                    cols: vec![SymCol {
+                        qualifier: Some(TableName::new("t")),
+                        name: ColumnName::new("a"),
+                        ty: SqlType::Int,
+                        val: SymVal::null_of_type(SqlType::Int),
+                    }],
+                }],
+            };
+
+            let missing =
+                extractor.table(&table, "t", vec![ColumnName::new("a"), ColumnName::new("b")]);
+            assert_eq!(
+                missing.err(),
+                Some(SolverError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("b"))))
+            );
+
+            let renamed = extractor.table(&table, "t", vec![ColumnName::new("z")]);
+            assert_eq!(
+                renamed.err(),
+                Some(SolverError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("z"))))
+            );
+
+            let matching = extractor
+                .table(&table, "t", vec![ColumnName::new("a")])
+                .expect("schema-aligned row must extract");
+            assert_eq!(matching.rows.len(), 1);
+            assert_eq!(matching.rows[0].cells.get(&ColumnName::new("a")), Some(&CellValue::Null));
+        });
+    }
 
     #[test]
     fn parse_smt_int_handles_positive_negative_and_i128_extremes() {
