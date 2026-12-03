@@ -73,8 +73,14 @@ pub fn prepare_query(
     if directives.laws.is_empty() {
         return Err(FrontendError::NoLawsDeclared);
     }
-    let max_bound =
-        resolve_max_bound(cli_bound_override, directives.bound_override, schema.default_max_bound)?;
+    let (max_bound, source, span) = match (cli_bound_override, directives.bound_override) {
+        (Some(bound), _) => (bound, ErrorSource::Query, None),
+        (None, Some((bound, span))) => (bound, ErrorSource::Query, Some(span)),
+        (None, None) => (schema.default_max_bound, ErrorSource::Schema, None),
+    };
+    if max_bound == 0 {
+        return Err(FrontendError::InvalidBound { max_bound, source, span });
+    }
     let LoweredQuery { plan, output_schema } = parse_and_lower_sql(sql, &schema.catalog)?;
     let spec_with = |axioms, laws| VerificationSpec {
         catalog: schema.catalog.clone(),
@@ -96,39 +102,10 @@ pub fn prepare_query(
     Ok(PreparedQuery { plan, output_schema, spec })
 }
 
-fn resolve_max_bound(
-    cli_bound_override: Option<usize>,
-    directive_bound: Option<(usize, TextSpan)>,
-    schema_default_bound: usize,
-) -> Result<usize> {
-    let (max_bound, source, span) = match (cli_bound_override, directive_bound) {
-        (Some(bound), _) => (bound, ErrorSource::Query, None),
-        (None, Some((bound, span))) => (bound, ErrorSource::Query, Some(span)),
-        (None, None) => (schema_default_bound, ErrorSource::Schema, None),
-    };
-    if max_bound == 0 {
-        return Err(FrontendError::InvalidBound { max_bound: 0, source, span });
-    }
-    Ok(max_bound)
-}
-
 fn lower_query(sql: &str, catalog: &Catalog, query: &Query) -> Result<LoweredQuery> {
-    reject_query_clauses(sql, query)?;
-    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
-    let construct = match query.body.as_ref() {
-        SetExpr::Select(select) => return lower_select(sql, catalog, select),
-        SetExpr::Query(_) => "parenthesized query",
-        SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
-        SetExpr::Values(_) => "VALUES query",
-        _ => "unsupported query body",
-    };
-    Err(unsupported(construct, sql_span(sql, query.body.span())))
-}
-
-fn reject_query_clauses(sql: &str, query: &Query) -> Result<()> {
     let Query {
         with,
-        body: _,
+        body,
         order_by,
         limit_clause,
         fetch,
@@ -151,7 +128,16 @@ fn reject_query_clauses(sql: &str, query: &Query) -> Result<()> {
         (unspanned(format_clause.is_some()), "FORMAT"),
         (unspanned(!pipe_operators.is_empty()), "pipe operator"),
     ];
-    reject_first_present(sql, sql_span(sql, query.span()), clauses)
+    reject_first_present(sql, sql_span(sql, query.span()), clauses)?;
+    #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
+    let construct = match body.as_ref() {
+        SetExpr::Select(select) => return lower_select(sql, catalog, select),
+        SetExpr::Query(_) => "parenthesized query",
+        SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
+        SetExpr::Values(_) => "VALUES query",
+        _ => "unsupported query body",
+    };
+    Err(unsupported(construct, sql_span(sql, body.span())))
 }
 
 fn lower_select(sql: &str, catalog: &Catalog, select: &Select) -> Result<LoweredQuery> {
@@ -286,10 +272,8 @@ impl ProjectionContext<'_> {
             match item {
                 SelectItem::UnnamedExpr(expr) => {
                     let lowered = lower_expr(sql, expr, scope)?;
-                    items.push(ProjectionItem {
-                        expr: lowered,
-                        alias: bare_column_alias(sql, expr)?,
-                    });
+                    let alias = bare_column_alias(sql, expr)?;
+                    items.push(ProjectionItem { expr: lowered, alias });
                 }
                 SelectItem::ExprWithAlias { expr, alias } => {
                     let alias = ColumnName::new(normalize_ident(alias));

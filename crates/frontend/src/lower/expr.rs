@@ -9,12 +9,11 @@ use crate::span::TextSpan;
 use super::aggregate::GroupScope;
 use super::{Result, normalize_ident, sql_span, unsupported};
 
-/// What an expression is evaluated over; decides how column references and function calls lower.
+/// What an expression is evaluated over: input rows (`WHERE`, `JOIN ... ON`, plain `SELECT`) or
+/// the groups of an aggregate `SELECT`.
 #[derive(Debug)]
 pub(super) enum Scope<'a> {
-    /// Input rows (`WHERE`, `JOIN ... ON`, plain `SELECT`): no function calls are supported.
     Rows,
-    /// Groups of an aggregate `SELECT`: columns must be grouped; COUNT/SUM become aggregates.
     Groups(GroupScope<'a>),
 }
 
