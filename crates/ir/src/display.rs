@@ -5,15 +5,27 @@ use crate::names::ColumnRef;
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::SqlType;
 
-impl fmt::Display for SqlType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Int => "INT",
-            Self::Bool => "BOOL",
-            Self::Text => "TEXT",
-        })
-    }
+macro_rules! display_keywords {
+    ($ty:ty { $($variant:ident => $keyword:literal),+ $(,)? }) => {
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(match self {
+                    $(Self::$variant => $keyword,)+
+                })
+            }
+        }
+    };
 }
+
+display_keywords!(SqlType { Int => "INT", Bool => "BOOL", Text => "TEXT" });
+display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT" });
+display_keywords!(UnaryOp {
+    Not => "NOT", Neg => "-", IsNull => "IS NULL", IsNotNull => "IS NOT NULL",
+});
+display_keywords!(BinaryOp {
+    Eq => "=", Neq => "!=", Lt => "<", Lte => "<=", Gt => ">", Gte => ">=",
+    And => "AND", Or => "OR", Add => "+", Sub => "-",
+});
 
 impl fmt::Display for ColumnRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -33,34 +45,6 @@ impl fmt::Display for Literal {
             Self::Bool(false) => f.write_str("FALSE"),
             Self::Text(text) => write!(f, "'{}'", text.replace('\'', "''")),
         }
-    }
-}
-
-impl fmt::Display for UnaryOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Not => "NOT",
-            Self::Neg => "-",
-            Self::IsNull => "IS NULL",
-            Self::IsNotNull => "IS NOT NULL",
-        })
-    }
-}
-
-impl fmt::Display for BinaryOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Eq => "=",
-            Self::Neq => "!=",
-            Self::Lt => "<",
-            Self::Lte => "<=",
-            Self::Gt => ">",
-            Self::Gte => ">=",
-            Self::And => "AND",
-            Self::Or => "OR",
-            Self::Add => "+",
-            Self::Sub => "-",
-        })
     }
 }
 
@@ -94,15 +78,6 @@ impl fmt::Display for AggOp {
 impl fmt::Display for AggregateExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} AS {}", self.op, self.alias)
-    }
-}
-
-impl fmt::Display for JoinKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Inner => "INNER",
-            Self::Left => "LEFT",
-        })
     }
 }
 

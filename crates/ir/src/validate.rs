@@ -72,16 +72,9 @@ pub fn validate_spec(spec: &VerificationSpec, output: &OutputSchema) -> Result<(
     if spec.max_bound == 0 {
         return Err(IrError::InvalidBound { max_bound: 0 });
     }
-    for table_schema in spec.catalog.tables.values() {
-        validate_table_columns(table_schema)?;
-    }
-    for axiom in &spec.axioms {
-        validate_axiom(&spec.catalog, axiom)?;
-    }
-    for law in &spec.laws {
-        validate_law(&spec.catalog, output, law)?;
-    }
-    Ok(())
+    spec.catalog.tables.values().try_for_each(validate_table_columns)?;
+    spec.axioms.iter().try_for_each(|axiom| validate_axiom(&spec.catalog, axiom))?;
+    spec.laws.iter().try_for_each(|law| validate_law(&spec.catalog, output, law))
 }
 
 fn validate_scan(
@@ -255,7 +248,7 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     };
     require_operand_type(left, operand_ty, context)?;
     require_operand_type(right, operand_ty, context)?;
-    // SQL 3-valued logic: a NULL operand yields NULL (UNKNOWN for comparisons and logic).
+    // SQL 3-valued logic: a NULL operand can make the result NULL, so nullability propagates.
     Ok(Typed::known(result_ty, left.nullable || right.nullable))
 }
 
@@ -336,10 +329,7 @@ fn validate_unique_columns<T>(
     }
     let mut seen = BTreeSet::new();
     columns.iter().try_for_each(|column| claim_unique_name(&mut seen, column))?;
-    for column in columns {
-        lookup(column)?;
-    }
-    Ok(())
+    columns.iter().try_for_each(|column| lookup(column).map(|_| ()))
 }
 
 fn validate_axiom(catalog: &Catalog, axiom: &Axiom) -> Result<(), IrError> {
@@ -348,10 +338,7 @@ fn validate_axiom(catalog: &Catalog, axiom: &Axiom) -> Result<(), IrError> {
             lookup_table(catalog, table)?;
             validate_unique_columns(columns, |column| lookup_column(catalog, table, column))
         }
-        Axiom::NotNull { table, column } => {
-            lookup_column(catalog, table, column)?;
-            Ok(())
-        }
+        Axiom::NotNull { table, column } => lookup_column(catalog, table, column).map(|_| ()),
         Axiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
             let child = lookup_column(catalog, child_table, child_column)?.ty;
             let parent = lookup_column(catalog, parent_table, parent_column)?.ty;
@@ -368,10 +355,7 @@ fn validate_law(catalog: &Catalog, output: &OutputSchema, law: &Law) -> Result<(
         Law::Unique { columns, nulls_distinct: _ } => {
             validate_unique_columns(columns, |column| resolve_output_column(output, column))
         }
-        Law::NotNull { column } => {
-            resolve_output_column(output, column)?;
-            Ok(())
-        }
+        Law::NotNull { column } => resolve_output_column(output, column).map(|_| ()),
         Law::PreservesSum { input_table, input_column, output_column } => {
             let input_ty = lookup_column(catalog, input_table, input_column)?.ty;
             require_type(input_ty, SqlType::Int, "PreservesSum input column")?;
