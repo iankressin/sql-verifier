@@ -1,0 +1,340 @@
+# sql-verifier
+
+Static SQL invariant verifier powered by Z3. Annotate a query with `-- @law` comments, pass your schema in TOML, and `sql-verifier` either proves the law holds for every valid database up to `N` rows per table or prints a concrete counterexample table that breaks it.
+
+No database server or hand-written seed data required.
+
+[See It in Action](#see-it-in-action) · [Get Started](#get-started) · [Reference](#reference) · [How Verification Works](#how-verification-works)
+
+---
+
+## See It in Action
+
+A `LEFT JOIN` from `orders` to `payments` looks harmless in tests where every order has one payment. Add a law stating that the query must preserve the sum of `orders.amount`:
+
+```sql
+-- @law preserves_sum(orders.amount -> total_amount)
+SELECT o.order_id, o.amount AS total_amount
+FROM orders o
+LEFT JOIN payments p ON o.order_id = p.order_id
+```
+
+Run `sql-verifier`:
+
+```sh
+sql-verifier check --schema schema.toml order_revenue.sql
+```
+
+```text
+==> order_revenue.sql (bound: 3)
+FAIL  preserves_sum(orders.amount -> total_amount)  [counterexample found: 4 input rows]
+  Input table: orders (2 rows)
+  ┌──────────┬────────┐
+  │ order_id ┆ amount │
+  ╞══════════╪════════╡
+  │ -1       ┆ -1     │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┤
+  │ 0        ┆ 0      │
+  └──────────┴────────┘
+  Input table: payments (2 rows)
+  ┌────────────┬──────────┐
+  │ payment_id ┆ order_id │
+  ╞════════════╪══════════╡
+  │ 1          ┆ -1       │
+  ├╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┤
+  │ 0          ┆ -1       │
+  └────────────┴──────────┘
+  Query output (3 rows)
+  ┌──────────┬──────────────┐
+  │ order_id ┆ total_amount │
+  ╞══════════╪══════════════╡
+  │ -1       ┆ -1           │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ -1       ┆ -1           │
+  ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+  │ 0        ┆ 0            │
+  └──────────┴──────────────┘
+```
+
+Two payments matching `order_id = -1` duplicate the order row and turn `SUM(orders.amount) = -1` into `-2`.
+
+```mermaid
+flowchart LR
+    S["schema.toml<br/>Tables + Axioms"] --> F["Frontend<br/>sqlparser + TOML"]
+    Q["query.sql<br/>-- @law + SELECT"] --> F
+    F --> IR["Relational IR<br/>Typed & Validated"]
+    IR --> Z3["Z3 Solver<br/>k = 1..N rows/table"]
+    Z3 -->|"UNSAT up to N"| P["PASS (exit 0)<br/>Proven up to N rows/table"]
+    Z3 -->|"SAT at bound k"| C["FAIL (exit 1)<br/>Counterexample tables"]
+```
+
+It also catches subtle SQL edge cases like empty-table aggregates and `LEFT JOIN` null padding. For example, even when `orders.amount` is declared `NOT NULL`, SQL `SUM` over zero rows evaluates to `NULL`:
+
+```sql
+-- @law not_null(total_amount)
+SELECT SUM(o.amount) AS total_amount
+FROM orders o
+```
+
+```text
+==> empty_sum.sql (bound: 3)
+FAIL  not_null(total_amount)  [counterexample found: 0 input rows]
+  Input table: orders (0 rows)
+  Input table: payments (0 rows)
+  Query output (1 row)
+  ┌──────────────┐
+  │ total_amount │
+  ╞══════════════╡
+  │ <NULL>       │
+  └──────────────┘
+```
+
+---
+
+## Get Started
+
+### 1. Build
+
+Requires Rust 1.93+ (`rustup` picks up `rust-toolchain.toml` automatically).
+
+```sh
+git clone https://github.com/iankressin/sql-verifier.git
+cd sql-verifier
+cargo build --release --bin sql-verifier
+```
+
+The binary is written to `target/release/sql-verifier`.
+
+> **Z3 build note:** The default `prebuilt-z3` feature downloads a prebuilt static `libz3` on macOS (arm64/x64) and glibc Linux (glibc 2.38+, x64/arm64), so no system Z3 install is required. If you hit GitHub's 60 req/hr unauthenticated rate limit on a cold build, set `READ_ONLY_GITHUB_TOKEN`. For building `solver` offline from source with `cmake` and a C++ compiler, see [`CONTRIBUTING.md`](CONTRIBUTING.md) (`cargo build -p solver --no-default-features --features vendored-z3`; never pass `--all-features`).
+
+Want to try it right away against the repository's sample queries?
+
+```sh
+cargo run --bin sql-verifier -- check \
+  --schema crates/cli/tests/fixtures/schema.toml \
+  crates/cli/tests/fixtures/failing_left_join_fanout.sql \
+  crates/cli/tests/fixtures/passing_order_totals.sql
+```
+
+### 2. Define your schema (`schema.toml`)
+
+List your tables, column types, nullability, and the constraints your database enforces:
+
+```toml
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "amount", type = "int", nullable = false },
+]
+
+[[tables]]
+name = "payments"
+columns = [
+  { name = "payment_id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]
+
+[[axioms]]
+kind = "unique"
+table = "payments"
+columns = ["payment_id"]
+```
+
+### 3. Annotate a query and verify it
+
+Place `-- @law` directives at the top of your `.sql` file (`order_revenue.sql`):
+
+```sql
+-- @law unique(order_id)
+-- @law preserves_sum(orders.amount -> total_amount)
+SELECT o.order_id, o.amount AS total_amount
+FROM orders o
+LEFT JOIN payments p ON o.order_id = p.order_id
+```
+
+Run the check:
+
+```sh
+./target/release/sql-verifier check --schema schema.toml order_revenue.sql
+```
+
+Both laws fail with counterexamples because `payments.order_id` is not unique. If your database actually enforces at most one payment per order, add that axiom to `schema.toml`:
+
+```toml
+[[axioms]]
+kind = "unique"
+table = "payments"
+columns = ["order_id"]
+```
+
+Re-run the check:
+
+```text
+==> order_revenue.sql (bound: 3)
+PASS  unique(order_id)  [proven up to 3 rows/table]
+PASS  preserves_sum(orders.amount -> total_amount)  [proven up to 3 rows/table]
+```
+
+If orders genuinely can have multiple payments, the counterexample showed a real bug in the query, and you should remove the fanout join instead of adding a false axiom.
+
+---
+
+## Reference
+
+### CLI Usage & Exit Codes
+
+```sh
+sql-verifier check --schema <PATH> [--bound <N>] [--format text|json] <QUERIES>...
+```
+
+Flags and query paths can appear in any order. All queries are validated before verification runs; any parse or validation error exits without emitting partial output.
+
+| Flag | Default | Purpose |
+| :--- | :--- | :--- |
+| `--schema <PATH>` | required | Path to `schema.toml`. |
+| `--bound <N>` | `3` | Max rows per base table (`N >= 1`). Precedence: `--bound` > `-- @bound` > `schema.toml` `max_bound` > `3`. |
+| `--format <FMT>` | `text` | `text` for human-readable tables, `json` for CI and tooling. |
+
+| Exit Code | Meaning |
+| :--- | :--- |
+| `0` | Every declared law was proven up to the active bound. |
+| `1` | At least one law was violated (counterexample printed). |
+| `2` | Invalid schema/directives, unsupported SQL construct, IO error, or solver error. |
+
+### Query Directives (`-- @law`, `-- @bound`)
+
+Directives must use `--` line comments and appear before the SQL statement (`/* ... */` block comments and trailing directives are rejected). Every query file must declare at least one `-- @law`.
+
+| Directive | Semantics |
+| :--- | :--- |
+| `-- @law unique(c1, c2[, nulls_distinct = true\|false])` | No two output rows collide on `(c1, c2)`. Defaults to `nulls_distinct = false`, meaning `NULL`s collide (`IS NOT DISTINCT FROM`), the opposite of PostgreSQL's default `UNIQUE`. |
+| `-- @law not_null(col)` | Output column `col` is never `NULL`. |
+| `-- @law preserves_sum(table.in_col -> out_col)` | `COALESCE(SUM(table.in_col), 0) = COALESCE(SUM(out_col), 0)` where the input side sums the raw base table. Both columns must be `int`. |
+| `-- @bound N` | Overrides `max_bound` from `schema.toml` for this file (`N >= 1`). |
+
+### Schema & Axioms (`schema.toml`)
+
+Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), and `max_bound` (optional, default `3`). Columns support `int`, `bool`, and `text`, with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Table and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case names in SQL.
+
+| Axiom `kind` | Required fields | Behavior |
+| :--- | :--- | :--- |
+| `unique` | `table`, `columns` (optional `nulls_distinct`, default `false`) | Forbids duplicate keys across rows of `table`. |
+| `not_null` | `table`, `column` | Forbids `NULL` in `table.column` (equivalent to `nullable = false`). |
+| `foreign_key` | `child_table`, `child_column`, `parent_table`, `parent_column` | Non-null child values must match a non-null parent value of the same type. `NULL` child values satisfy the key; parent uniqueness is not implied. |
+
+### Supported SQL Subset
+
+Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) and lowered through an explicit allow-list. Anything outside the subset fails cleanly with exit code `2` and a source-spanned diagnostic.
+
+| Supported | Explicitly Rejected (Exit 2) |
+| :--- | :--- |
+| Single `SELECT` statement with `FROM` | `WITH` (CTEs), `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT` |
+| `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON` (including chained and self-joins with aliases) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `JOIN USING`, `NATURAL JOIN`, subqueries in `FROM` |
+| `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*`, expressions with `AS alias` | `ORDER BY`, `LIMIT`/`OFFSET`, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
+| `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, non-aggregate functions |
+| `=`, `!=`/`<>`, `<`, `<=`, `>`, `>=`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL` | `*`, `/`, `IN`, `BETWEEN`, `LIKE`, `CASE`, `CAST`, `COALESCE`, scalar subqueries, float/decimal literals |
+
+---
+
+## How Verification Works
+
+### Architecture
+
+The workspace is split into four crates with a strict one-way dependency DAG:
+
+| Crate | Role | External Boundary |
+| :--- | :--- | :--- |
+| `crates/ir` | Pure domain types (`Catalog`, `Axiom`, `RelationalExpression`, `ScalarExpression`, `Law`, `Counterexample`) and type/nullability validation. | Zero parser or solver dependencies. |
+| `crates/frontend` | Parses `schema.toml`, `-- @law` directives, and PostgreSQL SQL; lowers them into validated `ir` plans. | Owns `sqlparser` and `toml`. |
+| `crates/solver` | Encodes `ir` plans, axioms, and negated laws into Z3 constraints and extracts concrete counterexamples. | Owns `z3`. |
+| `crates/cli` | CLI parsing, text/JSON rendering, exit codes, and `miette` diagnostics. | Owns `clap`, `comfy-table`, `miette`. |
+
+All collections across IR and solver use deterministic ordered maps (`BTreeMap`/`BTreeSet`) and stable Z3 symbol names (`t_{table}__r{i}__present`, `t_{table}__r{i}__c_{col}__null`, `t_{table}__r{i}__c_{col}__val`), keeping SMT output reproducible across runs.
+
+### Bounded Model Checking with Iterative Deepening
+
+Each law in a query file is checked independently. For a bound limit `max_bound`, the solver loops `k = 1..=max_bound`, creating a fresh Z3 context at each step:
+
+```mermaid
+flowchart TD
+    Start["Law + Validated Plan + Schema"] --> Loop["k = 1"]
+    Loop --> Encode["Fresh Z3 Solver<br/>Assert: Schema ∧ Axioms ∧ Plan(k) ∧ ¬Law"]
+    Encode --> Check{"Z3 check()"}
+    Check -->|"SAT"| Extract["Extract Concrete Model<br/>(active slots only)"]
+    Extract --> Fail["Violated(Counterexample)"]
+    Check -->|"UNSAT"| Done{"k == max_bound?"}
+    Done -->|"No"| Inc["k = k + 1"] --> Encode
+    Done -->|"Yes"| Pass["ProvenUpToBound(max_bound)"]
+    Check -->|"UNKNOWN"| Err["SolverError::SolverUnknown"]
+```
+
+Every base table gets `k` symbolic row slots, and each slot has a boolean `present` flag, so bound `k` already covers every database with `0` to `k` rows per table (including empty tables). Iterating `1, 2, ..., max_bound` does not expand coverage beyond `max_bound`; it guarantees that whenever a counterexample exists, `sql-verifier` stops at the smallest per-table row bound that can trigger it.
+
+### Symbolic Encoding of SQL Semantics
+
+**Nullable values (`SymVal`).** Every scalar value is a pair `(is_null: Bool, val)`:
+
+* `INT` maps to an unbounded mathematical Z3 `Int` (linear integer arithmetic).
+* `BOOL` maps to a Z3 `Bool`.
+* `TEXT` maps to an integer ID backed by a `TextDomain`. Distinct text literals in the query receive fixed IDs `0..n-1`; any other integer ID represents an unknown string distinct from all literals and decodes to fresh names (`s0`, `s1`, ...) during counterexample extraction. This models text equality without invoking Z3's string theory.
+
+**Tables and bag semantics.** Each base table allocates `k` symbolic row slots `SymRow { present, cols }` with prefix-packing symmetry breaking (`present[i+1] => present[i]`) to prune redundant permutations of empty slots. Two active slots can hold identical column values, preserving SQL multiset (bag) semantics until an explicit `DISTINCT` runs.
+
+**Three-valued (Kleene) logic.** Boolean operators and comparisons propagate `UNKNOWN` (`is_null = true`):
+
+* `is_true(b) = ¬b.is_null ∧ b.val`, `is_false(b) = ¬b.is_null ∧ ¬b.val`.
+* `AND` yields `FALSE` if either side is definitely false, `TRUE` if both are definitely true, and `UNKNOWN` otherwise (`OR` is its dual; `NOT` preserves `is_null` and negates `val`).
+* Comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) and arithmetic (`+`, `-`, unary `-`) yield `NULL` when either operand is `NULL`. `IS NULL` and `IS NOT NULL` always return a non-null boolean.
+* `WHERE` and `ON` predicates evaluate to `is_true(pred)`, so `UNKNOWN` filters rows out.
+* `GROUP BY`, `DISTINCT`, and `unique(..., nulls_distinct = false)` compare values using `IS NOT DISTINCT FROM`: `(a.is_null ∧ b.is_null) ∨ (¬a.is_null ∧ ¬b.is_null ∧ a.val = b.val)`.
+
+**Purely structural relational operators.** Operators do not assert global side constraints into the solver; each transforms input slot vectors into output slot vectors with updated `present` guards:
+
+| IR Operator | Output Slots | Encoding |
+| :--- | :--- | :--- |
+| `Scan` | `k` | Reuses base table slots, re-qualifying columns under the table alias. |
+| `Filter` | `n` | `present' = present ∧ is_true(pred)`. |
+| `Project` | `n` | Same `present` flags; evaluates each projection expression per slot (no deduplication). |
+| `Inner Join` | `n × m` | Cross product with `present = l.present ∧ r.present ∧ is_true(on)`. |
+| `Left Join` | `n × (m + 1)` | For each left row: `m` match slots (`l.present ∧ r.present ∧ is_true(on)`) plus 1 fallback slot (`l.present ∧ ¬⋁ matches`) with right columns set to typed `NULL`s. |
+| `Distinct` | `n` | Slot `i` stays active iff `present_i ∧ ∀ j < i: ¬(present_j ∧ row_j ≡ row_i)` under `IS NOT DISTINCT FROM`. |
+| `Aggregate` (grouped) | `n` | Each slot `i` is a candidate group representative active iff no earlier active slot `j < i` shares its group key (`IS NOT DISTINCT FROM`). Aggregates fold over the member mask for `rows[i..]`. |
+| `Aggregate` (ungrouped) | `1` | Single row with `present = true`, even when all input slots are absent. |
+
+Aggregate functions over a member mask `m_i`:
+
+* `COUNT(*)`: `Σ ite(m_i, 1, 0)` (never `NULL`).
+* `COUNT(c)`: `Σ ite(m_i ∧ ¬c_i.is_null, 1, 0)` (never `NULL`).
+* `SUM(c)`: `val = Σ ite(m_i ∧ ¬c_i.is_null, c_i.val, 0)` and `is_null = ¬⋁(m_i ∧ ¬c_i.is_null)`, so summing zero non-null rows yields `NULL`.
+
+**Axioms and negated laws.** Table axioms constrain base table slots (`nullable = false` and `not_null` assert `present => ¬is_null`; `unique` forbids colliding pairs of active slots; `foreign_key` asserts each active non-null child matches at least one active non-null parent). The solver then asserts the negation of the law over the output slots:
+
+* `¬NotNull(col)`: `⋁ (present ∧ col.is_null)`
+* `¬Unique(cols)`: `⋁_{i < j} (present_i ∧ present_j ∧ keys_collide(i, j, nulls_distinct))`
+* `¬PreservesSum(table.in_col -> out_col)`: `COALESCE(SUM(table.in_col), 0) ≠ COALESCE(SUM(out_col), 0)`
+
+### Guarantees, Limitations & Oracle Testing
+
+Every `FAIL` is a concrete witness extracted from a Z3 model that satisfies your schema and axioms while violating the law. Within the smallest failing bound, Z3 returns the first satisfying model without further minimizing integer magnitudes or total row count.
+
+A `PASS [proven up to N rows/table]` result rules out every valid database with `0..=N` rows per base table (including empty tables, `NULL`s, duplicate rows, and negative integers). It does not prove properties that only fail once a table exceeds `N` rows.
+
+Two modeling boundaries apply to the SMT encoding: `INT` values are unbounded mathematical integers (64-bit integer overflow is not modeled), and `TEXT` models equality only (no collation, ordering, or string length).
+
+To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sql-verifier`). Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
+
+---
+
+## Development
+
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) before opening a change. The full local gate (formatting, Clippy, rustdoc, tests, snapshot checks, and dependency policy) runs with:
+
+```sh
+just check
+```
