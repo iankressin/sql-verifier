@@ -69,24 +69,13 @@ impl fmt::Display for ScalarExpression {
         match self {
             Self::Column(col) => write!(f, "{col}"),
             Self::Literal(lit) => write!(f, "{lit}"),
-            Self::Unary { op, expr } => match op {
-                UnaryOp::Not => {
-                    f.write_str("NOT ")?;
-                    write_operand(expr, f)
-                }
-                UnaryOp::Neg => {
-                    f.write_str("-")?;
-                    write_operand(expr, f)
-                }
-                UnaryOp::IsNull | UnaryOp::IsNotNull => {
-                    write_operand(expr, f)?;
-                    write!(f, " {op}")
-                }
-            },
+            Self::Unary { op: UnaryOp::Not, expr } => write!(f, "NOT {}", operand(expr)),
+            Self::Unary { op: UnaryOp::Neg, expr } => write!(f, "-{}", operand(expr)),
+            Self::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
+                write!(f, "{} {op}", operand(expr))
+            }
             Self::Binary { op, left, right } => {
-                write_operand(left, f)?;
-                write!(f, " {op} ")?;
-                write_operand(right, f)
+                write!(f, "{} {op} {}", operand(left), operand(right))
             }
         }
     }
@@ -129,41 +118,48 @@ impl fmt::Display for RelationalExpression {
     }
 }
 
-fn write_operand(expr: &ScalarExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+fn operand(expr: &ScalarExpression) -> String {
     match expr {
-        ScalarExpression::Column(_) | ScalarExpression::Literal(_) => write!(f, "{expr}"),
-        ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => write!(f, "({expr})"),
+        ScalarExpression::Column(_) | ScalarExpression::Literal(_) => expr.to_string(),
+        ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => format!("({expr})"),
     }
 }
 
-fn write_list<T: fmt::Display>(items: &[T], f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            f.write_str(", ")?;
-        }
-        write!(f, "{item}")?;
-    }
-    Ok(())
+fn join_list<T: fmt::Display>(items: &[T]) -> String {
+    items.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
-fn write_aggregate_header(
-    group_by: &[ColumnRef],
-    aggregates: &[AggregateExpression],
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    f.write_str("Aggregate [")?;
+fn aggregate_header(group_by: &[ColumnRef], aggregates: &[AggregateExpression]) -> String {
+    let mut sections = Vec::new();
     if !group_by.is_empty() {
-        f.write_str("group_by: ")?;
-        write_list(group_by, f)?;
-    }
-    if !group_by.is_empty() && !aggregates.is_empty() {
-        f.write_str("; ")?;
+        sections.push(format!("group_by: {}", join_list(group_by)));
     }
     if !aggregates.is_empty() {
-        f.write_str("aggs: ")?;
-        write_list(aggregates, f)?;
+        sections.push(format!("aggs: {}", join_list(aggregates)));
     }
-    writeln!(f, "]")
+    format!("Aggregate [{}]", sections.join("; "))
+}
+
+fn node_header_and_children(expr: &RelationalExpression) -> (String, Vec<&RelationalExpression>) {
+    match expr {
+        RelationalExpression::Scan { table, alias: Some(alias) } => {
+            (format!("Scan {table} AS {alias}"), vec![])
+        }
+        RelationalExpression::Scan { table, alias: None } => (format!("Scan {table}"), vec![]),
+        RelationalExpression::Filter { input, predicate } => {
+            (format!("Filter [{predicate}]"), vec![input])
+        }
+        RelationalExpression::Project { input, items } => {
+            (format!("Project [{}]", join_list(items)), vec![input])
+        }
+        RelationalExpression::Join { kind, left, right, on } => {
+            (format!("Join [{kind} ON {on}]"), vec![left, right])
+        }
+        RelationalExpression::Aggregate { input, group_by, aggregates } => {
+            (aggregate_header(group_by, aggregates), vec![input])
+        }
+        RelationalExpression::Distinct { input } => (String::from("Distinct"), vec![input]),
+    }
 }
 
 fn write_relational_expression(
@@ -171,37 +167,13 @@ fn write_relational_expression(
     f: &mut fmt::Formatter<'_>,
     depth: usize,
 ) -> fmt::Result {
-    write!(f, "{:indent$}", "", indent = depth * 2)?;
-    match expr {
-        RelationalExpression::Scan { table, alias: Some(alias) } => {
-            write!(f, "Scan {table} AS {alias}")
-        }
-        RelationalExpression::Scan { table, alias: None } => write!(f, "Scan {table}"),
-        RelationalExpression::Filter { input, predicate } => {
-            writeln!(f, "Filter [{predicate}]")?;
-            write_relational_expression(input, f, depth + 1)
-        }
-        RelationalExpression::Project { input, items } => {
-            f.write_str("Project [")?;
-            write_list(items, f)?;
-            writeln!(f, "]")?;
-            write_relational_expression(input, f, depth + 1)
-        }
-        RelationalExpression::Join { kind, left, right, on } => {
-            writeln!(f, "Join [{kind} ON {on}]")?;
-            write_relational_expression(left, f, depth + 1)?;
-            writeln!(f)?;
-            write_relational_expression(right, f, depth + 1)
-        }
-        RelationalExpression::Aggregate { input, group_by, aggregates } => {
-            write_aggregate_header(group_by, aggregates, f)?;
-            write_relational_expression(input, f, depth + 1)
-        }
-        RelationalExpression::Distinct { input } => {
-            writeln!(f, "Distinct")?;
-            write_relational_expression(input, f, depth + 1)
-        }
+    let (header, children) = node_header_and_children(expr);
+    write!(f, "{:indent$}{header}", "", indent = depth * 2)?;
+    for child in children {
+        writeln!(f)?;
+        write_relational_expression(child, f, depth + 1)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
