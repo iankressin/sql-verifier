@@ -1,9 +1,119 @@
-use ir::{AggOp, AggregateExpression, ColumnRef, SqlType};
+use ir::{
+    AggOp, AggregateExpression, ColumnRef, JoinKind, ProjectionItem, RelationalExpression,
+    ScalarExpression, SqlType, TableName,
+};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
-use crate::logic::{expect_int_or_null, sym_is_not_distinct_from, try_and, z3_or, z3_sum_ints};
-use crate::sym::{SymCol, SymInt, SymRow, SymTable, SymVal};
+use crate::logic::{
+    eval_predicate, eval_scalar, expect_int_or_null, sym_is_not_distinct_from, try_and, z3_or,
+    z3_sum_ints,
+};
+use crate::sym::{SymCol, SymInputs, SymInt, SymRow, SymTable, SymVal, lookup_table};
+use crate::text_domain::TextDomain;
+
+pub(crate) fn encode_rel(
+    plan: &RelationalExpression,
+    inputs: &SymInputs,
+    text_domain: &TextDomain,
+) -> Result<SymTable> {
+    let encode_input = |input: &RelationalExpression| encode_rel(input, inputs, text_domain);
+    match plan {
+        RelationalExpression::Scan { table, alias } => {
+            Ok(encode_scan(lookup_table(inputs, table)?, alias.as_ref().unwrap_or(table)))
+        }
+        RelationalExpression::Filter { input, predicate } => encode_input(input)?
+            .rows
+            .into_iter()
+            .map(|row| {
+                let pred = eval_predicate(predicate, &row, text_domain)?;
+                Ok(SymRow { present: Bool::and(&[&row.present, &pred]), cols: row.cols })
+            })
+            .collect(),
+        RelationalExpression::Project { input, items } => encode_input(input)?
+            .rows
+            .into_iter()
+            .map(|row| {
+                let cols = items.iter().map(|item| project_item(item, &row, text_domain));
+                Ok(SymRow { cols: cols.collect::<Result<_>>()?, present: row.present })
+            })
+            .collect(),
+        RelationalExpression::Join { kind, left, right, on } => {
+            let left_table = encode_input(left)?;
+            encode_join(*kind, &left_table, &encode_input(right)?, on, text_domain)
+        }
+        RelationalExpression::Aggregate { input, group_by, aggregates } => {
+            encode_aggregate(&encode_input(input)?, group_by, aggregates)
+        }
+        RelationalExpression::Distinct { input } => encode_distinct(&encode_input(input)?),
+    }
+}
+
+fn encode_scan(base: &SymTable, qualifier: &TableName) -> SymTable {
+    let requalify = |col: &SymCol| SymCol { qualifier: Some(qualifier.clone()), ..col.clone() };
+    base.rows
+        .iter()
+        .map(|row| SymRow {
+            present: row.present.clone(),
+            cols: row.cols.iter().map(requalify).collect(),
+        })
+        .collect()
+}
+
+fn project_item(item: &ProjectionItem, row: &SymRow, text_domain: &TextDomain) -> Result<SymCol> {
+    let (ty, val) = match eval_scalar(&item.expr, row, text_domain)? {
+        val @ SymVal::Int(_) => (SqlType::Int, val),
+        val @ SymVal::Bool(_) => (SqlType::Bool, val),
+        val @ SymVal::Text(_) => (SqlType::Text, val),
+        // Bare untyped NULL in a projection defaults to nullable TEXT, matching IR validation.
+        SymVal::UntypedNull => (SqlType::Text, SymVal::null_of_type(SqlType::Text)),
+    };
+    Ok(SymCol { qualifier: None, name: item.alias.clone(), ty, val })
+}
+
+fn encode_join(
+    kind: JoinKind,
+    left: &SymTable,
+    right: &SymTable,
+    on: &ScalarExpression,
+    text_domain: &TextDomain,
+) -> Result<SymTable> {
+    let right_nulls = match kind {
+        JoinKind::Inner => None,
+        JoinKind::Left => {
+            Some(right.rows.first().map_or_else(Vec::new, |row| null_padded(&row.cols)))
+        }
+    };
+    let mut rows = Vec::new();
+    for l_row in &left.rows {
+        let mut match_conds = Vec::with_capacity(right.rows.len());
+        for r_row in &right.rows {
+            let cols = [l_row.cols.as_slice(), &r_row.cols].concat();
+            let probe = SymRow { present: Bool::from_bool(true), cols };
+            let cond = eval_predicate(on, &probe, text_domain)?;
+            let present = match kind {
+                JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, &cond]),
+                JoinKind::Left => {
+                    let matched = Bool::and(&[&r_row.present, &cond]);
+                    let present = Bool::and(&[&l_row.present, &matched]);
+                    match_conds.push(matched);
+                    present
+                }
+            };
+            rows.push(SymRow { present, cols: probe.cols });
+        }
+        if let Some(null_cols) = &right_nulls {
+            // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
+            let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
+            rows.push(SymRow { present, cols: [l_row.cols.as_slice(), null_cols].concat() });
+        }
+    }
+    Ok(SymTable { rows })
+}
+
+fn null_padded(cols: &[SymCol]) -> Vec<SymCol> {
+    cols.iter().map(|col| SymCol { val: SymVal::null_of_type(col.ty), ..col.clone() }).collect()
+}
 
 pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {
     let rows = &input.rows;

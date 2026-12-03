@@ -1,14 +1,10 @@
-use ir::{
-    Axiom, Catalog, ColumnName, ColumnRef, JoinKind, ProjectionItem, RelationalExpression,
-    ScalarExpression, SqlType, TableName, TableSchema,
-};
+use ir::{Axiom, Catalog, ColumnName, ColumnRef, Law, SqlType, TableName, TableSchema};
 use z3::ast::{Bool, Int};
 
-use crate::aggregate::{encode_aggregate, encode_distinct};
 use crate::error::Result;
-use crate::logic::{eval_predicate, eval_scalar, sym_is_not_distinct_from, try_and, try_or, z3_or};
+use crate::logic::{sym_is_not_distinct_from, try_and, try_or, z3_sum_ints};
+use crate::relational::sum_terms;
 use crate::sym::{Nullable, SymCol, SymInputs, SymRow, SymTable, SymVal, lookup_table};
-use crate::text_domain::TextDomain;
 
 pub(crate) fn alloc_input_tables(catalog: &Catalog, bound: usize) -> (SymInputs, Vec<Bool>) {
     let mut constraints = Vec::new();
@@ -107,7 +103,7 @@ fn encode_fk_row(
     Ok(child_active_non_null.implies(&any_parent))
 }
 
-pub(crate) fn keys_collide(
+fn keys_collide(
     row_a: &SymRow,
     row_b: &SymRow,
     columns: &[ColumnName],
@@ -128,107 +124,38 @@ pub(crate) fn keys_collide(
     }))
 }
 
-pub(crate) fn encode_rel(
-    plan: &RelationalExpression,
+pub(crate) fn encode_law_violation(
+    law: &Law,
     inputs: &SymInputs,
-    text_domain: &TextDomain,
-) -> Result<SymTable> {
-    let encode_input = |input: &RelationalExpression| encode_rel(input, inputs, text_domain);
-    match plan {
-        RelationalExpression::Scan { table, alias } => {
-            Ok(encode_scan(lookup_table(inputs, table)?, alias.as_ref().unwrap_or(table)))
+    output: &SymTable,
+) -> Result<Bool> {
+    match law {
+        Law::NotNull { column } => {
+            let col_ref = ColumnRef::unqualified(column.clone());
+            try_or(output.rows.iter().map(|row| {
+                Ok(Bool::and(&[&row.present, &row.resolve(&col_ref)?.val.is_null_bool()]))
+            }))
         }
-        RelationalExpression::Filter { input, predicate } => encode_input(input)?
-            .rows
-            .into_iter()
-            .map(|row| {
-                let pred = eval_predicate(predicate, &row, text_domain)?;
-                Ok(SymRow { present: Bool::and(&[&row.present, &pred]), cols: row.cols })
-            })
-            .collect(),
-        RelationalExpression::Project { input, items } => encode_input(input)?
-            .rows
-            .into_iter()
-            .map(|row| {
-                let cols = items.iter().map(|item| project_item(item, &row, text_domain));
-                Ok(SymRow { cols: cols.collect::<Result<_>>()?, present: row.present })
-            })
-            .collect(),
-        RelationalExpression::Join { kind, left, right, on } => {
-            let left_table = encode_input(left)?;
-            encode_join(*kind, &left_table, &encode_input(right)?, on, text_domain)
+        Law::Unique { columns, nulls_distinct } => {
+            try_or(output.row_pairs().map(|(row_a, row_b)| {
+                let collide = keys_collide(row_a, row_b, columns, *nulls_distinct)?;
+                Ok(Bool::and(&[&row_a.present, &row_b.present, &collide]))
+            }))
         }
-        RelationalExpression::Aggregate { input, group_by, aggregates } => {
-            encode_aggregate(&encode_input(input)?, group_by, aggregates)
-        }
-        RelationalExpression::Distinct { input } => encode_distinct(&encode_input(input)?),
-    }
-}
-
-fn encode_scan(base: &SymTable, qualifier: &TableName) -> SymTable {
-    let requalify = |col: &SymCol| SymCol { qualifier: Some(qualifier.clone()), ..col.clone() };
-    base.rows
-        .iter()
-        .map(|row| SymRow {
-            present: row.present.clone(),
-            cols: row.cols.iter().map(requalify).collect(),
-        })
-        .collect()
-}
-
-fn project_item(item: &ProjectionItem, row: &SymRow, text_domain: &TextDomain) -> Result<SymCol> {
-    let (ty, val) = match eval_scalar(&item.expr, row, text_domain)? {
-        val @ SymVal::Int(_) => (SqlType::Int, val),
-        val @ SymVal::Bool(_) => (SqlType::Bool, val),
-        val @ SymVal::Text(_) => (SqlType::Text, val),
-        // Bare untyped NULL in a projection defaults to nullable TEXT, matching IR validation.
-        SymVal::UntypedNull => (SqlType::Text, SymVal::null_of_type(SqlType::Text)),
-    };
-    Ok(SymCol { qualifier: None, name: item.alias.clone(), ty, val })
-}
-
-fn encode_join(
-    kind: JoinKind,
-    left: &SymTable,
-    right: &SymTable,
-    on: &ScalarExpression,
-    text_domain: &TextDomain,
-) -> Result<SymTable> {
-    let right_nulls = match kind {
-        JoinKind::Inner => None,
-        JoinKind::Left => {
-            Some(right.rows.first().map_or_else(Vec::new, |row| null_padded(&row.cols)))
-        }
-    };
-    let mut rows = Vec::new();
-    for l_row in &left.rows {
-        let mut match_conds = Vec::with_capacity(right.rows.len());
-        for r_row in &right.rows {
-            let cols = [l_row.cols.as_slice(), &r_row.cols].concat();
-            let probe = SymRow { present: Bool::from_bool(true), cols };
-            let cond = eval_predicate(on, &probe, text_domain)?;
-            let present = match kind {
-                JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, &cond]),
-                JoinKind::Left => {
-                    let matched = Bool::and(&[&r_row.present, &cond]);
-                    let present = Bool::and(&[&l_row.present, &matched]);
-                    match_conds.push(matched);
-                    present
-                }
-            };
-            rows.push(SymRow { present, cols: probe.cols });
-        }
-        if let Some(null_cols) = &right_nulls {
-            // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
-            let present = Bool::and(&[&l_row.present, &z3_or(&match_conds).not()]);
-            rows.push(SymRow { present, cols: [l_row.cols.as_slice(), null_cols].concat() });
+        Law::PreservesSum { input_table, input_column, output_column } => {
+            let in_total = coalesced_sum(lookup_table(inputs, input_table)?, input_column)?;
+            let out_total = coalesced_sum(output, output_column)?;
+            Ok(in_total.eq(&out_total).not())
         }
     }
-    Ok(SymTable { rows })
 }
 
-fn null_padded(cols: &[SymCol]) -> Vec<SymCol> {
-    cols.iter().map(|col| SymCol { val: SymVal::null_of_type(col.ty), ..col.clone() }).collect()
+// SQL SUM ignores NULLs; PreservesSum compares COALESCE(SUM(col), 0) across input and output.
+fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<Int> {
+    let presents: Vec<Bool> = table.rows.iter().map(|row| row.present.clone()).collect();
+    let col_ref = ColumnRef::unqualified(column.clone());
+    let (_, terms) = sum_terms(&table.rows, &presents, &col_ref)?;
+    Ok(z3_sum_ints(&terms))
 }
 
 #[cfg(test)]
@@ -243,7 +170,9 @@ mod tests {
 
     use crate::text_domain::TextDomain;
 
-    use super::{alloc_input_tables, encode_axioms, encode_rel, keys_collide};
+    use crate::relational::encode_rel;
+
+    use super::{alloc_input_tables, encode_axioms, keys_collide};
 
     fn sample_catalog() -> Catalog {
         let mut tables = BTreeMap::new();
@@ -359,6 +288,152 @@ mod tests {
             let s2 = Solver::new();
             s2.assert(&distinct);
             assert_eq!(s2.check(), SatResult::Unsat);
+        });
+    }
+}
+
+#[cfg(test)]
+mod law_tests {
+    use std::collections::BTreeMap;
+
+    use ir::{ColumnName, Law, SqlType, TableName};
+    use z3::ast::{Bool, Int};
+    use z3::{Config, SatResult, Solver};
+
+    use crate::error::SolverError;
+    use crate::sym::{SymCol, SymInt, SymRow, SymTable, SymText, SymVal};
+
+    use super::encode_law_violation;
+
+    fn int_row(present: bool, name: &str, value: Option<i64>) -> SymRow {
+        let sym_int = match value {
+            Some(v) => SymInt { is_null: Bool::from_bool(false), val: Int::from_i64(v) },
+            None => SymInt::null(),
+        };
+        SymRow {
+            present: Bool::from_bool(present),
+            cols: vec![SymCol {
+                qualifier: None,
+                name: ColumnName::new(name),
+                ty: SqlType::Int,
+                val: SymVal::Int(sym_int),
+            }],
+        }
+    }
+
+    fn preserves_sum_law() -> Law {
+        Law::PreservesSum {
+            input_table: TableName::new("orders"),
+            input_column: ColumnName::new("amount"),
+            output_column: ColumnName::new("amount"),
+        }
+    }
+
+    fn is_sat(formula: &Bool) -> bool {
+        let solver = Solver::new();
+        solver.assert(formula);
+        solver.check() == SatResult::Sat
+    }
+
+    #[test]
+    fn empty_tables_satisfy_not_null_unique_and_preserves_sum() {
+        z3::with_z3_config(&Config::new(), || {
+            let empty = SymTable { rows: Vec::new() };
+            let mut inputs = BTreeMap::new();
+            inputs.insert(TableName::new("orders"), empty.clone());
+
+            let not_null = encode_law_violation(
+                &Law::NotNull { column: ColumnName::new("id") },
+                &inputs,
+                &empty,
+            )
+            .expect("NotNull must encode");
+            assert!(!is_sat(&not_null));
+
+            let unique = encode_law_violation(
+                &Law::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: false },
+                &inputs,
+                &empty,
+            )
+            .expect("Unique must encode");
+            assert!(!is_sat(&unique));
+
+            let preserves_sum = encode_law_violation(&preserves_sum_law(), &inputs, &empty)
+                .expect("PreservesSum must encode");
+            assert!(!is_sat(&preserves_sum));
+        });
+    }
+
+    #[test]
+    fn preserves_sum_handles_nulls_and_detects_mismatches() {
+        z3::with_z3_config(&Config::new(), || {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(
+                TableName::new("orders"),
+                SymTable {
+                    rows: vec![
+                        int_row(true, "amount", Some(10)),
+                        int_row(true, "amount", None),
+                        int_row(false, "amount", Some(99)),
+                    ],
+                },
+            );
+
+            let matching_output = SymTable {
+                rows: vec![int_row(true, "amount", Some(4)), int_row(true, "amount", Some(6))],
+            };
+            let ok_violation =
+                encode_law_violation(&preserves_sum_law(), &inputs, &matching_output)
+                    .expect("matching PreservesSum must encode");
+            assert!(!is_sat(&ok_violation));
+
+            let all_null_input = BTreeMap::from([(
+                TableName::new("orders"),
+                SymTable { rows: vec![int_row(true, "amount", None)] },
+            )]);
+            let empty_output = SymTable { rows: Vec::new() };
+            let null_vs_empty =
+                encode_law_violation(&preserves_sum_law(), &all_null_input, &empty_output)
+                    .expect("all-null vs empty PreservesSum must encode");
+            assert!(!is_sat(&null_vs_empty));
+
+            let mismatched_output = SymTable { rows: vec![int_row(true, "amount", Some(9))] };
+            let bad_violation =
+                encode_law_violation(&preserves_sum_law(), &inputs, &mismatched_output)
+                    .expect("mismatched PreservesSum must encode");
+            assert!(is_sat(&bad_violation));
+        });
+    }
+
+    #[test]
+    fn preserves_sum_rejects_unknown_table_and_non_int_column() {
+        z3::with_z3_config(&Config::new(), || {
+            let empty_inputs = BTreeMap::new();
+            let empty_out = SymTable { rows: Vec::new() };
+            assert_eq!(
+                encode_law_violation(&preserves_sum_law(), &empty_inputs, &empty_out),
+                Err(SolverError::UnknownTable(TableName::new("orders")))
+            );
+
+            let text_table = SymTable {
+                rows: vec![SymRow {
+                    present: Bool::from_bool(true),
+                    cols: vec![SymCol {
+                        qualifier: None,
+                        name: ColumnName::new("amount"),
+                        ty: SqlType::Text,
+                        val: SymVal::Text(SymText::null()),
+                    }],
+                }],
+            };
+            let inputs = BTreeMap::from([(TableName::new("orders"), text_table)]);
+            assert_eq!(
+                encode_law_violation(&preserves_sum_law(), &inputs, &empty_out),
+                Err(SolverError::TypeMismatch {
+                    expected: String::from("INT"),
+                    actual: String::from("TEXT"),
+                })
+            );
         });
     }
 }

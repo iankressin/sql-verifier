@@ -3,12 +3,11 @@
 //!
 //! This crate never sees SQL text or TOML; it consumes only `ir` values.
 
-mod aggregate;
 mod encode;
 mod error;
 mod extract;
-mod law;
 mod logic;
+mod relational;
 mod sym;
 mod text_domain;
 
@@ -18,9 +17,9 @@ use ir::{
 };
 use z3::{Config, SatResult, Solver};
 
-use crate::encode::{alloc_input_tables, encode_axioms, encode_rel};
+use crate::encode::{alloc_input_tables, encode_axioms, encode_law_violation};
 use crate::extract::extract_counterexample;
-use crate::law::encode_law_violation;
+use crate::relational::encode_rel;
 use crate::sym::{SymInputs, SymTable};
 use crate::text_domain::TextDomain;
 
