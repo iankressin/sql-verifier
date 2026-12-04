@@ -1,6 +1,9 @@
 mod aggregate;
+mod cast;
+mod compare;
 mod expr;
 mod from;
+mod temporal;
 
 use sqlparser::ast::{
     Distinct, Expr, GroupByExpr, Ident, ObjectName, ObjectNamePart, Query, Select, SelectFlavor,
@@ -17,6 +20,7 @@ use sqlws_ir::{
 
 use crate::error::FrontendError;
 use crate::span::{TextSpan, from_sqlparser_span};
+use crate::temporal::{SessionSettings, TemporalError};
 
 use self::aggregate::SelectAggregates;
 use self::expr::unwrap_nested;
@@ -30,15 +34,21 @@ pub struct LoweredQuery {
     pub output_schema: OutputSchema,
 }
 
-/// Parses and lowers a single SQL `SELECT` statement into a validated relational IR plan.
+/// Parses and lowers a single SQL `SELECT` statement into a validated relational IR plan,
+/// reading date/time literals under the `session` settings.
 ///
 /// # Errors
 /// Returns [`FrontendError`] if the SQL fails to parse, is not exactly one supported `SELECT`
-/// statement, omits a required column alias, or fails IR plan validation.
-pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery, FrontendError> {
+/// statement, omits a required column alias, contains an invalid date/time literal, or fails IR
+/// plan validation.
+pub fn parse_and_lower_sql(
+    sql: &str,
+    catalog: &Catalog,
+    session: &SessionSettings,
+) -> Result<LoweredQuery, FrontendError> {
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
         .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
-    let lowerer = Lowerer { sql, catalog };
+    let lowerer = Lowerer { sql, catalog, session };
     match statements.as_slice() {
         [] => Err(FrontendError::EmptyQuery),
         [Statement::Query(query)] => lowerer.lower_query(query),
@@ -53,6 +63,7 @@ pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery,
 pub(super) struct Lowerer<'a> {
     sql: &'a str,
     pub(super) catalog: &'a Catalog,
+    session: &'a SessionSettings,
 }
 
 impl Lowerer<'_> {
@@ -82,6 +93,14 @@ impl Lowerer<'_> {
 
     pub(super) fn ir_error(&self, source: IrError, span: Span) -> FrontendError {
         FrontendError::Ir { source, span: self.span(span) }
+    }
+
+    pub(super) fn temporal_error(&self, source: TemporalError, span: Span) -> FrontendError {
+        FrontendError::InvalidTemporalLiteral { source, span: self.span(span) }
+    }
+
+    pub(super) fn static_scope(&self, plan: &RelationalExpression) -> OutputSchema {
+        validate_plan(self.catalog, plan).unwrap_or_default()
     }
 
     pub(super) fn reject_clauses<'c>(
@@ -155,12 +174,13 @@ impl Lowerer<'_> {
 
         // SQL logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
         let (mut input, tables) = self.lower_from(&select.from, select_span)?;
+        let scope = self.static_scope(&input);
         if let Some(predicate) = &select.selection {
-            let predicate = self.lower_row_expr(predicate)?;
+            let predicate = self.lower_row_expr(predicate, &scope)?;
             input = RelationalExpression::Filter { input: Box::new(input), predicate };
         }
         let mut aggs = SelectAggregates::new(self, &input, group_by, select_span)?;
-        let pending = self.lower_projection(&select.projection, &mut aggs)?;
+        let pending = self.lower_projection(&select.projection, &scope, &mut aggs)?;
         let (input, items) = if aggs.is_aggregate() {
             let items = self.collect_aggregate_items(pending)?;
             let input = aggs.finish(self, input, select_span)?;
@@ -261,19 +281,21 @@ impl Lowerer<'_> {
     fn lower_projection<'p>(
         &self,
         projection: &'p [SelectItem],
+        scope: &OutputSchema,
         aggs: &mut SelectAggregates,
     ) -> Result<Vec<PendingItem<'p>>> {
-        projection.iter().map(|item| self.lower_select_item(item, aggs)).collect()
+        projection.iter().map(|item| self.lower_select_item(item, scope, aggs)).collect()
     }
 
     fn lower_select_item<'p>(
         &self,
         item: &'p SelectItem,
+        scope: &OutputSchema,
         aggs: &mut SelectAggregates,
     ) -> Result<PendingItem<'p>> {
         match item {
             SelectItem::UnnamedExpr(expr) => {
-                let lowered = self.lower_select_expr(expr, aggs)?;
+                let lowered = self.lower_select_expr(expr, scope, aggs)?;
                 let alias = self.bare_column_alias(expr)?;
                 Ok(PendingItem::Projection(ProjectionItem { expr: lowered, alias }))
             }
@@ -282,7 +304,7 @@ impl Lowerer<'_> {
                 let lowered = if let Expr::Function(func) = unwrap_nested(expr) {
                     aggs.aggregate(self, func, Some(&alias))?
                 } else {
-                    self.lower_select_expr(expr, aggs)?
+                    self.lower_select_expr(expr, scope, aggs)?
                 };
                 Ok(PendingItem::Projection(ProjectionItem { expr: lowered, alias }))
             }
