@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlws_ir::{
     AggOp, AggregateExpression, BinaryOp, ColumnRef, JoinKind, Literal, ProjectionItem,
     RelationalExpression, ScalarExpression, TableName, UnaryOp,
@@ -33,21 +35,44 @@ enum SelectList<'a> {
     Aggregate { group_by: &'a [ColumnRef], aggregates: &'a [AggregateExpression] },
 }
 
-struct SqlRenderer {
+struct SqlRenderer<'a> {
     next_subquery: usize,
+    reserved_aliases: BTreeSet<&'a str>,
 }
 
 #[must_use]
 pub(crate) fn render_sql(plan: &RelationalExpression) -> String {
-    let mut renderer = SqlRenderer { next_subquery: 0 };
+    let mut reserved_aliases = BTreeSet::new();
+    collect_scan_aliases(plan, &mut reserved_aliases);
+    let mut renderer = SqlRenderer { next_subquery: 0, reserved_aliases };
     renderer.render_query(plan, SelectDistinct::All)
 }
 
-impl SqlRenderer {
+fn collect_scan_aliases<'a>(plan: &'a RelationalExpression, aliases: &mut BTreeSet<&'a str>) {
+    match plan {
+        RelationalExpression::Scan { table, alias } => {
+            aliases.insert(alias.as_ref().unwrap_or(table).as_str());
+        }
+        RelationalExpression::Filter { input, .. }
+        | RelationalExpression::Project { input, .. }
+        | RelationalExpression::Aggregate { input, .. }
+        | RelationalExpression::Distinct { input } => collect_scan_aliases(input, aliases),
+        RelationalExpression::Join { left, right, .. } => {
+            collect_scan_aliases(left, aliases);
+            collect_scan_aliases(right, aliases);
+        }
+    }
+}
+
+impl SqlRenderer<'_> {
     fn next_subquery_alias(&mut self) -> String {
-        let alias = format!("__sub{}", self.next_subquery);
-        self.next_subquery += 1;
-        alias
+        loop {
+            let candidate = format!("__sub{}", self.next_subquery);
+            self.next_subquery += 1;
+            if !self.reserved_aliases.contains(candidate.as_str()) {
+                return candidate;
+            }
+        }
     }
 
     fn render_query(&mut self, plan: &RelationalExpression, distinct: SelectDistinct) -> String {

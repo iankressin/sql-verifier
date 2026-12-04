@@ -204,31 +204,20 @@ fn duckdb_session_failed_second_row_preserves_previously_loaded_rows() {
     let mut session = DuckDbSession::open().expect("session must open");
     let cat = orders_payments_catalog();
     let sql = "SELECT id, amount FROM orders ORDER BY id ASC";
+    let payments_sql = "SELECT id, order_id FROM payments ORDER BY id ASC";
 
-    let initial = inputs([
-        (
-            "orders",
-            table_rows(
-                &["id", "amount"],
-                vec![
-                    row([CellValue::Int(1), CellValue::Int(10)]),
-                    row([CellValue::Int(2), CellValue::Int(20)]),
-                ],
-            ),
-        ),
-        (
-            "payments",
-            table_rows(&["id", "order_id"], vec![row([CellValue::Int(100), CellValue::Int(1)])]),
-        ),
-    ]);
-    let initial_expected = table_rows(
+    let initial_orders = table_rows(
         &["id", "amount"],
         vec![
             row([CellValue::Int(1), CellValue::Int(10)]),
             row([CellValue::Int(2), CellValue::Int(20)]),
         ],
     );
-    assert_eq!(session.execute_one(sql, &cat, &initial), Ok(initial_expected.clone()));
+    let initial_payments =
+        table_rows(&["id", "order_id"], vec![row([CellValue::Int(100), CellValue::Int(1)])]);
+    let initial =
+        inputs([("orders", initial_orders.clone()), ("payments", initial_payments.clone())]);
+    assert_eq!(session.execute_one(sql, &cat, &initial), Ok(initial_orders.clone()));
 
     let invalid_second_table_row = inputs([
         (
@@ -256,9 +245,14 @@ fn duckdb_session_failed_second_row_preserves_previously_loaded_rows() {
         }),
     );
 
-    assert_eq!(session.execute_one(sql, &cat, &initial), Ok(initial_expected));
-    assert_eq!(
-        session.execute_one("SELECT id, order_id FROM payments", &cat, &initial),
-        Ok(table_rows(&["id", "order_id"], vec![row([CellValue::Int(100), CellValue::Int(1)])])),
-    );
+    assert_eq!(session.query_current(sql), Ok(initial_orders));
+    assert_eq!(session.query_current(payments_sql), Ok(initial_payments));
+
+    let recovered_orders =
+        table_rows(&["id", "amount"], vec![row([CellValue::Int(3), CellValue::Int(30)])]);
+    let recovered_payments = table_rows(&["id", "order_id"], vec![]);
+    let recovered =
+        inputs([("orders", recovered_orders.clone()), ("payments", recovered_payments.clone())]);
+    assert_eq!(session.execute_one(sql, &cat, &recovered), Ok(recovered_orders));
+    assert_eq!(session.query_current(payments_sql), Ok(recovered_payments));
 }
