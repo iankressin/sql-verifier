@@ -48,7 +48,7 @@ deny = [
   { crate = "z3", wrappers = ["sqlws-solver"], reason = "Z3 must stay behind the solver boundary." },
   { crate = "clap", wrappers = ["sqlws"], reason = "Argument parsing belongs to the cli shell." },
   { crate = "comfy-table", wrappers = ["sqlws", "arrow-cast"], reason = "Terminal rendering belongs to the cli shell (arrow-cast is a transitive dev-dep of duckdb)." },
-  { crate = "miette", wrappers = ["sqlws-frontend", "sqlws"], reason = "Diagnostics rendering stays at the presentation edge." },
+  { crate = "miette", wrappers = ["sqlws"], reason = "Diagnostics rendering stays at the presentation edge." },
   { crate = "duckdb", wrappers = ["sqlws-solver"], reason = "The SQL oracle is a solver dev-dependency only (ADR 0003)." },
   { crate = "rusqlite", reason = "ADR 0003 superseded ADR 0002 and selected duckdb as the SQL oracle." },
 ]
