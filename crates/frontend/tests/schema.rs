@@ -438,7 +438,7 @@ fn session_reads_time_zone_and_date_order_settings() {
     for setting in ["+05:30", "America/Sao_Paulo"] {
         let input = with_session(&format!("[session]\ntime_zone = \"{setting}\""));
         let spec = parse_schema_toml(&input).expect("time zone settings are resolved lazily");
-        assert_eq!(spec.session().time_zone, SessionTimeZone::from_setting(setting));
+        assert_eq!(Some(spec.session().time_zone.clone()), SessionTimeZone::from_setting(setting));
         assert_eq!(spec.session().date_order, DateOrder::Mdy);
     }
 
@@ -458,6 +458,11 @@ fn session_rejects_invalid_values_with_spans() {
     let err = parse_schema_toml(&empty_zone).expect_err("empty time zone");
     assert!(err.to_string().contains("invalid time_zone"), "{err}");
     assert_eq!(span_text(&empty_zone, &err), "\"  \"");
+
+    let bad_offset = with_session("[session]\ntime_zone = \"+25:00\"");
+    let err = parse_schema_toml(&bad_offset).expect_err("offset beyond 15 hours");
+    assert!(err.to_string().contains("invalid time_zone \"+25:00\""), "{err}");
+    assert_eq!(span_text(&bad_offset, &err), "\"+25:00\"");
 
     let numeric_zone = with_session("[session]\ntime_zone = 5");
     let err = parse_schema_toml(&numeric_zone).expect_err("non-string time zone");

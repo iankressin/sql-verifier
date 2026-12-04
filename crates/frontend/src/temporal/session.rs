@@ -2,7 +2,7 @@ use sqlws_ir::temporal::MICROS_PER_SECOND;
 use sqlws_ir::{SqlType, Timestamp};
 
 use super::TemporalError;
-use super::zones::{self, OffsetError};
+use super::zones;
 
 /// `PostgreSQL` session settings that change how date/time literals are read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -88,17 +88,20 @@ impl SessionTimeZone {
     /// `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset east of UTC such as `+05:30`, or
     /// a zone name resolved only when a literal needs it.
     #[must_use]
-    pub fn from_setting(setting: &str) -> Self {
+    pub fn from_setting(setting: &str) -> Option<Self> {
         let trimmed = setting.trim();
         if zones::is_utc_zone_name(&trimmed.to_ascii_lowercase()) {
-            return Self::Fixed(UtcOffset::UTC);
+            return Some(Self::Fixed(UtcOffset::UTC));
         }
-        match zones::parse_numeric_offset(trimmed) {
-            Ok(seconds_east) => Self::Fixed(UtcOffset::from_seconds_east(seconds_east)),
-            Err(OffsetError::Malformed | OffsetError::OutOfRange) => {
-                Self::Named(trimmed.to_owned())
-            }
+        if trimmed.is_empty() {
+            return None;
         }
+        if !trimmed.starts_with(['+', '-']) {
+            return Some(Self::Named(trimmed.to_owned()));
+        }
+        let has_digits = trimmed.contains(|c: char| c.is_ascii_digit());
+        let seconds_east = zones::parse_numeric_offset(trimmed).ok().filter(|_| has_digits)?;
+        Some(Self::Fixed(UtcOffset::from_seconds_east(seconds_east)))
     }
 }
 
