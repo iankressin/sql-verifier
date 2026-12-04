@@ -107,12 +107,11 @@ where
     D: Deserializer<'de>,
 {
     let setting = String::deserialize(deserializer)?;
-    if setting.trim().is_empty() {
-        return Err(de::Error::custom(
-            "invalid time_zone \"\": expected \"UTC\", a UTC offset such as \"+05:30\", or a time zone name",
-        ));
-    }
-    Ok(SessionTimeZone::from_setting(&setting))
+    SessionTimeZone::from_setting(&setting).ok_or_else(|| {
+        de::Error::custom(format!(
+            "invalid time_zone \"{setting}\": expected \"UTC\", a UTC offset such as \"+05:30\", or a time zone name"
+        ))
+    })
 }
 
 fn deserialize_date_order<'de, D>(deserializer: D) -> Result<DateOrder, D::Error>

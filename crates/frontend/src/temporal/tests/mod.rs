@@ -193,20 +193,19 @@ fn session_time_zone_settings() {
     for utc in
         ["UTC", "utc", " GMT ", "Z", "Zulu", "Etc/UTC", "Etc/GMT", "Universal", "UCT", "Greenwich"]
     {
-        assert_eq!(SessionTimeZone::from_setting(utc), fixed(0), "{utc}");
+        assert_eq!(SessionTimeZone::from_setting(utc), Some(fixed(0)), "{utc}");
     }
-    assert_eq!(SessionTimeZone::from_setting("+05:30"), fixed(19_800));
-    assert_eq!(SessionTimeZone::from_setting("-08:00"), fixed(-28_800));
-    assert_eq!(SessionTimeZone::from_setting("-0330"), fixed(-12_600));
-    assert_eq!(SessionTimeZone::from_setting("+05:30:15"), fixed(19_815));
+    assert_eq!(SessionTimeZone::from_setting("+05:30"), Some(fixed(19_800)));
+    assert_eq!(SessionTimeZone::from_setting("-08:00"), Some(fixed(-28_800)));
+    assert_eq!(SessionTimeZone::from_setting("-0330"), Some(fixed(-12_600)));
+    assert_eq!(SessionTimeZone::from_setting("+05:30:15"), Some(fixed(19_815)));
     assert_eq!(
         SessionTimeZone::from_setting("America/Sao_Paulo"),
-        SessionTimeZone::Named("America/Sao_Paulo".to_owned())
+        Some(SessionTimeZone::Named("America/Sao_Paulo".to_owned()))
     );
-    assert_eq!(
-        SessionTimeZone::from_setting("+25:00"),
-        SessionTimeZone::Named("+25:00".to_owned())
-    );
+    for invalid in ["+25:00", "-5:3x", "+", "", "   "] {
+        assert_eq!(SessionTimeZone::from_setting(invalid), None, "{invalid:?}");
+    }
 }
 
 #[test]
