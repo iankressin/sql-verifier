@@ -4,6 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/../introspect.sql"
 sqlws_bin="${SQLWS:-sqlws}"
+temporal="${SQLWS_TEMPORAL:-1}"
 images=("$@")
 if [[ ${#images[@]} -eq 0 ]]; then
   images=(postgres:14-alpine postgres:16 postgres:18)
@@ -13,8 +14,15 @@ failures=0
 fail() { echo "  FAIL $1"; failures=$((failures + 1)); }
 pass() { echo "  ok   $1"; }
 
+without_temporal() {
+  local out="${1%.toml}.pre-temporal.toml"
+  sed -E -e 's/type = "(date|timestamp|timestamptz)"/type = "text"/' "$1" >"$out"
+  echo "$out"
+}
+
 expect_exit() {
   local label="$1" expected="$2" schema="$3" query="$4" actual=0
+  if [[ $temporal == 0 ]]; then schema="$(without_temporal "$schema")"; fi
   "$sqlws_bin" check --schema "$schema" "$query" >/dev/null 2>&1 || actual=$?
   if [[ $actual -eq $expected ]]; then pass "$label"; else fail "$label: sqlws exit $actual, expected $expected"; fi
 }
@@ -82,12 +90,17 @@ for image in "${images[@]}"; do
   psql "$url" -X -f "$script" -o "$schema"
 
   sound=("$here"/cases/sound-*.sql)
+  precise=("$here"/cases/precise-*.sql)
   if [[ $major -ge 18 ]]; then sound+=("$here"/cases/pg18-sound-*.sql); fi
+  if [[ $temporal != 0 ]]; then
+    sound+=("$here"/cases/temporal-sound-*.sql)
+    precise+=("$here"/cases/temporal-precise-*.sql)
+  fi
   for query in "${sound[@]}"; do
     expect_database "$(basename "$query") breaks on real rows" t "$query"
     expect_exit "$(basename "$query") reports a counterexample" 1 "$schema" "$query"
   done
-  for query in "$here"/cases/precise-*.sql; do
+  for query in "${precise[@]}"; do
     if [[ $(basename "$query") == precise-nulls-not-distinct.sql && $major -lt 15 ]]; then continue; fi
     expect_database "$(basename "$query") holds on real rows" f "$query"
     expect_exit "$(basename "$query") is proven" 0 "$schema" "$query"
@@ -98,7 +111,17 @@ for image in "${images[@]}"; do
   expect_note "composite foreign key is reported" 'shipments: foreign key .* spans several columns' "$schema"
   expect_note "NOT VALID foreign key is reported" 'shipments: foreign key "shipments_warehouse_fk" is NOT VALID' "$schema"
   expect_note "inheritance parent is reported" 'vehicles: has child tables' "$schema"
-  expect_note "opaque column carries its real type" 'name = "created_at", type = "text", nullable = false }, # timestamp with time zone' "$schema"
+  expect_note "opaque column carries its real type" 'name = "id", type = "text", nullable = false }, # uuid$' "$schema"
+  for column in created_at:timestamptz happened_on:date open_time:timestamptz close_time:timestamptz \
+    local_open:timestamp local_close:timestamp listed_on:date settles_on:date last_tick:timestamptz; do
+    expect_note "${column%%:*} is written as ${column#*:}" "name = \"${column%%:*}\", type = \"${column#*:}\", nullable = (true|false) },\$" "$schema"
+  done
+  expect_note "timestamptz array stays opaque" 'name = "ticks", type = "text", nullable = true }, # timestamp with time zone\[\]$' "$schema"
+  expect_note "domain over a timestamptz array stays opaque" 'name = "tick_batch", type = "text", nullable = true }, # tick_list$' "$schema"
+  expect_note "time stays opaque" 'name = "open_clock", type = "text", nullable = true }, # time without time zone$' "$schema"
+  expect_note "interval stays opaque" 'name = "bar_length", type = "text", nullable = true }, # interval$' "$schema"
+  expect_note "foreign key from date to timestamp is reported" 'candles: foreign key "candles_trade_day_fkey" joins columns that map to different sqlws types' "$schema"
+  expect_note "foreign key through a date domain is written" '^child_column = "listed_on"$' "$schema"
   if [[ $major -ge 18 ]]; then
     expect_note "NOT ENFORCED foreign key is reported" 'refunds: foreign key "refunds_order_fk" is NOT ENFORCED' "$schema"
     expect_note "NOT VALID not-null is reported" 'refunds: NOT NULL on "reason" is NOT VALID' "$schema"
