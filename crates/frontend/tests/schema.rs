@@ -1,8 +1,8 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 
-use miette::NarratableReportHandler;
-use sqlws_frontend::error::{ErrorSource, FrontendError};
-use sqlws_frontend::schema::{SchemaSpec, parse_schema_toml};
+use sqlws_frontend::{FrontendError, parse_schema_toml};
 use sqlws_ir::{
     Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, SqlType, TableName, TableSchema,
 };
@@ -15,10 +15,8 @@ fn table(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
     (TableName::new(name), TableSchema { columns })
 }
 
-#[cfg(test)]
 fn assert_toml_parse_error_with_span(input: &str, expected_fragment: &str) {
     let err = parse_schema_toml(input).expect_err("invalid schema TOML should fail");
-    assert_eq!(err.error_source(), ErrorSource::Schema);
     let FrontendError::TomlParse { message, span } = err else {
         panic!("expected FrontendError::TomlParse, got {err:?}");
     };
@@ -70,45 +68,44 @@ parent_column = "id"
 fn parses_valid_multi_table_schema_with_all_types_and_axioms() {
     let actual =
         parse_schema_toml(MULTI_TABLE_SCHEMA_TOML).expect("valid multi-table schema should parse");
-    let expected = SchemaSpec {
-        catalog: Catalog {
-            tables: BTreeMap::from([
-                table(
-                    "users",
-                    vec![
-                        col("id", SqlType::Int, false),
-                        col("email", SqlType::Text, false),
-                        col("active", SqlType::Bool, true),
-                    ],
-                ),
-                table(
-                    "orders",
-                    vec![
-                        col("id", SqlType::Int, false),
-                        col("user_id", SqlType::Int, false),
-                        col("note", SqlType::Text, true),
-                    ],
-                ),
-            ]),
-        },
-        axioms: vec![
-            Axiom::Unique {
-                table: TableName::new("users"),
-                columns: vec![ColumnName::new("email")],
-                nulls_distinct: true,
-            },
-            Axiom::NotNull { table: TableName::new("users"), column: ColumnName::new("id") },
-            Axiom::ForeignKey {
-                child_table: TableName::new("orders"),
-                child_column: ColumnName::new("user_id"),
-                parent_table: TableName::new("users"),
-                parent_column: ColumnName::new("id"),
-            },
-        ],
-        default_max_bound: 5,
+    let expected_catalog = Catalog {
+        tables: BTreeMap::from([
+            table(
+                "users",
+                vec![
+                    col("id", SqlType::Int, false),
+                    col("email", SqlType::Text, false),
+                    col("active", SqlType::Bool, true),
+                ],
+            ),
+            table(
+                "orders",
+                vec![
+                    col("id", SqlType::Int, false),
+                    col("user_id", SqlType::Int, false),
+                    col("note", SqlType::Text, true),
+                ],
+            ),
+        ]),
     };
+    let expected_axioms = vec![
+        Axiom::Unique {
+            table: TableName::new("users"),
+            columns: vec![ColumnName::new("email")],
+            nulls_distinct: true,
+        },
+        Axiom::NotNull { table: TableName::new("users"), column: ColumnName::new("id") },
+        Axiom::ForeignKey {
+            child_table: TableName::new("orders"),
+            child_column: ColumnName::new("user_id"),
+            parent_table: TableName::new("users"),
+            parent_column: ColumnName::new("id"),
+        },
+    ];
 
-    assert_eq!(actual, expected);
+    assert_eq!(actual.catalog(), &expected_catalog);
+    assert_eq!(actual.axioms(), expected_axioms.as_slice());
+    assert_eq!(actual.default_max_bound().get(), 5);
 }
 
 #[test]
@@ -119,9 +116,9 @@ name = "items"
 columns = [{ name = "id", type = "int" }]
 "#;
     let minimal_spec = parse_schema_toml(minimal).expect("minimal schema should parse");
-    assert_eq!(minimal_spec.default_max_bound, 3);
-    assert!(minimal_spec.axioms.is_empty());
-    let items = minimal_spec.catalog.table(&TableName::new("items")).expect("items table exists");
+    assert_eq!(minimal_spec.default_max_bound().get(), 3);
+    assert!(minimal_spec.axioms().is_empty());
+    let items = minimal_spec.catalog().table(&TableName::new("items")).expect("items table exists");
     assert_eq!(items.columns, vec![col("id", SqlType::Int, true)]);
 
     let with_unique = r#"
@@ -136,8 +133,8 @@ columns = ["id"]
 "#;
     let unique_spec = parse_schema_toml(with_unique).expect("unique axiom default should parse");
     assert_eq!(
-        unique_spec.axioms,
-        vec![Axiom::Unique {
+        unique_spec.axioms(),
+        &[Axiom::Unique {
             table: TableName::new("items"),
             columns: vec![ColumnName::new("id")],
             nulls_distinct: false,
@@ -200,11 +197,7 @@ extra_axiom_key = true
 fn rejects_zero_max_bound_before_empty_catalog() {
     let empty_with_zero = "max_bound = 0";
     let err = parse_schema_toml(empty_with_zero).expect_err("max_bound = 0 should fail");
-    assert_eq!(
-        err,
-        FrontendError::InvalidBound { max_bound: 0, source: ErrorSource::Schema, span: None }
-    );
-    assert_eq!(err.error_source(), ErrorSource::Schema);
+    assert_eq!(err, FrontendError::InvalidBound { max_bound: 0, span: None });
     assert_eq!(err.span(), None);
 
     let nonempty_with_zero = r#"
@@ -216,7 +209,7 @@ columns = [{ name = "id", type = "int" }]
 "#;
     assert_eq!(
         parse_schema_toml(nonempty_with_zero),
-        Err(FrontendError::InvalidBound { max_bound: 0, source: ErrorSource::Schema, span: None })
+        Err(FrontendError::InvalidBound { max_bound: 0, span: None })
     );
 }
 
@@ -252,7 +245,10 @@ columns = [
 "#;
     assert_eq!(
         parse_schema_toml(dup_column),
-        Err(FrontendError::SchemaIr(IrError::DuplicateColumnName(ColumnName::new("id"))))
+        Err(FrontendError::Ir {
+            source: IrError::DuplicateColumnName(ColumnName::new("id")),
+            span: None,
+        })
     );
 }
 
@@ -270,7 +266,10 @@ column = "id"
 "#;
     assert_eq!(
         parse_schema_toml(missing_table),
-        Err(FrontendError::SchemaIr(IrError::UnknownTable(TableName::new("missing"))))
+        Err(FrontendError::Ir {
+            source: IrError::UnknownTable(TableName::new("missing")),
+            span: None,
+        })
     );
 
     let missing_column = r#"
@@ -285,10 +284,13 @@ column = "missing"
 "#;
     assert_eq!(
         parse_schema_toml(missing_column),
-        Err(FrontendError::SchemaIr(IrError::UnknownColumn(ColumnRef::qualified(
-            TableName::new("users"),
-            ColumnName::new("missing"),
-        ))))
+        Err(FrontendError::Ir {
+            source: IrError::UnknownColumn(ColumnRef::qualified(
+                TableName::new("users"),
+                ColumnName::new("missing"),
+            )),
+            span: None,
+        })
     );
 }
 
@@ -312,10 +314,10 @@ parent_column = "id"
 "#;
     assert_eq!(
         parse_schema_toml(input),
-        Err(FrontendError::SchemaIr(IrError::ForeignKeyTypeMismatch {
-            child: SqlType::Text,
-            parent: SqlType::Int,
-        }))
+        Err(FrontendError::Ir {
+            source: IrError::ForeignKeyTypeMismatch { child: SqlType::Text, parent: SqlType::Int },
+            span: None,
+        })
     );
 }
 
@@ -333,7 +335,7 @@ columns = []
 "#;
     assert_eq!(
         parse_schema_toml(empty_cols),
-        Err(FrontendError::SchemaIr(IrError::EmptyUniqueColumns))
+        Err(FrontendError::Ir { source: IrError::EmptyUniqueColumns, span: None })
     );
 
     let dup_cols = r#"
@@ -348,12 +350,15 @@ columns = ["id", "id"]
 "#;
     assert_eq!(
         parse_schema_toml(dup_cols),
-        Err(FrontendError::SchemaIr(IrError::DuplicateColumnName(ColumnName::new("id"))))
+        Err(FrontendError::Ir {
+            source: IrError::DuplicateColumnName(ColumnName::new("id")),
+            span: None,
+        })
     );
 }
 
 #[test]
-fn renders_miette_report_for_spanned_and_unspanned_schema_errors() {
+fn attaches_span_to_toml_errors_and_none_to_empty_catalog() {
     let input = r#"
 [[tables]]
 name = "users"
@@ -365,29 +370,8 @@ column = "id"
 "#;
     let spanned_err = parse_schema_toml(input).expect_err("legacy laws should fail");
     let expected_span = spanned_err.span().expect("TOML error should have a span");
-    let report = spanned_err.into_miette_report("schema.toml", input);
-
-    assert!(report.to_string().contains("TOML parse error"));
-    assert!(report.source_code().is_some());
-    let labels: Vec<_> = report.labels().expect("spanned report should have labels").collect();
-    assert_eq!(labels.len(), 1);
-    assert_eq!(labels[0].offset(), expected_span.offset);
-    assert_eq!(labels[0].len(), expected_span.len);
-
-    let mut rendered = String::new();
-    NarratableReportHandler::new()
-        .render_report(&mut rendered, &*report)
-        .expect("narratable handler should render spanned report");
-    assert!(rendered.contains("schema.toml"));
-    assert!(rendered.contains("Begin snippet for schema.toml"));
+    assert_eq!(&input[expected_span.offset..expected_span.offset + expected_span.len], "laws");
 
     let unspanned_err = parse_schema_toml("").expect_err("empty schema should fail");
-    let unspanned_report = unspanned_err.into_miette_report("empty.toml", "");
-    assert_eq!(unspanned_report.labels().map_or(0, Iterator::count), 0);
-    let mut unspanned_rendered = String::new();
-    NarratableReportHandler::new()
-        .render_report(&mut unspanned_rendered, &*unspanned_report)
-        .expect("narratable handler should render unspanned report");
-    assert!(unspanned_rendered.contains("at least one table"));
-    assert!(!unspanned_rendered.contains("Begin snippet"));
+    assert_eq!(unspanned_err.span(), None);
 }

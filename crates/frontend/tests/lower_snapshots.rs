@@ -1,13 +1,12 @@
-use sqlparser::tokenizer::{Location, Span};
-use sqlws_frontend::span::from_sqlparser_span;
+#![cfg(test)]
+
 use sqlws_frontend::{
-    ErrorSource, FrontendError, LoweredQuery, PreparedQuery, QueryDirectives, SchemaSpec,
-    SpannedLaw, TextSpan, parse_and_lower_sql, parse_schema_toml, parse_sql_directives,
-    prepare_query,
+    FrontendError, LoweredQuery, PreparedQuery, QueryDirectives, SchemaSpec, SpannedLaw, TextSpan,
+    parse_and_lower_sql, parse_schema_toml, parse_sql_directives, prepare_query,
 };
 use sqlws_ir::{
     AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, Law, OutputColumn,
-    ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName,
+    ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName, VerificationBound,
 };
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
@@ -73,21 +72,18 @@ parent_table = "customers"
 parent_column = "customer_id"
 "#;
 
-#[cfg(test)]
 fn sample_schema() -> SchemaSpec {
     parse_schema_toml(SAMPLE_SCHEMA_TOML).expect("sample schema should parse")
 }
 
-#[cfg(test)]
 fn lower_ok(sql: &str) -> LoweredQuery {
     let schema = sample_schema();
-    parse_and_lower_sql(sql, &schema.catalog).expect("query should parse and lower")
+    parse_and_lower_sql(sql, schema.catalog()).expect("query should parse and lower")
 }
 
-#[cfg(test)]
 fn lower_err(sql: &str) -> FrontendError {
     let schema = sample_schema();
-    parse_and_lower_sql(sql, &schema.catalog).expect_err("query should fail lowering")
+    parse_and_lower_sql(sql, schema.catalog()).expect_err("query should fail lowering")
 }
 
 fn schema_summary(columns: &[OutputColumn]) -> Vec<(&str, SqlType, bool)> {
@@ -108,10 +104,8 @@ fn assert_spanned_laws_in_bounds(sql: &str, laws: &[SpannedLaw]) {
     }
 }
 
-#[cfg(test)]
 fn assert_unsupported_with_span(sql: &str) {
     let err = lower_err(sql);
-    assert_eq!(err.error_source(), ErrorSource::Query);
     let FrontendError::UnsupportedConstruct { span, .. } = err else {
         panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
     };
@@ -120,10 +114,8 @@ fn assert_unsupported_with_span(sql: &str) {
     assert_span_in_bounds(sql, text_span);
 }
 
-#[cfg(test)]
 fn assert_missing_alias_with_span(sql: &str) {
     let err = lower_err(sql);
-    assert_eq!(err.error_source(), ErrorSource::Query);
     let FrontendError::MissingAlias { span, .. } = err else {
         panic!("expected MissingAlias for `{sql}`, got {err:?}");
     };
@@ -315,15 +307,15 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
     );
 
     let directives: QueryDirectives = parse_sql_directives(sql).expect("directives should parse");
-    assert_eq!(directives.bound_override.map(|(bound, _)| bound), Some(4));
+    assert_eq!(directives.bound_override.map(|(bound, _)| bound.get()), Some(4));
     assert_eq!(directives.laws.len(), 3);
     assert_spanned_laws_in_bounds(sql, &directives.laws);
 
     let prepared: PreparedQuery = prepare_query(sql, &schema, None).expect("query should prepare");
     insta::assert_snapshot!(format!("{}", prepared.plan));
     assert_eq!(prepared.spec.max_bound.get(), 4);
-    assert_eq!(prepared.spec.catalog, schema.catalog);
-    assert_eq!(prepared.spec.axioms, schema.axioms);
+    assert_eq!(&prepared.spec.catalog, schema.catalog());
+    assert_eq!(prepared.spec.axioms.as_slice(), schema.axioms());
     assert_eq!(
         prepared.spec.laws,
         vec![
@@ -345,8 +337,20 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
         ]
     );
 
-    let overridden = prepare_query(sql, &schema, Some(6)).expect("cli override should prepare");
+    let cli_bound = VerificationBound::new(6).expect("non-zero bound");
+    let overridden =
+        prepare_query(sql, &schema, Some(cli_bound)).expect("cli override should prepare");
     assert_eq!(overridden.spec.max_bound.get(), 6);
+}
+
+#[test]
+fn parenthesized_aliased_aggregate_uses_explicit_item_alias() {
+    let lowered = lower_ok("SELECT (SUM(amount)) AS total FROM orders");
+    assert_eq!(
+        format!("{}", lowered.plan),
+        "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    Scan orders"
+    );
+    assert_eq!(schema_summary(&lowered.output_schema.columns), vec![("total", SqlType::Int, true)]);
 }
 
 #[test]
@@ -421,20 +425,39 @@ fn rejects_window_function_over() {
 }
 
 #[test]
-fn rejects_unsupported_scalar_function_with_function_span() {
-    let sql = "SELECT order_id, LOWER(note) AS lower_note FROM orders";
-    let err = lower_err(sql);
-    let FrontendError::UnsupportedConstruct { construct, span } = err else {
-        panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
-    };
-    assert!(construct.contains("LOWER"), "unexpected construct `{construct}`");
-    let text_span = span.expect("expected non-empty span for unsupported function");
-    assert_span_in_bounds(sql, text_span);
-    assert!(
-        sql[text_span.offset..text_span.offset + text_span.len].starts_with("LOWER(note"),
-        "expected span to point at LOWER(note), got `{}`",
-        &sql[text_span.offset..text_span.offset + text_span.len]
-    );
+fn rejects_unsupported_functions_uniformly_in_select_and_row_clauses() {
+    let select_cases = [
+        "SELECT order_id, LOWER(note) AS lower_note FROM orders",
+        "SELECT order_id, LOWER(note) AS lower_note FROM orders GROUP BY order_id",
+    ];
+    for sql in select_cases {
+        let err = lower_err(sql);
+        let FrontendError::UnsupportedConstruct { construct, span } = err else {
+            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
+        };
+        assert_eq!(construct, "function `LOWER` (only COUNT and SUM are supported)");
+        let text_span = span.expect("expected non-empty span for unsupported function");
+        assert_span_in_bounds(sql, text_span);
+        assert!(
+            sql[text_span.offset..text_span.offset + text_span.len].starts_with("LOWER(note"),
+            "expected span to point at LOWER(note), got `{}`",
+            &sql[text_span.offset..text_span.offset + text_span.len]
+        );
+    }
+
+    let row_cases = [
+        "SELECT order_id FROM orders WHERE LOWER(note) = 'x'",
+        "SELECT o.order_id FROM orders o LEFT JOIN payments p ON COUNT(*) > 0",
+    ];
+    for sql in row_cases {
+        let err = lower_err(sql);
+        let FrontendError::UnsupportedConstruct { construct, span } = err else {
+            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
+        };
+        assert!(construct.contains("outside SELECT"), "unexpected construct `{construct}`");
+        let text_span = span.expect("expected non-empty span for function outside SELECT");
+        assert_span_in_bounds(sql, text_span);
+    }
 }
 
 #[test]
@@ -482,9 +505,8 @@ fn rejects_missing_alias_for_aggregate_and_expression() {
 fn rejects_ambiguous_unqualified_column() {
     let sql = "SELECT order_id FROM orders o LEFT JOIN payments p ON o.order_id = p.order_id";
     let err = lower_err(sql);
-    assert_eq!(err.error_source(), ErrorSource::Query);
-    let FrontendError::SpannedIr { source, span } = err else {
-        panic!("expected SpannedIr, got {err:?}");
+    let FrontendError::Ir { source, span } = err else {
+        panic!("expected Ir, got {err:?}");
     };
     assert_eq!(source, IrError::AmbiguousColumn(ColumnName::new("order_id")));
     if let Some(text_span) = span {
@@ -496,7 +518,6 @@ fn rejects_ambiguous_unqualified_column() {
 fn rejects_multiple_statements() {
     let sql = "SELECT order_id FROM orders; SELECT payment_id FROM payments";
     let err = lower_err(sql);
-    assert_eq!(err.error_source(), ErrorSource::Query);
     let FrontendError::MultipleStatements { count, span } = err else {
         panic!("expected MultipleStatements, got {err:?}");
     };
@@ -510,7 +531,6 @@ fn rejects_multiple_statements() {
 fn rejects_empty_query() {
     for sql in ["", "   \n\t  ", "-- comment only\n"] {
         let err = lower_err(sql);
-        assert_eq!(err.error_source(), ErrorSource::Query);
         assert_eq!(err, FrontendError::EmptyQuery);
     }
 }
@@ -572,7 +592,7 @@ fn lowers_identifier_casing_group_by_without_aggs_and_alias_collision() {
         "[[tables]]\nname = \"Orders\"\ncolumns = [{ name = \"OrderId\", type = \"int\", nullable = false }]\n",
     )
     .expect("cased schema should parse");
-    let quoted = parse_and_lower_sql(r#"SELECT "OrderId" FROM "Orders""#, &cased_schema.catalog)
+    let quoted = parse_and_lower_sql(r#"SELECT "OrderId" FROM "Orders""#, cased_schema.catalog())
         .expect("quoted identifiers should preserve exact case");
     assert_eq!(
         schema_summary(&quoted.output_schema.columns),
@@ -587,8 +607,8 @@ fn lowers_identifier_casing_group_by_without_aggs_and_alias_collision() {
 fn rejects_unaliased_self_join_duplicate_table_scope() {
     let sql = "SELECT order_id FROM orders LEFT JOIN orders ON orders.order_id = orders.order_id";
     let err = lower_err(sql);
-    let FrontendError::SpannedIr { source, span } = err else {
-        panic!("expected SpannedIr, got {err:?}");
+    let FrontendError::Ir { source, span } = err else {
+        panic!("expected Ir, got {err:?}");
     };
     assert_eq!(source, IrError::DuplicateTableScope(TableName::new("orders")));
     let text_span = span.expect("expected span on duplicate table scope");
@@ -603,7 +623,6 @@ fn rejects_integer_literal_overflow() {
     ];
     for (sql, digits) in cases {
         let err = lower_err(sql);
-        assert_eq!(err.error_source(), ErrorSource::Query);
         let FrontendError::InvalidIntegerLiteral { raw, span } = err else {
             panic!("expected InvalidIntegerLiteral for `{sql}`, got {err:?}");
         };
@@ -621,22 +640,28 @@ fn rejects_wildcard_in_aggregate_query() {
         "SELECT o.*, SUM(p.amount) AS total FROM orders o \
          LEFT JOIN payments p ON o.order_id = p.order_id GROUP BY o.order_id",
     );
+
+    let ghost_sql = "SELECT ghost.*, COUNT(*) AS cnt FROM orders";
+    let FrontendError::UnsupportedConstruct { construct, span } = lower_err(ghost_sql) else {
+        panic!("expected UnsupportedConstruct for `{ghost_sql}`");
+    };
+    assert_eq!(construct, "wildcard in aggregate query");
+    let text_span = span.expect("expected span on wildcard in aggregate query");
+    assert_eq!(&ghost_sql[text_span.offset..text_span.offset + text_span.len], "ghost.*");
 }
 
 #[test]
 fn rejects_unknown_table_in_qualified_wildcard() {
     let sql = "SELECT ghost.* FROM orders";
     let err = lower_err(sql);
-    assert_eq!(err.error_source(), ErrorSource::Query);
-    let FrontendError::SpannedIr { source, span } = err else {
-        panic!("expected SpannedIr, got {err:?}");
+    let FrontendError::Ir { source, span } = err else {
+        panic!("expected Ir, got {err:?}");
     };
     assert_eq!(source, IrError::UnknownTable(TableName::new("ghost")));
     let text_span = span.expect("expected non-empty span for unknown table wildcard");
     assert!(text_span.len > 0);
     assert_span_in_bounds(sql, text_span);
 }
-
 const SHARED_ID_SCHEMA_TOML: &str = r#"
 [[tables]]
 name = "orders"
@@ -661,7 +686,7 @@ fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
                FROM orders o \
                LEFT JOIN customers c ON o.customer_id = c.id \
                GROUP BY o.id, c.id";
-    let lowered = parse_and_lower_sql(sql, &schema.catalog).expect("query should parse and lower");
+    let lowered = parse_and_lower_sql(sql, schema.catalog()).expect("query should parse and lower");
 
     let qref = |t: &str, c: &str| ColumnRef::qualified(TableName::new(t), ColumnName::new(c));
     let uref = |c: &str| ColumnRef::unqualified(ColumnName::new(c));
@@ -706,53 +731,5 @@ fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
             ("row_count", SqlType::Int, false),
             ("total_amount", SqlType::Int, true),
         ]
-    );
-}
-
-#[test]
-fn from_sqlparser_span_handles_multiline_and_multibyte_utf8() {
-    let sql = "SELECT note\nFROM orders\nWHERE note = 'café' AND amount > 0";
-
-    let cafe_span = from_sqlparser_span(sql, Span::new(Location::new(3, 14), Location::new(3, 20)))
-        .expect("utf8 literal span should resolve");
-    assert_eq!(cafe_span, TextSpan { offset: 37, len: 7 });
-    assert_eq!(&sql[cafe_span.offset..cafe_span.offset + cafe_span.len], "'café'");
-
-    let amount_span =
-        from_sqlparser_span(sql, Span::new(Location::new(3, 25), Location::new(3, 31)))
-            .expect("identifier after multibyte char should resolve");
-    assert_eq!(amount_span, TextSpan { offset: 49, len: 6 });
-    assert_eq!(&sql[amount_span.offset..amount_span.offset + amount_span.len], "amount");
-
-    let eof_span = from_sqlparser_span(sql, Span::new(Location::new(3, 34), Location::new(3, 35)))
-        .expect("token at eof without trailing newline should resolve");
-    assert_eq!(eof_span, TextSpan { offset: 58, len: 1 });
-    assert_eq!(&sql[eof_span.offset..eof_span.offset + eof_span.len], "0");
-
-    assert_eq!(from_sqlparser_span(sql, Span::empty()), None);
-}
-
-#[test]
-fn from_sqlparser_span_handles_crlf_and_multiline_spans() {
-    let sql = "SELECT order_id\r\nFROM orders\r\nWHERE note = 'café'\r\n";
-
-    let orders_span =
-        from_sqlparser_span(sql, Span::new(Location::new(2, 6), Location::new(2, 12)))
-            .expect("crlf line 2 span should resolve");
-    assert_eq!(orders_span, TextSpan { offset: 22, len: 6 });
-    assert_eq!(&sql[orders_span.offset..orders_span.offset + orders_span.len], "orders");
-
-    let cafe_span = from_sqlparser_span(sql, Span::new(Location::new(3, 14), Location::new(3, 20)))
-        .expect("crlf line 3 utf8 span should resolve");
-    assert_eq!(cafe_span, TextSpan { offset: 43, len: 7 });
-    assert_eq!(&sql[cafe_span.offset..cafe_span.offset + cafe_span.len], "'café'");
-
-    let multiline_span =
-        from_sqlparser_span(sql, Span::new(Location::new(2, 6), Location::new(3, 20)))
-            .expect("multiline crlf span should resolve");
-    assert_eq!(multiline_span, TextSpan { offset: 22, len: 28 });
-    assert_eq!(
-        &sql[multiline_span.offset..multiline_span.offset + multiline_span.len],
-        "orders\r\nWHERE note = 'café'"
     );
 }

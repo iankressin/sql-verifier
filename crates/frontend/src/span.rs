@@ -1,7 +1,6 @@
 use std::iter;
 use std::ops::Range;
 
-use miette::SourceSpan;
 use sqlparser::tokenizer::{Location, Span};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -10,19 +9,13 @@ pub struct TextSpan {
     pub len: usize,
 }
 
-impl From<TextSpan> for SourceSpan {
-    fn from(span: TextSpan) -> Self {
-        Self::from((span.offset, span.len))
-    }
-}
-
 #[must_use]
-pub fn from_byte_range(range: Range<usize>) -> TextSpan {
+pub(crate) fn from_byte_range(range: Range<usize>) -> TextSpan {
     TextSpan { offset: range.start, len: range.end.saturating_sub(range.start) }
 }
 
 #[must_use]
-pub fn from_sqlparser_span(sql: &str, span: Span) -> Option<TextSpan> {
+pub(crate) fn from_sqlparser_span(sql: &str, span: Span) -> Option<TextSpan> {
     let start = location_to_byte_offset(sql, span.start)?;
     let end = location_to_byte_offset(sql, span.end)?;
     Some(TextSpan { offset: start, len: end.checked_sub(start)? })
@@ -41,7 +34,6 @@ fn location_to_byte_offset(sql: &str, target: Location) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use miette::SourceSpan;
     use sqlparser::dialect::GenericDialect;
     use sqlparser::tokenizer::{Location, Span, Tokenizer};
 
@@ -59,14 +51,6 @@ mod tests {
             from_byte_range(std::ops::Range { start: 9, end: 2 }),
             TextSpan { offset: 9, len: 0 }
         );
-    }
-
-    #[test]
-    fn converts_text_span_to_miette_source_span() {
-        let span = TextSpan { offset: 12, len: 7 };
-        let source_span = SourceSpan::from(span);
-        assert_eq!(source_span.offset(), 12);
-        assert_eq!(source_span.len(), 7);
     }
 
     #[test]
@@ -142,5 +126,15 @@ mod tests {
         let orders_span = from_sqlparser_span(sql, orders_tok.span)
             .expect("orders span after CRLF should resolve");
         assert_eq!(slice_span(sql, orders_span), "orders");
+    }
+
+    #[test]
+    fn from_sqlparser_span_handles_multiline_crlf_utf8_span() {
+        let sql = "SELECT order_id\r\nFROM orders\r\nWHERE note = 'café'\r\n";
+        let multiline_span =
+            from_sqlparser_span(sql, Span::new(Location::new(2, 6), Location::new(3, 20)))
+                .expect("multiline crlf span should resolve");
+        assert_eq!(multiline_span, TextSpan { offset: 22, len: 28 });
+        assert_eq!(slice_span(sql, multiline_span), "orders\r\nWHERE note = 'café'");
     }
 }

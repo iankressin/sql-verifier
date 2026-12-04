@@ -2151,7 +2151,6 @@ name = "sqlws-frontend"
 version = "0.1.0"
 dependencies = [
  "insta",
- "miette",
  "serde",
  "sqlparser",
  "sqlws-ir",
