@@ -1,0 +1,169 @@
+---
+source: crates/cli/tests/cli_integration.rs
+expression: run.stdout
+---
+{
+  "schema": "tests/fixtures/schema_temporal_no_key.toml",
+  "files": [
+    {
+      "query": "tests/fixtures/temporal_btc_week.sql",
+      "bound": 3,
+      "results": [
+        {
+          "law": {
+            "Unique": {
+              "columns": [
+                "open_time"
+              ],
+              "nulls_distinct": false
+            }
+          },
+          "outcome": {
+            "Violated": {
+              "inputs": {
+                "int_binance_token_prices": {
+                  "columns": [
+                    "token",
+                    "open_time",
+                    "close_time",
+                    "open",
+                    "high",
+                    "low",
+                    "close"
+                  ],
+                  "rows": [
+                    {
+                      "cells": [
+                        {
+                          "Text": "BTC"
+                        },
+                        {
+                          "TimestampTz": "2026-11-01 00:00:00+00"
+                        },
+                        {
+                          "TimestampTz": "-infinity"
+                        },
+                        {
+                          "Text": "BTC"
+                        },
+                        {
+                          "Text": "BTC"
+                        },
+                        {
+                          "Text": "BTC"
+                        },
+                        {
+                          "Text": "BTC"
+                        }
+                      ]
+                    },
+                    {
+                      "cells": [
+                        {
+                          "Text": "BTC"
+                        },
+                        {
+                          "TimestampTz": "2026-11-01 00:00:00+00"
+                        },
+                        {
+                          "TimestampTz": "2000-01-01 00:00:00+00"
+                        },
+                        {
+                          "Text": "BTC"
+                        },
+                        {
+                          "Text": "BTC"
+                        },
+                        {
+                          "Text": "BTC"
+                        },
+                        {
+                          "Text": "BTC"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "output": {
+                "columns": [
+                  "token",
+                  "open_time",
+                  "close_time",
+                  "open",
+                  "high",
+                  "low",
+                  "close"
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      {
+                        "Text": "BTC"
+                      },
+                      {
+                        "TimestampTz": "2026-11-01 00:00:00+00"
+                      },
+                      {
+                        "TimestampTz": "-infinity"
+                      },
+                      {
+                        "Text": "BTC"
+                      },
+                      {
+                        "Text": "BTC"
+                      },
+                      {
+                        "Text": "BTC"
+                      },
+                      {
+                        "Text": "BTC"
+                      }
+                    ]
+                  },
+                  {
+                    "cells": [
+                      {
+                        "Text": "BTC"
+                      },
+                      {
+                        "TimestampTz": "2026-11-01 00:00:00+00"
+                      },
+                      {
+                        "TimestampTz": "2000-01-01 00:00:00+00"
+                      },
+                      {
+                        "Text": "BTC"
+                      },
+                      {
+                        "Text": "BTC"
+                      },
+                      {
+                        "Text": "BTC"
+                      },
+                      {
+                        "Text": "BTC"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "law": {
+            "NotNull": {
+              "column": "open_time"
+            }
+          },
+          "outcome": {
+            "ProvenUpToBound": {
+              "bound": 3
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
