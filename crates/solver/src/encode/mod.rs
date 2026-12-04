@@ -1,0 +1,172 @@
+use sqlws_ir::{Axiom, Catalog, ColumnName, ColumnRef, Law, SqlType, TableName, TableSchema};
+use z3::ast::{Bool, Int};
+
+use crate::error::Result;
+use crate::sym::{
+    Nullable, SymColMeta, SymInputs, SymRow, SymTable, SymVal, lookup_table, sum_int_column,
+};
+use crate::z3_ops::{try_and, try_or};
+
+pub(crate) fn alloc_input_tables(catalog: &Catalog, bound: usize) -> (SymInputs, Vec<Bool>) {
+    let mut constraints = Vec::new();
+    let mut tables = SymInputs::new();
+    for (name, schema) in &catalog.tables {
+        let col_meta = schema
+            .columns
+            .iter()
+            .map(|col| SymColMeta {
+                qualifier: Some(name.clone()),
+                name: col.name.clone(),
+                ty: col.ty,
+            })
+            .collect();
+        let rows: Vec<SymRow> =
+            (0..bound).map(|row_idx| alloc_row(name, schema, row_idx, &mut constraints)).collect();
+        constraints.extend(prefix_packed_symmetry_constraints(&rows));
+        tables.insert(name.clone(), SymTable { schema: col_meta, rows });
+    }
+    (tables, constraints)
+}
+
+fn prefix_packed_symmetry_constraints(rows: &[SymRow]) -> impl Iterator<Item = Bool> + '_ {
+    rows.iter().zip(rows.iter().skip(1)).map(|(prev, next)| next.present.implies(&prev.present))
+}
+
+fn alloc_row(
+    table_name: &TableName,
+    schema: &TableSchema,
+    row_idx: usize,
+    constraints: &mut Vec<Bool>,
+) -> SymRow {
+    let row_prefix = format!("t_{table_name}__r{row_idx}");
+    let present = Bool::new_const(format!("{row_prefix}__present"));
+    let mut vals = Vec::with_capacity(schema.columns.len());
+    for col in &schema.columns {
+        let col_prefix = format!("{row_prefix}__c_{}", col.name);
+        let is_null = Bool::new_const(format!("{col_prefix}__null"));
+        let val_name = format!("{col_prefix}__val");
+        let val = match col.ty {
+            SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
+            SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
+            SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
+        };
+        if !col.nullable {
+            constraints.push(present.implies(val.is_null().not()));
+        }
+        vals.push(val);
+    }
+    SymRow { present, vals }
+}
+
+pub(crate) fn encode_axioms(axioms: &[Axiom], inputs: &SymInputs) -> Result<Vec<Bool>> {
+    let per_axiom = axioms.iter().map(|axiom| encode_axiom(axiom, inputs));
+    Ok(per_axiom.collect::<Result<Vec<_>>>()?.concat())
+}
+
+fn encode_axiom(axiom: &Axiom, inputs: &SymInputs) -> Result<Vec<Bool>> {
+    match axiom {
+        Axiom::NotNull { table, column } => {
+            let sym_table = lookup_table(inputs, table)?;
+            let col_idx =
+                sym_table.resolve(&ColumnRef::qualified(table.clone(), column.clone()))?;
+            sym_table
+                .rows
+                .iter()
+                .map(|row| Ok(row.present.implies(row.val(col_idx)?.is_null().not())))
+                .collect()
+        }
+        Axiom::Unique { table, columns, nulls_distinct } => {
+            let sym_table = lookup_table(inputs, table)?;
+            let col_indices = sym_table.resolve_columns(columns)?;
+            sym_table
+                .row_pairs()
+                .map(|(row_a, row_b)| {
+                    let both_present = Bool::and(&[&row_a.present, &row_b.present]);
+                    let collide = keys_collide(row_a, row_b, &col_indices, *nulls_distinct)?;
+                    Ok(both_present.implies(collide.not()))
+                })
+                .collect()
+        }
+        Axiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
+            let child = lookup_table(inputs, child_table)?;
+            let parent = lookup_table(inputs, parent_table)?;
+            let child_idx =
+                child.resolve(&ColumnRef::qualified(child_table.clone(), child_column.clone()))?;
+            let parent_idx = parent
+                .resolve(&ColumnRef::qualified(parent_table.clone(), parent_column.clone()))?;
+            child.rows.iter().map(|row| encode_fk_row(row, child_idx, parent, parent_idx)).collect()
+        }
+    }
+}
+
+fn encode_fk_row(
+    child_row: &SymRow,
+    child_idx: usize,
+    parent: &SymTable,
+    parent_idx: usize,
+) -> Result<Bool> {
+    let child_val = child_row.val(child_idx)?;
+    let any_parent = try_or(parent.rows.iter().map(|parent_row| {
+        let parent_val = parent_row.val(parent_idx)?;
+        Ok(Bool::and(&[&parent_row.present, &child_val.eq_non_null(parent_val)?]))
+    }))?;
+    // SQL FOREIGN KEY constraints are vacuously satisfied when the child column is NULL.
+    let child_active_non_null = Bool::and(&[&child_row.present, &child_val.is_null().not()]);
+    Ok(child_active_non_null.implies(&any_parent))
+}
+
+fn keys_collide(
+    row_a: &SymRow,
+    row_b: &SymRow,
+    col_indices: &[usize],
+    nulls_distinct: bool,
+) -> Result<Bool> {
+    try_and(col_indices.iter().map(|&col_idx| {
+        let (val_a, val_b) = (row_a.val(col_idx)?, row_b.val(col_idx)?);
+        // SQL UNIQUE NULLS DISTINCT prevents collision when any key column is NULL;
+        // NULLS NOT DISTINCT compares each key column via IS NOT DISTINCT FROM.
+        if !nulls_distinct {
+            return val_a.is_not_distinct_from(val_b);
+        }
+        val_a.eq_non_null(val_b)
+    }))
+}
+
+pub(crate) fn encode_law_violation(
+    law: &Law,
+    inputs: &SymInputs,
+    output: &SymTable,
+) -> Result<Bool> {
+    match law {
+        Law::NotNull { column } => {
+            let col_idx = output.resolve_column(column)?;
+            try_or(
+                output
+                    .rows
+                    .iter()
+                    .map(|row| Ok(Bool::and(&[&row.present, row.val(col_idx)?.is_null()]))),
+            )
+        }
+        Law::Unique { columns, nulls_distinct } => {
+            let col_indices = output.resolve_columns(columns)?;
+            try_or(output.row_pairs().map(|(row_a, row_b)| {
+                let collide = keys_collide(row_a, row_b, &col_indices, *nulls_distinct)?;
+                Ok(Bool::and(&[&row_a.present, &row_b.present, &collide]))
+            }))
+        }
+        Law::PreservesSum { input_table, input_column, output_column } => {
+            let in_total = coalesced_sum(lookup_table(inputs, input_table)?, input_column)?;
+            let out_total = coalesced_sum(output, output_column)?;
+            Ok(in_total.eq(&out_total).not())
+        }
+    }
+}
+
+// SQL SUM ignores NULLs; PreservesSum compares COALESCE(SUM(col), 0) across input and output.
+fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<Int> {
+    let col_idx = table.resolve_column(column)?;
+    Ok(sum_int_column(table.rows.iter().map(|row| (row, &row.present)), col_idx)?.val)
+}
+
+#[cfg(test)]
+mod tests;
