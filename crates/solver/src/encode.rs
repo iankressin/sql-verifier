@@ -192,7 +192,6 @@ mod tests {
         tables.insert(
             TableName::new("parents"),
             TableSchema {
-                name: TableName::new("parents"),
                 columns: vec![ColumnDef {
                     name: ColumnName::new("code"),
                     ty: SqlType::Text,
@@ -203,7 +202,6 @@ mod tests {
         tables.insert(
             TableName::new("children"),
             TableSchema {
-                name: TableName::new("children"),
                 columns: vec![
                     ColumnDef { name: ColumnName::new("code"), ty: SqlType::Text, nullable: true },
                     ColumnDef { name: ColumnName::new("flag"), ty: SqlType::Bool, nullable: false },

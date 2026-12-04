@@ -8,7 +8,6 @@ use sqlws_ir::{
 };
 
 use super::error::OracleError;
-use super::eval::cell_matches_type;
 
 pub struct DuckDbSession {
     inner: RefCell<SessionState>,
@@ -307,11 +306,8 @@ fn row_to_params(
         return Err(OracleError::RowShapeMismatch { table: table_name.clone(), row_index });
     }
     let mut params = Vec::with_capacity(schema.columns.len());
-    for column in &schema.columns {
-        let Some(cell) = row.cells.get(&column.name) else {
-            return Err(OracleError::RowShapeMismatch { table: table_name.clone(), row_index });
-        };
-        if !cell_matches_type(cell, column.ty) {
+    for (column, cell) in schema.columns.iter().zip(&row.cells) {
+        if !cell.matches_type(column.ty) {
             return Err(OracleError::CellTypeMismatch {
                 table: table_name.clone(),
                 column: column.name.clone(),
@@ -359,10 +355,10 @@ fn validate_unique_output_columns(columns: &[ColumnName]) -> Result<(), OracleEr
 }
 
 fn decode_row(db_row: &DuckDbRow<'_>, columns: &[ColumnName]) -> Result<Row, OracleError> {
-    let mut cells = BTreeMap::new();
-    for (index, column) in columns.iter().enumerate() {
+    let mut cells = Vec::with_capacity(columns.len());
+    for index in 0..columns.len() {
         let value: Value = db_row.get(index)?;
-        cells.insert(column.clone(), value_to_cell(value)?);
+        cells.push(value_to_cell(value)?);
     }
     Ok(Row { cells })
 }

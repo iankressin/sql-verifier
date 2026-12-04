@@ -12,8 +12,7 @@ fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
 }
 
 fn table(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
-    let table_name = TableName::new(name);
-    (table_name.clone(), TableSchema { name: table_name, columns })
+    (TableName::new(name), TableSchema { columns })
 }
 
 #[cfg(test)]

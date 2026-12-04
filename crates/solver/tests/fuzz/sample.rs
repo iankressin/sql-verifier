@@ -66,6 +66,7 @@ struct ForeignKeyTarget {
 }
 
 struct SamplingPlan {
+    bound: usize,
     table_order: Vec<TableName>,
     not_null_columns: BTreeMap<TableName, BTreeSet<ColumnName>>,
     foreign_keys: BTreeMap<TableName, BTreeMap<ColumnName, BTreeSet<ForeignKeyTarget>>>,
@@ -203,7 +204,7 @@ pub fn sample_valid_datasets(
         return accepted;
     }
 
-    let plan = build_sampling_plan(spec);
+    let plan = build_sampling_plan(spec, bound);
     let max_attempts = target_count.saturating_mul(ATTEMPTS_PER_TARGET);
     let mut rng = SplitMix64::new(seed);
 
@@ -211,7 +212,7 @@ pub fn sample_valid_datasets(
         if accepted.len() >= target_count {
             break;
         }
-        let candidate = generate_dataset(spec, &plan, bound, &mut rng);
+        let candidate = generate_dataset(spec, &plan, &mut rng);
         if accepted_set.contains(&candidate) {
             continue;
         }
@@ -240,7 +241,7 @@ fn schema_column_names(schema: &TableSchema) -> Vec<ColumnName> {
     schema.columns.iter().map(|column| column.name.clone()).collect()
 }
 
-fn build_sampling_plan(spec: &VerificationSpec) -> SamplingPlan {
+fn build_sampling_plan(spec: &VerificationSpec, bound: usize) -> SamplingPlan {
     let table_order = topological_table_order(spec);
     let mut not_null_columns: BTreeMap<TableName, BTreeSet<ColumnName>> = BTreeMap::new();
     let mut foreign_keys: BTreeMap<TableName, BTreeMap<ColumnName, BTreeSet<ForeignKeyTarget>>> =
@@ -270,7 +271,7 @@ fn build_sampling_plan(spec: &VerificationSpec) -> SamplingPlan {
         }
     }
 
-    SamplingPlan { table_order, not_null_columns, foreign_keys }
+    SamplingPlan { bound, table_order, not_null_columns, foreign_keys }
 }
 
 fn topological_table_order(spec: &VerificationSpec) -> Vec<TableName> {
@@ -292,7 +293,6 @@ fn topological_table_order(spec: &VerificationSpec) -> Vec<TableName> {
 fn generate_dataset(
     spec: &VerificationSpec,
     plan: &SamplingPlan,
-    bound: usize,
     rng: &mut SplitMix64,
 ) -> BTreeMap<TableName, TableInstance> {
     let mut generated = BTreeMap::new();
@@ -300,25 +300,25 @@ fn generate_dataset(
         let Some(schema) = spec.catalog.table(table_name) else {
             continue;
         };
-        let instance = generate_table_instance(schema, plan, &generated, bound, rng);
+        let instance = generate_table_instance(table_name, schema, plan, &generated, rng);
         generated.insert(table_name.clone(), instance);
     }
     generated
 }
 
 fn generate_table_instance(
+    table_name: &TableName,
     schema: &TableSchema,
     plan: &SamplingPlan,
     generated: &BTreeMap<TableName, TableInstance>,
-    bound: usize,
     rng: &mut SplitMix64,
 ) -> TableInstance {
     let columns = schema_column_names(schema);
-    let row_count = rng.gen_inclusive_usize(bound);
+    let row_count = rng.gen_inclusive_usize(plan.bound);
     if row_count == 0 {
         return TableInstance { columns, rows: Vec::new() };
     }
-    let Some(sources) = build_column_sources(schema, plan, generated) else {
+    let Some(sources) = build_column_sources(table_name, schema, plan, generated) else {
         return TableInstance { columns, rows: Vec::new() };
     };
     let mut rows = Vec::with_capacity(row_count);
@@ -329,14 +329,14 @@ fn generate_table_instance(
 }
 
 fn build_column_sources(
+    table_name: &TableName,
     schema: &TableSchema,
     plan: &SamplingPlan,
     generated: &BTreeMap<TableName, TableInstance>,
-) -> Option<Vec<(ColumnName, ColumnSource)>> {
+) -> Option<Vec<ColumnSource>> {
     let mut sources = Vec::with_capacity(schema.columns.len());
     for column in &schema.columns {
-        let source = resolve_column_source(&schema.name, column, plan, generated)?;
-        sources.push((column.name.clone(), source));
+        sources.push(resolve_column_source(table_name, column, plan, generated)?);
     }
     Some(sources)
 }
@@ -385,9 +385,12 @@ fn collect_non_null_column_values(
     let Some(parent_instance) = generated.get(&target.parent_table) else {
         return values;
     };
+    let Some(col_idx) = parent_instance.column_index(&target.parent_column) else {
+        return values;
+    };
     for row in &parent_instance.rows {
-        if let Some(cell) = row.cells.get(&target.parent_column)
-            && !is_null(cell)
+        if let Some(cell) = row.cells.get(col_idx)
+            && !cell.is_null()
         {
             values.insert(cell.clone());
         }
@@ -395,12 +398,8 @@ fn collect_non_null_column_values(
     values
 }
 
-fn generate_row(sources: &[(ColumnName, ColumnSource)], rng: &mut SplitMix64) -> Row {
-    let mut cells = BTreeMap::new();
-    for (name, source) in sources {
-        cells.insert(name.clone(), sample_cell(source, rng));
-    }
-    Row { cells }
+fn generate_row(sources: &[ColumnSource], rng: &mut SplitMix64) -> Row {
+    Row { cells: sources.iter().map(|source| sample_cell(source, rng)).collect() }
 }
 
 fn sample_cell(source: &ColumnSource, rng: &mut SplitMix64) -> CellValue {
@@ -428,12 +427,5 @@ fn sample_unconstrained_value(ty: SqlType, rng: &mut SplitMix64) -> CellValue {
         SqlType::Text => {
             CellValue::Text(rng.choose(&TEXT_DOMAIN).copied().unwrap_or("a").to_owned())
         }
-    }
-}
-
-fn is_null(value: &CellValue) -> bool {
-    match value {
-        CellValue::Null => true,
-        CellValue::Int(_) | CellValue::Bool(_) | CellValue::Text(_) => false,
     }
 }

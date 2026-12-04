@@ -10,7 +10,7 @@ use oracle::{
 };
 use sqlws_ir::{
     Axiom, Catalog, CellValue, ColumnDef, ColumnName, Counterexample, Law, Row, SqlType,
-    TableInstance, TableName, TableSchema, VerificationSpec,
+    TableInstance, TableName, TableSchema, VerificationBound, VerificationSpec,
 };
 
 const LEFT_JOIN_SQL: &str = concat!(
@@ -27,16 +27,16 @@ fn null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable: true }
 }
 
-fn table_schema(name: &str, columns: Vec<ColumnDef>) -> TableSchema {
-    TableSchema { name: TableName::new(name), columns }
+fn table_schema(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
+    (TableName::new(name), TableSchema { columns })
 }
 
-fn catalog(tables: Vec<TableSchema>) -> Catalog {
-    Catalog { tables: tables.into_iter().map(|schema| (schema.name.clone(), schema)).collect() }
+fn catalog(tables: Vec<(TableName, TableSchema)>) -> Catalog {
+    Catalog { tables: tables.into_iter().collect() }
 }
 
-fn row<const N: usize>(entries: [(&str, CellValue); N]) -> Row {
-    Row { cells: entries.into_iter().map(|(name, value)| (ColumnName::new(name), value)).collect() }
+fn row<const N: usize>(cells: [CellValue; N]) -> Row {
+    Row { cells: cells.into_iter().collect() }
 }
 
 fn table(columns: &[&str], rows: Vec<Row>) -> TableInstance {
@@ -49,8 +49,14 @@ fn inputs<const N: usize>(
     entries.into_iter().map(|(name, instance)| (TableName::new(name), instance)).collect()
 }
 
+#[cfg(test)]
 fn spec(catalog: Catalog, axioms: Vec<Axiom>, laws: Vec<Law>) -> VerificationSpec {
-    VerificationSpec { catalog, axioms, laws, max_bound: 4 }
+    VerificationSpec {
+        catalog,
+        axioms,
+        laws,
+        max_bound: VerificationBound::new(4).expect("4 is non-zero"),
+    }
 }
 
 fn orders_only_catalog() -> Catalog {
@@ -110,20 +116,14 @@ fn orders_payments_axioms() -> Vec<Axiom> {
 
 fn fan_out_inputs() -> BTreeMap<TableName, TableInstance> {
     inputs([
-        (
-            "orders",
-            table(
-                &["id", "amount"],
-                vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Int(100))])],
-            ),
-        ),
+        ("orders", table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(100)])])),
         (
             "payments",
             table(
                 &["id", "order_id"],
                 vec![
-                    row([("id", CellValue::Int(10)), ("order_id", CellValue::Int(1))]),
-                    row([("id", CellValue::Int(20)), ("order_id", CellValue::Int(1))]),
+                    row([CellValue::Int(10), CellValue::Int(1)]),
+                    row([CellValue::Int(20), CellValue::Int(1)]),
                 ],
             ),
         ),
@@ -153,8 +153,8 @@ fn valid_unique_counterexample_from_left_join_fan_out_passes() {
     let output = table(
         &["order_id", "payment_id"],
         vec![
-            row([("order_id", CellValue::Int(1)), ("payment_id", CellValue::Int(10))]),
-            row([("order_id", CellValue::Int(1)), ("payment_id", CellValue::Int(20))]),
+            row([CellValue::Int(1), CellValue::Int(10)]),
+            row([CellValue::Int(1), CellValue::Int(20)]),
         ],
     );
     let cx = Counterexample { inputs: fan_out_inputs(), output };
@@ -173,24 +173,21 @@ fn false_unique_counterexample_is_rejected() {
             table(
                 &["id", "amount"],
                 vec![
-                    row([("id", CellValue::Int(1)), ("amount", CellValue::Int(100))]),
-                    row([("id", CellValue::Int(2)), ("amount", CellValue::Int(200))]),
+                    row([CellValue::Int(1), CellValue::Int(100)]),
+                    row([CellValue::Int(2), CellValue::Int(200)]),
                 ],
             ),
         ),
         (
             "payments",
-            table(
-                &["id", "order_id"],
-                vec![row([("id", CellValue::Int(10)), ("order_id", CellValue::Int(1))])],
-            ),
+            table(&["id", "order_id"], vec![row([CellValue::Int(10), CellValue::Int(1)])]),
         ),
     ]);
     let output = table(
         &["order_id", "payment_id"],
         vec![
-            row([("order_id", CellValue::Int(1)), ("payment_id", CellValue::Int(10))]),
-            row([("order_id", CellValue::Int(2)), ("payment_id", CellValue::Null)]),
+            row([CellValue::Int(1), CellValue::Int(10)]),
+            row([CellValue::Int(2), CellValue::Null]),
         ],
     );
     let cx = Counterexample { inputs: input_tables, output };
@@ -204,7 +201,7 @@ fn false_unique_counterexample_is_rejected() {
 #[test]
 fn unique_single_null_key_respects_nulls_distinct_flag() {
     let items_catalog = catalog(vec![table_schema("items", vec![null_col("k", SqlType::Int)])]);
-    let rows = table(&["k"], vec![row([("k", CellValue::Null)]), row([("k", CellValue::Null)])]);
+    let rows = table(&["k"], vec![row([CellValue::Null]), row([CellValue::Null])]);
     let cx = Counterexample { inputs: inputs([("items", rows.clone())]), output: rows };
     let sql = "SELECT k FROM items";
 
@@ -231,10 +228,7 @@ fn unique_composite_null_key_respects_nulls_distinct_flag() {
     )]);
     let rows = table(
         &["a", "b"],
-        vec![
-            row([("a", CellValue::Null), ("b", CellValue::Int(1))]),
-            row([("a", CellValue::Null), ("b", CellValue::Int(1))]),
-        ],
+        vec![row([CellValue::Null, CellValue::Int(1)]), row([CellValue::Null, CellValue::Int(1)])],
     );
     let cx = Counterexample { inputs: inputs([("pairs", rows.clone())]), output: rows };
     let sql = "SELECT a, b FROM pairs";
@@ -268,8 +262,8 @@ fn input_unique_axiom_violation_is_rejected() {
         table(
             &["id", "amount"],
             vec![
-                row([("id", CellValue::Int(1)), ("amount", CellValue::Int(10))]),
-                row([("id", CellValue::Int(1)), ("amount", CellValue::Int(20))]),
+                row([CellValue::Int(1), CellValue::Int(10)]),
+                row([CellValue::Int(1), CellValue::Int(20)]),
             ],
         ),
     )]);
@@ -281,10 +275,7 @@ fn input_unique_axiom_violation_is_rejected() {
 
     let cx = Counterexample {
         inputs: input_tables,
-        output: table(
-            &["id"],
-            vec![row([("id", CellValue::Int(1))]), row([("id", CellValue::Int(1))])],
-        ),
+        output: table(&["id"], vec![row([CellValue::Int(1)]), row([CellValue::Int(1)])]),
     };
     assert_axiom_violated(
         &verify_counterexample("SELECT id FROM orders", &verification_spec, &law, &cx),
@@ -301,8 +292,8 @@ fn schema_not_null_violation_is_rejected() {
         table(
             &["id", "amount"],
             vec![
-                row([("id", CellValue::Int(1)), ("amount", CellValue::Int(10))]),
-                row([("id", CellValue::Int(2)), ("amount", CellValue::Null)]),
+                row([CellValue::Int(1), CellValue::Int(10)]),
+                row([CellValue::Int(2), CellValue::Null]),
             ],
         ),
     )]);
@@ -319,10 +310,7 @@ fn schema_not_null_violation_is_rejected() {
 
     let cx = Counterexample {
         inputs: input_tables,
-        output: table(
-            &["amount"],
-            vec![row([("amount", CellValue::Int(10))]), row([("amount", CellValue::Null)])],
-        ),
+        output: table(&["amount"], vec![row([CellValue::Int(10)]), row([CellValue::Null])]),
     };
     assert_eq!(
         verify_counterexample("SELECT amount FROM orders", &verification_spec, &law, &cx),
@@ -337,20 +325,14 @@ fn foreign_key_allows_null_child() {
         spec(nullable_fk_catalog(), vec![payments_fk_axiom()], vec![law.clone()]);
     // SQL foreign keys are satisfied when the child column is NULL.
     let input_tables = inputs([
-        ("orders", table(&["id"], vec![row([("id", CellValue::Int(1))])])),
-        (
-            "payments",
-            table(
-                &["id", "order_id"],
-                vec![row([("id", CellValue::Int(10)), ("order_id", CellValue::Null)])],
-            ),
-        ),
+        ("orders", table(&["id"], vec![row([CellValue::Int(1)])])),
+        ("payments", table(&["id", "order_id"], vec![row([CellValue::Int(10), CellValue::Null])])),
     ]);
     assert_eq!(check_schema_and_axioms(&verification_spec, &input_tables), Ok(()));
 
     let cx = Counterexample {
         inputs: input_tables,
-        output: table(&["order_id"], vec![row([("order_id", CellValue::Null)])]),
+        output: table(&["order_id"], vec![row([CellValue::Null])]),
     };
     assert_eq!(
         verify_counterexample("SELECT order_id FROM payments", &verification_spec, &law, &cx),
@@ -364,20 +346,17 @@ fn foreign_key_rejects_dangling_non_null_child() {
     let law = Law::NotNull { column: ColumnName::new("order_id") };
     let verification_spec = spec(nullable_fk_catalog(), vec![fk_axiom.clone()], vec![law.clone()]);
     let input_tables = inputs([
-        ("orders", table(&["id"], vec![row([("id", CellValue::Int(1))])])),
+        ("orders", table(&["id"], vec![row([CellValue::Int(1)])])),
         (
             "payments",
-            table(
-                &["id", "order_id"],
-                vec![row([("id", CellValue::Int(10)), ("order_id", CellValue::Int(99))])],
-            ),
+            table(&["id", "order_id"], vec![row([CellValue::Int(10), CellValue::Int(99)])]),
         ),
     ]);
     assert_axiom_violated(&check_schema_and_axioms(&verification_spec, &input_tables), &fk_axiom);
 
     let cx = Counterexample {
         inputs: input_tables,
-        output: table(&["order_id"], vec![row([("order_id", CellValue::Int(99))])]),
+        output: table(&["order_id"], vec![row([CellValue::Int(99)])]),
     };
     assert_axiom_violated(
         &verify_counterexample("SELECT order_id FROM payments", &verification_spec, &law, &cx),
@@ -395,17 +374,14 @@ fn output_bag_mismatch_rejects_missing_duplicate_row() {
         table(
             &["id", "amount"],
             vec![
-                row([("id", CellValue::Int(1)), ("amount", CellValue::Int(50))]),
-                row([("id", CellValue::Int(2)), ("amount", CellValue::Int(50))]),
+                row([CellValue::Int(1), CellValue::Int(50)]),
+                row([CellValue::Int(2), CellValue::Int(50)]),
             ],
         ),
     )]);
-    let claimed = table(&["amount"], vec![row([("amount", CellValue::Int(50))])]);
+    let claimed = table(&["amount"], vec![row([CellValue::Int(50)])]);
     // SQL tables use bag (multiset) semantics: duplicate rows are preserved without DISTINCT.
-    let actual = table(
-        &["amount"],
-        vec![row([("amount", CellValue::Int(50))]), row([("amount", CellValue::Int(50))])],
-    );
+    let actual = table(&["amount"], vec![row([CellValue::Int(50)]), row([CellValue::Int(50)])]);
 
     assert_eq!(
         assert_bag_eq(&claimed, &actual),
@@ -432,8 +408,8 @@ fn output_row_order_is_ignored_in_bag_eq_and_verification() {
     let verification_spec =
         spec(orders_payments_catalog(), orders_payments_axioms(), vec![law.clone()]);
     let input_tables = fan_out_inputs();
-    let first_row = row([("order_id", CellValue::Int(1)), ("payment_id", CellValue::Int(10))]);
-    let second_row = row([("order_id", CellValue::Int(1)), ("payment_id", CellValue::Int(20))]);
+    let first_row = row([CellValue::Int(1), CellValue::Int(10)]);
+    let second_row = row([CellValue::Int(1), CellValue::Int(20)]);
     let forward = table(&["order_id", "payment_id"], vec![first_row.clone(), second_row.clone()]);
     let reversed = table(&["order_id", "payment_id"], vec![second_row, first_row]);
 
@@ -460,8 +436,8 @@ fn preserves_sum_catches_left_join_fan_out() {
     let output = table(
         &["order_id", "total"],
         vec![
-            row([("order_id", CellValue::Int(1)), ("total", CellValue::Int(100))]),
-            row([("order_id", CellValue::Int(1)), ("total", CellValue::Int(100))]),
+            row([CellValue::Int(1), CellValue::Int(100)]),
+            row([CellValue::Int(1), CellValue::Int(100)]),
         ],
     );
     let cx = Counterexample { inputs: fan_out_inputs(), output };
@@ -483,7 +459,7 @@ fn preserves_sum_and_not_null_on_empty_orders_table() {
 
     // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
     let sum_sql = "SELECT SUM(amount) AS total FROM orders";
-    let null_output = table(&["total"], vec![row([("total", CellValue::Null)])]);
+    let null_output = table(&["total"], vec![row([CellValue::Null])]);
     let sum_actual = execute_in_duckdb(sum_sql, &empty_catalog, &input_tables);
     assert_eq!(sum_actual, Ok(null_output.clone()));
     assert_eq!(evaluate_law(&input_tables, &null_output, &sum_law), Ok(true));
@@ -500,20 +476,12 @@ fn left_join_unmatched_right_column_violates_not_null() {
     let verification_spec =
         spec(orders_payments_catalog(), orders_payments_axioms(), vec![law.clone()]);
     let input_tables = inputs([
-        (
-            "orders",
-            table(
-                &["id", "amount"],
-                vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Int(100))])],
-            ),
-        ),
+        ("orders", table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(100)])])),
         ("payments", table(&["id", "order_id"], vec![])),
     ]);
     // LEFT JOIN emits one row with NULL-padded right columns when no right-hand row satisfies ON.
-    let output = table(
-        &["order_id", "payment_id"],
-        vec![row([("order_id", CellValue::Int(1)), ("payment_id", CellValue::Null)])],
-    );
+    let output =
+        table(&["order_id", "payment_id"], vec![row([CellValue::Int(1), CellValue::Null])]);
     let cx = Counterexample { inputs: input_tables, output };
 
     assert_eq!(verify_counterexample(LEFT_JOIN_SQL, &verification_spec, &law, &cx), Ok(()));
@@ -532,13 +500,13 @@ fn large_i128_hugeint_sum_round_trips_without_truncation() {
         table(
             &["id", "amount"],
             vec![
-                row([("id", CellValue::Int(1)), ("amount", CellValue::Int(first_amount))]),
-                row([("id", CellValue::Int(2)), ("amount", CellValue::Int(second_amount))]),
+                row([CellValue::Int(1), CellValue::Int(first_amount)]),
+                row([CellValue::Int(2), CellValue::Int(second_amount)]),
             ],
         ),
     )]);
     let sql = "SELECT SUM(amount) AS total FROM orders";
-    let expected_output = table(&["total"], vec![row([("total", CellValue::Int(expected_sum))])]);
+    let expected_output = table(&["total"], vec![row([CellValue::Int(expected_sum)])]);
     let actual_output = execute_in_duckdb(sql, &orders_catalog, &input_tables);
 
     assert_eq!(actual_output, Ok(expected_output.clone()));
@@ -547,8 +515,8 @@ fn large_i128_hugeint_sum_round_trips_without_truncation() {
 
 #[test]
 fn output_columns_mismatch_is_rejected() {
-    let expected_table = table(&["order_id"], vec![row([("order_id", CellValue::Int(1))])]);
-    let actual_table = table(&["id"], vec![row([("id", CellValue::Int(1))])]);
+    let expected_table = table(&["order_id"], vec![row([CellValue::Int(1)])]);
+    let actual_table = table(&["id"], vec![row([CellValue::Int(1)])]);
     assert_eq!(
         assert_bag_eq(&expected_table, &actual_table),
         Err(OracleError::OutputColumnsMismatch {
@@ -561,10 +529,7 @@ fn output_columns_mismatch_is_rejected() {
     let verification_spec = spec(orders_only_catalog(), vec![], vec![law.clone()]);
     let input_tables = inputs([(
         "orders",
-        table(
-            &["id", "amount"],
-            vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Int(10))])],
-        ),
+        table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(10)])]),
     )]);
     let cx = Counterexample { inputs: input_tables, output: expected_table };
     let result = verify_counterexample("SELECT id FROM orders", &verification_spec, &law, &cx);
@@ -579,14 +544,8 @@ fn unknown_input_table_is_rejected() {
     let law = Law::NotNull { column: ColumnName::new("id") };
     let verification_spec = spec(orders_only_catalog(), vec![], vec![law.clone()]);
     let input_tables = inputs([
-        (
-            "orders",
-            table(
-                &["id", "amount"],
-                vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Int(10))])],
-            ),
-        ),
-        ("ghost", table(&["id"], vec![row([("id", CellValue::Int(1))])])),
+        ("orders", table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(10)])])),
+        ("ghost", table(&["id"], vec![row([CellValue::Int(1)])])),
     ]);
     let expected_error = OracleError::UnknownInputTable(TableName::new("ghost"));
 
@@ -597,7 +556,7 @@ fn unknown_input_table_is_rejected() {
 
     let cx = Counterexample {
         inputs: input_tables,
-        output: table(&["id"], vec![row([("id", CellValue::Int(1))])]),
+        output: table(&["id"], vec![row([CellValue::Int(1)])]),
     };
     assert_eq!(
         verify_counterexample("SELECT id FROM orders", &verification_spec, &law, &cx),
@@ -611,10 +570,7 @@ fn cell_type_mismatch_is_rejected() {
     let verification_spec = spec(orders_only_catalog(), vec![], vec![law.clone()]);
     let input_tables = inputs([(
         "orders",
-        table(
-            &["id", "amount"],
-            vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Text("abc".to_owned()))])],
-        ),
+        table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Text("abc".to_owned())])]),
     )]);
     let expected_error = OracleError::CellTypeMismatch {
         table: TableName::new("orders"),
@@ -630,7 +586,7 @@ fn cell_type_mismatch_is_rejected() {
 
     let cx = Counterexample {
         inputs: input_tables,
-        output: table(&["amount"], vec![row([("amount", CellValue::Text("abc".to_owned()))])]),
+        output: table(&["amount"], vec![row([CellValue::Text("abc".to_owned())])]),
     };
     assert_eq!(
         verify_counterexample("SELECT amount FROM orders", &verification_spec, &law, &cx),
@@ -644,12 +600,9 @@ fn non_integer_value_in_sum_is_rejected() {
 
     let valid_inputs = inputs([(
         "orders",
-        table(
-            &["id", "amount"],
-            vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Int(10))])],
-        ),
+        table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(10)])]),
     )]);
-    let text_output = table(&["total"], vec![row([("total", CellValue::Text("ten".to_owned()))])]);
+    let text_output = table(&["total"], vec![row([CellValue::Text("ten".to_owned())])]);
     assert_eq!(
         evaluate_law(&valid_inputs, &text_output, &sum_law),
         Err(OracleError::NonIntegerValueInSum {
@@ -660,12 +613,9 @@ fn non_integer_value_in_sum_is_rejected() {
 
     let bool_inputs = inputs([(
         "orders",
-        table(
-            &["id", "amount"],
-            vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Bool(true))])],
-        ),
+        table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Bool(true)])]),
     )]);
-    let int_output = table(&["total"], vec![row([("total", CellValue::Int(1))])]);
+    let int_output = table(&["total"], vec![row([CellValue::Int(1)])]);
     assert_eq!(
         evaluate_law(&bool_inputs, &int_output, &sum_law),
         Err(OracleError::NonIntegerValueInSum {
@@ -684,12 +634,12 @@ fn integer_overflow_in_preserves_sum_is_rejected() {
         table(
             &["id", "amount"],
             vec![
-                row([("id", CellValue::Int(1)), ("amount", CellValue::Int(i128::MAX))]),
-                row([("id", CellValue::Int(2)), ("amount", CellValue::Int(1))]),
+                row([CellValue::Int(1), CellValue::Int(i128::MAX)]),
+                row([CellValue::Int(2), CellValue::Int(1)]),
             ],
         ),
     )]);
-    let zero_output = table(&["total"], vec![row([("total", CellValue::Int(0))])]);
+    let zero_output = table(&["total"], vec![row([CellValue::Int(0)])]);
     assert_eq!(
         evaluate_law(&overflow_inputs, &zero_output, &sum_law),
         Err(OracleError::IntegerOverflow),
@@ -697,15 +647,10 @@ fn integer_overflow_in_preserves_sum_is_rejected() {
 
     let zero_inputs = inputs([(
         "orders",
-        table(
-            &["id", "amount"],
-            vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Int(0))])],
-        ),
+        table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(0)])]),
     )]);
-    let underflow_output = table(
-        &["total"],
-        vec![row([("total", CellValue::Int(i128::MIN))]), row([("total", CellValue::Int(-1))])],
-    );
+    let underflow_output =
+        table(&["total"], vec![row([CellValue::Int(i128::MIN)]), row([CellValue::Int(-1)])]);
     assert_eq!(
         evaluate_law(&zero_inputs, &underflow_output, &sum_law),
         Err(OracleError::IntegerOverflow),
@@ -733,17 +678,12 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
         &[id_col, price_col, active_col, note_col],
         vec![
             row([
-                (id_col, CellValue::Int(1)),
-                (price_col, CellValue::Int(50)),
-                (active_col, CellValue::Bool(true)),
-                (note_col, CellValue::Text("paid".to_owned())),
+                CellValue::Int(1),
+                CellValue::Int(50),
+                CellValue::Bool(true),
+                CellValue::Text("paid".to_owned()),
             ]),
-            row([
-                (id_col, CellValue::Int(1)),
-                (price_col, CellValue::Int(75)),
-                (active_col, CellValue::Bool(false)),
-                (note_col, CellValue::Null),
-            ]),
+            row([CellValue::Int(1), CellValue::Int(75), CellValue::Bool(false), CellValue::Null]),
         ],
     );
     let input_tables = inputs([(table_name, rows.clone())]);
@@ -767,10 +707,10 @@ fn not_null_axiom_enforces_non_null_on_nullable_column() {
     let axiom = Axiom::NotNull { table: TableName::new("items"), column: ColumnName::new("k") };
     let verification_spec = spec(items_catalog, vec![axiom.clone()], vec![]);
 
-    let valid_inputs = inputs([("items", table(&["k"], vec![row([("k", CellValue::Int(7))])]))]);
+    let valid_inputs = inputs([("items", table(&["k"], vec![row([CellValue::Int(7)])]))]);
     assert_eq!(check_schema_and_axioms(&verification_spec, &valid_inputs), Ok(()));
 
-    let invalid_inputs = inputs([("items", table(&["k"], vec![row([("k", CellValue::Null)])]))]);
+    let invalid_inputs = inputs([("items", table(&["k"], vec![row([CellValue::Null])]))]);
     assert_axiom_violated(&check_schema_and_axioms(&verification_spec, &invalid_inputs), &axiom);
 }
 
@@ -795,7 +735,7 @@ fn column_mismatch_and_row_shape_mismatch_are_rejected() {
     );
 
     let bad_row_inputs =
-        inputs([("orders", table(&["id", "amount"], vec![row([("id", CellValue::Int(1))])]))]);
+        inputs([("orders", table(&["id", "amount"], vec![row([CellValue::Int(1)])]))]);
     let expected_row_err =
         OracleError::RowShapeMismatch { table: TableName::new("orders"), row_index: 0 };
     assert_eq!(
@@ -804,6 +744,22 @@ fn column_mismatch_and_row_shape_mismatch_are_rejected() {
     );
     assert_eq!(
         execute_in_duckdb("SELECT id FROM orders", &orders_catalog, &bad_row_inputs),
+        Err(expected_row_err.clone()),
+    );
+
+    let wide_row_inputs = inputs([(
+        "orders",
+        table(
+            &["id", "amount"],
+            vec![row([CellValue::Int(1), CellValue::Int(2), CellValue::Int(3)])],
+        ),
+    )]);
+    assert_eq!(
+        check_schema_and_axioms(&verification_spec, &wide_row_inputs),
+        Err(expected_row_err.clone()),
+    );
+    assert_eq!(
+        execute_in_duckdb("SELECT id FROM orders", &orders_catalog, &wide_row_inputs),
         Err(expected_row_err),
     );
 }
@@ -813,10 +769,7 @@ fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_val
     let orders_catalog = orders_only_catalog();
     let coerced_inputs = inputs([(
         "orders",
-        table(
-            &["id", "amount"],
-            vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Text("123".to_owned()))])],
-        ),
+        table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Text("123".to_owned())])]),
     )]);
     assert_eq!(
         execute_in_duckdb("SELECT amount FROM orders", &orders_catalog, &coerced_inputs),
@@ -852,12 +805,9 @@ fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_val
 fn missing_law_column_and_missing_input_table_errors_are_reported() {
     let input_tables = inputs([(
         "orders",
-        table(
-            &["id", "amount"],
-            vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Int(10))])],
-        ),
+        table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(10)])]),
     )]);
-    let output = table(&["total"], vec![row([("total", CellValue::Int(10))])]);
+    let output = table(&["total"], vec![row([CellValue::Int(10)])]);
 
     let missing_not_null = Law::NotNull { column: ColumnName::new("nope") };
     assert_eq!(
@@ -888,7 +838,7 @@ fn omitted_catalog_tables_empty_outputs_and_bag_multiplicities_work() {
     let omitted_spec = spec(orders_only_catalog(), vec![], vec![not_null_law.clone()]);
     let omitted_cx = Counterexample {
         inputs: BTreeMap::new(),
-        output: table(&["total"], vec![row([("total", CellValue::Null)])]),
+        output: table(&["total"], vec![row([CellValue::Null])]),
     };
     assert_eq!(
         verify_counterexample(
@@ -912,17 +862,14 @@ fn omitted_catalog_tables_empty_outputs_and_bag_multiplicities_work() {
     let empty_output = table(&["total"], vec![]);
     let all_null_orders = inputs([(
         "orders",
-        table(
-            &["id", "amount"],
-            vec![row([("id", CellValue::Int(1)), ("amount", CellValue::Null)])],
-        ),
+        table(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Null])]),
     )]);
     assert_eq!(evaluate_law(&all_null_orders, &empty_output, &not_null_law), Ok(true));
     assert_eq!(evaluate_law(&all_null_orders, &empty_output, &unique_law), Ok(true));
     assert_eq!(evaluate_law(&all_null_orders, &empty_output, &sum_law), Ok(true));
 
-    let row_one = row([("k", CellValue::Int(1))]);
-    let row_two = row([("k", CellValue::Int(2))]);
+    let row_one = row([CellValue::Int(1)]);
+    let row_two = row([CellValue::Int(2)]);
     let expected_bag = table(&["k"], vec![row_one.clone(), row_one.clone(), row_two.clone()]);
     let actual_bag = table(&["k"], vec![row_one, row_two.clone(), row_two]);
     assert_eq!(
@@ -950,10 +897,10 @@ fn assert_batch_matches_oracle(
 fn duckdb_session_matches_oracle_across_batches_errors_and_catalog_changes() {
     let session = DuckDbSession::open().expect("session must open");
     let cat = orders_payments_catalog();
-    let o1 = row([("id", CellValue::Int(1)), ("amount", CellValue::Int(10))]);
-    let o2 = row([("id", CellValue::Int(2)), ("amount", CellValue::Int(20))]);
-    let p1 = row([("id", CellValue::Int(10)), ("order_id", CellValue::Int(1))]);
-    let p2 = row([("id", CellValue::Int(20)), ("order_id", CellValue::Int(2))]);
+    let o1 = row([CellValue::Int(1), CellValue::Int(10)]);
+    let o2 = row([CellValue::Int(2), CellValue::Int(20)]);
+    let p1 = row([CellValue::Int(10), CellValue::Int(1)]);
+    let p2 = row([CellValue::Int(20), CellValue::Int(2)]);
 
     let empty = inputs([
         ("orders", table(&["id", "amount"], vec![])),
@@ -984,10 +931,7 @@ fn duckdb_session_matches_oracle_across_batches_errors_and_catalog_changes() {
         "orders",
         table(
             &["id", "amount"],
-            vec![
-                o1.clone(),
-                row([("id", CellValue::Int(3)), ("amount", CellValue::Text(String::from("bad")))]),
-            ],
+            vec![o1.clone(), row([CellValue::Int(3), CellValue::Text(String::from("bad"))])],
         ),
     )]);
     assert!(matches!(

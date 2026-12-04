@@ -101,7 +101,6 @@ fn compute_exit_code(reports: &[FileReport]) -> ExitCode {
     let severity = |result: &LawResult| match result.outcome {
         VerificationOutcome::ProvenUpToBound { .. } => 0,
         VerificationOutcome::Violated(_) => 1,
-        VerificationOutcome::Unsupported(_) => 2,
     };
     let results = reports.iter().flat_map(|report| &report.results);
     ExitCode::from(results.map(severity).max().unwrap_or(0))
@@ -115,7 +114,8 @@ mod tests {
 
     use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
-        ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationOutcome,
+        ColumnName, Counterexample, Law, LawResult, TableInstance, VerificationBound,
+        VerificationOutcome,
     };
 
     use super::{SourceFile, compute_exit_code, display_path, render_frontend_error};
@@ -124,6 +124,10 @@ mod tests {
 
     fn assert_exit_code(actual: ExitCode, expected: u8) {
         assert_eq!(format!("{actual:?}"), format!("{:?}", ExitCode::from(expected)));
+    }
+
+    fn bound(value: usize) -> VerificationBound {
+        VerificationBound::new(value).expect("test bound must be non-zero")
     }
 
     fn sample_law() -> Law {
@@ -137,7 +141,7 @@ mod tests {
     fn report_with_outcomes(outcomes: Vec<VerificationOutcome>) -> FileReport {
         let results =
             outcomes.into_iter().map(|outcome| LawResult { law: sample_law(), outcome }).collect();
-        FileReport { query: String::from("queries/sample.sql"), bound: 2, results }
+        FileReport { query: String::from("queries/sample.sql"), bound: bound(2), results }
     }
 
     #[test]
@@ -160,8 +164,8 @@ mod tests {
     fn compute_exit_code_for_empty_and_all_proven_returns_zero() {
         assert_exit_code(compute_exit_code(&[]), 0);
         let reports = vec![report_with_outcomes(vec![
-            VerificationOutcome::ProvenUpToBound { bound: 2 },
-            VerificationOutcome::ProvenUpToBound { bound: 3 },
+            VerificationOutcome::ProvenUpToBound { bound: bound(2) },
+            VerificationOutcome::ProvenUpToBound { bound: bound(3) },
         ])];
         assert_exit_code(compute_exit_code(&reports), 0);
     }
@@ -169,30 +173,16 @@ mod tests {
     #[test]
     fn compute_exit_code_for_violated_returns_one() {
         let reports = vec![report_with_outcomes(vec![
-            VerificationOutcome::ProvenUpToBound { bound: 2 },
+            VerificationOutcome::ProvenUpToBound { bound: bound(2) },
             VerificationOutcome::Violated(empty_counterexample()),
         ])];
         assert_exit_code(compute_exit_code(&reports), 1);
-    }
 
-    #[test]
-    fn compute_exit_code_for_unsupported_and_mixed_returns_two() {
-        let unsupported_only = vec![report_with_outcomes(vec![VerificationOutcome::Unsupported(
-            String::from("window function"),
-        )])];
-        assert_exit_code(compute_exit_code(&unsupported_only), 2);
-
-        let mixed_violated_first = vec![
+        let multi_file = vec![
             report_with_outcomes(vec![VerificationOutcome::Violated(empty_counterexample())]),
-            report_with_outcomes(vec![VerificationOutcome::Unsupported(String::from("cte"))]),
+            report_with_outcomes(vec![VerificationOutcome::ProvenUpToBound { bound: bound(2) }]),
         ];
-        assert_exit_code(compute_exit_code(&mixed_violated_first), 2);
-
-        let mixed_unsupported_first = vec![
-            report_with_outcomes(vec![VerificationOutcome::Unsupported(String::from("cte"))]),
-            report_with_outcomes(vec![VerificationOutcome::Violated(empty_counterexample())]),
-        ];
-        assert_exit_code(compute_exit_code(&mixed_unsupported_first), 2);
+        assert_exit_code(compute_exit_code(&multi_file), 1);
     }
 
     #[test]

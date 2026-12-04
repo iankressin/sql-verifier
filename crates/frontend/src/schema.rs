@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, OutputSchema, SqlType, TableName, TableSchema,
-    VerificationSpec, validate_spec,
+    Axiom, Catalog, ColumnDef, ColumnName, SqlType, TableName, TableSchema, validate_axiom,
+    validate_catalog,
 };
 
 use crate::error::{ErrorSource, FrontendError};
@@ -115,10 +115,12 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
         return Err(FrontendError::EmptyCatalog);
     }
     let catalog = build_catalog(raw.tables)?;
-    let axioms = raw.axioms.into_iter().map(Axiom::from).collect();
-    let spec = VerificationSpec { catalog, axioms, laws: Vec::new(), max_bound: default_max_bound };
-    validate_spec(&spec, &OutputSchema::default()).map_err(FrontendError::SchemaIr)?;
-    Ok(SchemaSpec { catalog: spec.catalog, axioms: spec.axioms, default_max_bound })
+    let axioms: Vec<Axiom> = raw.axioms.into_iter().map(Axiom::from).collect();
+    validate_catalog(&catalog).map_err(FrontendError::SchemaIr)?;
+    for axiom in &axioms {
+        validate_axiom(&catalog, axiom).map_err(FrontendError::SchemaIr)?;
+    }
+    Ok(SchemaSpec { catalog, axioms, default_max_bound })
 }
 
 fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
@@ -131,7 +133,7 @@ fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
             .into_iter()
             .map(|RawColumn { name, ty, nullable }| ColumnDef { name, ty, nullable })
             .collect();
-        tables.insert(name.clone(), TableSchema { name, columns });
+        tables.insert(name, TableSchema { columns });
     }
     Ok(Catalog { tables })
 }

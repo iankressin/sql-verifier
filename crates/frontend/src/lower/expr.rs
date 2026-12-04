@@ -235,11 +235,12 @@ impl<'a> GroupScope<'a> {
         let mut grouped_columns = BTreeSet::new();
         let mut used_output_names = BTreeSet::new();
         for (col_ref, span) in &group_by {
-            let resolved = resolve_column(&pre_agg_schema, col_ref, *span)?;
-            if !used_output_names.insert(resolved.name.clone()) {
+            let resolved =
+                pre_agg_schema.resolve(col_ref).map_err(|source| ir_error(source, *span))?;
+            if !grouped_columns.insert(resolved.clone()) {
                 return Err(ir_error(IrError::DuplicateColumnName(resolved.name.clone()), *span));
             }
-            grouped_columns.insert(resolved.clone());
+            used_output_names.insert(resolved.name.clone());
         }
         Ok(Self {
             sql,
@@ -261,7 +262,8 @@ impl<'a> GroupScope<'a> {
     }
 
     fn column(&self, col_ref: ColumnRef, span: Option<TextSpan>) -> Result<ScalarExpression> {
-        let resolved = resolve_column(&self.pre_agg_schema, &col_ref, span)?;
+        let resolved =
+            self.pre_agg_schema.resolve(&col_ref).map_err(|source| ir_error(source, span))?;
         if !self.grouped_columns.contains(resolved) {
             let construct = format!("ungrouped column `{}` in aggregate query", col_ref.column);
             return Err(unsupported(construct, span));
@@ -304,24 +306,6 @@ fn group_by_column(sql: &str, expr: &Expr) -> Result<(ColumnRef, Option<TextSpan
             Err(unsupported("GROUP BY expression (only column references are supported)", span))
         }
     }
-}
-
-fn resolve_column<'s>(
-    schema: &'s OutputSchema,
-    col_ref: &ColumnRef,
-    span: Option<TextSpan>,
-) -> Result<&'s OutputColumn> {
-    let mut matches = schema.columns.iter().filter(|col| {
-        col.name == col_ref.column
-            && col_ref.table.as_ref().is_none_or(|table| col.qualifier.as_ref() == Some(table))
-    });
-    let Some(first) = matches.next() else {
-        return Err(ir_error(IrError::UnknownColumn(col_ref.clone()), span));
-    };
-    if matches.next().is_some() {
-        return Err(ir_error(IrError::AmbiguousColumn(col_ref.column.clone()), span));
-    }
-    Ok(first)
 }
 
 fn lower_aggregate_call(sql: &str, func: &Function, func_span: Option<TextSpan>) -> Result<AggOp> {

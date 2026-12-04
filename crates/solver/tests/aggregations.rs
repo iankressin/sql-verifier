@@ -3,12 +3,14 @@
 
 pub mod oracle;
 
-use oracle::verify_counterexample;
+use std::collections::BTreeMap;
+
+use oracle::{assert_bag_eq, execute_in_duckdb, verify_counterexample};
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
     ColumnRef, Counterexample, JoinKind, Law, LawResult, Literal, ProjectionItem,
-    RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, VerificationOutcome,
-    VerificationSpec,
+    RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
+    VerificationBound, VerificationOutcome, VerificationSpec,
 };
 use sqlws_solver::{dump_smt2, verify};
 
@@ -51,6 +53,14 @@ const CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL: &str = concat!(
     "GROUP BY o.order_id",
 );
 
+const GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL: &str = concat!(
+    "SELECT o.id AS order_id, c.id AS customer_id, ",
+    "COUNT(*) AS row_count, SUM(o.amount) AS total_amount ",
+    "FROM orders o ",
+    "LEFT JOIN customers c ON o.customer_id = c.id ",
+    "GROUP BY o.id, c.id",
+);
+
 fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable: false }
 }
@@ -59,12 +69,25 @@ fn null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable: true }
 }
 
-fn table_schema(name: &str, columns: Vec<ColumnDef>) -> TableSchema {
-    TableSchema { name: TableName::new(name), columns }
+#[cfg(test)]
+fn bound(value: usize) -> VerificationBound {
+    VerificationBound::new(value).expect("test bound must be non-zero")
 }
 
-fn catalog(tables: Vec<TableSchema>) -> Catalog {
-    Catalog { tables: tables.into_iter().map(|schema| (schema.name.clone(), schema)).collect() }
+fn table_schema(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
+    (TableName::new(name), TableSchema { columns })
+}
+
+fn catalog(tables: Vec<(TableName, TableSchema)>) -> Catalog {
+    Catalog { tables: tables.into_iter().collect() }
+}
+
+#[cfg(test)]
+fn cell<'a>(table: &'a TableInstance, row_idx: usize, column: &str) -> &'a CellValue {
+    let col_idx = table
+        .column_index(&ColumnName::new(column))
+        .unwrap_or_else(|| panic!("missing column `{column}`"));
+    &table.rows[row_idx].cells[col_idx]
 }
 
 fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
@@ -137,9 +160,6 @@ fn unwrap_single_violated(results: Vec<LawResult>, expected_law: &Law) -> Counte
         VerificationOutcome::ProvenUpToBound { bound } => {
             panic!("expected Violated, got ProvenUpToBound {{ bound: {bound} }}")
         }
-        VerificationOutcome::Unsupported(reason) => {
-            panic!("expected Violated, got Unsupported({reason})")
-        }
     }
 }
 
@@ -149,14 +169,11 @@ fn assert_single_proven(results: Vec<LawResult>, expected_law: &Law, expected_bo
     let result = results.into_iter().next().expect("single law result must exist");
     assert_eq!(&result.law, expected_law);
     match result.outcome {
-        VerificationOutcome::ProvenUpToBound { bound } => assert_eq!(bound, expected_bound),
+        VerificationOutcome::ProvenUpToBound { bound: actual } => {
+            assert_eq!(actual, bound(expected_bound));
+        }
         VerificationOutcome::Violated(cx) => {
             panic!("expected ProvenUpToBound {{ bound: {expected_bound} }}, got Violated({cx:?})")
-        }
-        VerificationOutcome::Unsupported(reason) => {
-            panic!(
-                "expected ProvenUpToBound {{ bound: {expected_bound} }}, got Unsupported({reason})"
-            )
         }
     }
 }
@@ -331,18 +348,18 @@ fn assert_ungrouped_count_divergence(orders_cat: &Catalog) {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let cx = unwrap_single_violated(
         verify(&plan, &nullable_spec).expect("verification must succeed"),
         &law,
     );
-    let orders_rows = &cx.inputs[&TableName::new("orders")].rows;
-    assert_eq!(orders_rows.len(), 1);
-    assert_eq!(orders_rows[0].cells[&ColumnName::new("note")], CellValue::Null);
+    let orders = &cx.inputs[&TableName::new("orders")];
+    assert_eq!(orders.rows.len(), 1);
+    assert_eq!(cell(orders, 0, "note"), &CellValue::Null);
     assert_eq!(cx.output.rows.len(), 1);
-    assert_eq!(cx.output.rows[0].cells[&ColumnName::new("all_rows")], CellValue::Int(1));
-    assert_eq!(cx.output.rows[0].cells[&ColumnName::new("non_null_rows")], CellValue::Int(0));
+    assert_eq!(cell(&cx.output, 0, "all_rows"), &CellValue::Int(1));
+    assert_eq!(cell(&cx.output, 0, "non_null_rows"), &CellValue::Int(0));
     verify_counterexample(UNGROUPED_COUNT_DIVERGENCE_SQL, &nullable_spec, &law, &cx)
         .expect("DuckDB oracle must validate ungrouped COUNT divergence counterexample");
 
@@ -350,7 +367,7 @@ fn assert_ungrouped_count_divergence(orders_cat: &Catalog) {
         catalog: orders_cat.clone(),
         axioms: vec![not_null_axiom("orders", "note")],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&plan, &constrained_spec).expect("verification must succeed"),
@@ -367,7 +384,7 @@ fn assert_grouped_count_divergence(orders_cat: &Catalog) {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let cx = unwrap_single_violated(
         verify(&plan, &nullable_spec).expect("verification must succeed"),
@@ -375,8 +392,8 @@ fn assert_grouped_count_divergence(orders_cat: &Catalog) {
     );
     assert_eq!(cx.inputs[&TableName::new("orders")].rows.len(), 1);
     assert_eq!(cx.output.rows.len(), 1);
-    assert_eq!(cx.output.rows[0].cells[&ColumnName::new("all_rows")], CellValue::Int(1));
-    assert_eq!(cx.output.rows[0].cells[&ColumnName::new("non_null_rows")], CellValue::Int(0));
+    assert_eq!(cell(&cx.output, 0, "all_rows"), &CellValue::Int(1));
+    assert_eq!(cell(&cx.output, 0, "non_null_rows"), &CellValue::Int(0));
     verify_counterexample(GROUPED_COUNT_DIVERGENCE_SQL, &nullable_spec, &law, &cx)
         .expect("DuckDB oracle must validate grouped COUNT divergence counterexample");
 
@@ -384,7 +401,7 @@ fn assert_grouped_count_divergence(orders_cat: &Catalog) {
         catalog: orders_cat.clone(),
         axioms: vec![not_null_axiom("orders", "note")],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&plan, &constrained_spec).expect("verification must succeed"),
@@ -401,7 +418,7 @@ fn left_join_fan_out_breaks_preserves_sum() {
         catalog: orders_payments_amount_catalog(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -425,7 +442,7 @@ fn left_join_with_right_unique_proves_preserves_sum() {
             unique_axiom("payments", &["order_id"], false),
         ],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -440,15 +457,15 @@ fn inner_join_without_foreign_key_breaks_preserves_sum() {
         catalog: orders_customers_amount_catalog(false),
         axioms: vec![unique_axiom("customers", &["customer_id"], false)],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
     let cx = unwrap_single_violated(results, &law);
-    let orders_rows = &cx.inputs[&TableName::new("orders")].rows;
-    assert_eq!(orders_rows.len(), 1);
+    let orders = &cx.inputs[&TableName::new("orders")];
+    assert_eq!(orders.rows.len(), 1);
     assert!(cx.output.rows.is_empty());
-    assert_nonzero_int(&orders_rows[0].cells[&ColumnName::new("amount")]);
+    assert_nonzero_int(cell(orders, 0, "amount"));
     verify_counterexample(INNER_JOIN_ORDERS_CUSTOMERS_AMOUNT_SQL, &spec, &law, &cx)
         .expect("DuckDB oracle must validate INNER JOIN missing FK PreservesSum counterexample");
 }
@@ -471,7 +488,7 @@ fn inner_join_with_foreign_key_not_null_and_unique_proves_preserves_sum() {
             unique_axiom("customers", &["customer_id"], false),
         ],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -491,7 +508,7 @@ fn distinct_breaks_preserves_sum() {
         catalog: orders_amount_catalog(),
         axioms: Vec::new(),
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -519,7 +536,7 @@ fn distinct_proves_unique_including_nulls() {
         catalog: orders_cat,
         axioms: Vec::new(),
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -543,7 +560,7 @@ fn ungrouped_sum_on_empty_table_fails_not_null_while_preserving_sum() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![not_null_total.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let cx = unwrap_single_violated(
         verify(&plan, &spec_total).expect("verification must succeed"),
@@ -551,8 +568,8 @@ fn ungrouped_sum_on_empty_table_fails_not_null_while_preserving_sum() {
     );
     assert!(cx.inputs[&TableName::new("orders")].rows.is_empty());
     assert_eq!(cx.output.rows.len(), 1);
-    assert_eq!(cx.output.rows[0].cells[&ColumnName::new("total")], CellValue::Null);
-    assert_eq!(cx.output.rows[0].cells[&ColumnName::new("cnt")], CellValue::Int(0));
+    assert_eq!(cell(&cx.output, 0, "total"), &CellValue::Null);
+    assert_eq!(cell(&cx.output, 0, "cnt"), &CellValue::Int(0));
     verify_counterexample(UNGROUPED_SUM_COUNT_SQL, &spec_total, &not_null_total, &cx)
         .expect("DuckDB oracle must validate empty-table SUM NULL counterexample");
 
@@ -561,7 +578,7 @@ fn ungrouped_sum_on_empty_table_fails_not_null_while_preserving_sum() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![not_null_cnt.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&plan, &spec_cnt).expect("verification must succeed"),
@@ -574,7 +591,7 @@ fn ungrouped_sum_on_empty_table_fails_not_null_while_preserving_sum() {
         catalog: orders_cat,
         axioms: Vec::new(),
         laws: vec![preserves.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&plan, &spec_sum).expect("verification must succeed"),
@@ -594,7 +611,7 @@ fn count_star_versus_count_nullable_column() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![not_null_all.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&raw_plan, &spec_all).expect("verification must succeed"),
@@ -606,7 +623,7 @@ fn count_star_versus_count_nullable_column() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![not_null_col_count.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&raw_plan, &spec_col).expect("verification must succeed"),
@@ -628,7 +645,7 @@ fn group_by_nullable_key_preserves_null_group_and_sum() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![unique_key.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&plan, &spec_unique).expect("verification must succeed"),
@@ -641,7 +658,7 @@ fn group_by_nullable_key_preserves_null_group_and_sum() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![preserves.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&plan, &spec_sum).expect("verification must succeed"),
@@ -654,7 +671,7 @@ fn group_by_nullable_key_preserves_null_group_and_sum() {
         catalog: orders_cat,
         axioms: Vec::new(),
         laws: vec![not_null_total.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let cx = unwrap_single_violated(
         verify(&plan, &spec_not_null).expect("verification must succeed"),
@@ -682,7 +699,7 @@ fn chained_left_join_group_by_sum_catches_double_counting() {
         catalog: orders_payments_amount_catalog(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -690,6 +707,154 @@ fn chained_left_join_group_by_sum_catches_double_counting() {
     assert_eq!(cx.inputs[&TableName::new("payments")].rows.len(), 2);
     verify_counterexample(CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL, &spec, &law, &cx)
         .expect("DuckDB oracle must validate chained LEFT JOIN + GROUP BY SUM counterexample");
+}
+
+fn shared_id_orders_customers_catalog() -> Catalog {
+    catalog(vec![
+        table_schema(
+            "orders",
+            vec![
+                not_null_col("id", SqlType::Int),
+                null_col("customer_id", SqlType::Int),
+                not_null_col("amount", SqlType::Int),
+            ],
+        ),
+        table_schema("customers", vec![not_null_col("id", SqlType::Int)]),
+    ])
+}
+
+fn group_by_qualified_shared_bare_name_plan() -> RelationalExpression {
+    let joined = RelationalExpression::Join {
+        kind: JoinKind::Left,
+        left: Box::new(scan("orders", Some("o"))),
+        right: Box::new(scan("customers", Some("c"))),
+        on: bin(BinaryOp::Eq, qcol("o", "customer_id"), qcol("c", "id")),
+    };
+    let aggregated = RelationalExpression::Aggregate {
+        input: Box::new(joined),
+        group_by: vec![qref("o", "id"), qref("c", "id")],
+        aggregates: vec![
+            agg_item(AggOp::CountStar, "row_count"),
+            agg_item(AggOp::Sum(qref("o", "amount")), "total_amount"),
+        ],
+    };
+    RelationalExpression::Project {
+        input: Box::new(aggregated),
+        items: vec![
+            proj_item(qcol("o", "id"), "order_id"),
+            proj_item(qcol("c", "id"), "customer_id"),
+            proj_item(ucol("row_count"), "row_count"),
+            proj_item(ucol("total_amount"), "total_amount"),
+        ],
+    }
+}
+
+fn table_instance(columns: &[&str], rows: Vec<Vec<CellValue>>) -> TableInstance {
+    TableInstance {
+        columns: columns.iter().copied().map(ColumnName::new).collect(),
+        rows: rows.into_iter().map(|cells| Row { cells }).collect(),
+    }
+}
+
+#[test]
+fn group_by_qualified_shared_bare_name_proves_laws_and_validates_null_key_counterexample() {
+    let cat = shared_id_orders_customers_catalog();
+    let plan = group_by_qualified_shared_bare_name_plan();
+    let axioms = vec![unique_axiom("customers", &["id"], false)];
+
+    let unique_keys = unique_law(&["order_id", "customer_id"], false);
+    let unique_spec = VerificationSpec {
+        catalog: cat.clone(),
+        axioms: axioms.clone(),
+        laws: vec![unique_keys.clone()],
+        max_bound: bound(3),
+    };
+    assert_single_proven(
+        verify(&plan, &unique_spec).expect("verification must succeed"),
+        &unique_keys,
+        3,
+    );
+
+    let preserves_sum = preserves_sum_law("orders", "amount", "total_amount");
+    let sum_spec = VerificationSpec {
+        catalog: cat.clone(),
+        axioms: axioms.clone(),
+        laws: vec![preserves_sum.clone()],
+        max_bound: bound(3),
+    };
+    assert_single_proven(
+        verify(&plan, &sum_spec).expect("verification must succeed"),
+        &preserves_sum,
+        3,
+    );
+
+    let not_null_customer = not_null_law("customer_id");
+    let not_null_spec = VerificationSpec {
+        catalog: cat,
+        axioms,
+        laws: vec![not_null_customer.clone()],
+        max_bound: bound(3),
+    };
+    let cx = unwrap_single_violated(
+        verify(&plan, &not_null_spec).expect("verification must succeed"),
+        &not_null_customer,
+    );
+    let customer_col = cx
+        .output
+        .column_index(&ColumnName::new("customer_id"))
+        .expect("output must contain customer_id");
+    assert!(cx.output.rows.iter().any(|row| row.cells.get(customer_col) == Some(&CellValue::Null)));
+    verify_counterexample(
+        GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL,
+        &not_null_spec,
+        &not_null_customer,
+        &cx,
+    )
+    .expect("DuckDB oracle must validate qualified GROUP BY NULL-key counterexample");
+}
+
+#[test]
+fn group_by_qualified_shared_bare_name_duckdb_handles_empty_duplicates_and_null_keys() {
+    let cat = shared_id_orders_customers_catalog();
+    let output_cols = &["order_id", "customer_id", "row_count", "total_amount"];
+
+    let empty_inputs = BTreeMap::from([
+        (TableName::new("orders"), table_instance(&["id", "customer_id", "amount"], Vec::new())),
+        (TableName::new("customers"), table_instance(&["id"], Vec::new())),
+    ]);
+    let empty_actual =
+        execute_in_duckdb(GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL, &cat, &empty_inputs)
+            .expect("DuckDB must execute empty-input query");
+    assert_bag_eq(&table_instance(output_cols, Vec::new()), &empty_actual)
+        .expect("empty input must produce empty grouped output");
+
+    let populated_inputs = BTreeMap::from([
+        (
+            TableName::new("orders"),
+            table_instance(
+                &["id", "customer_id", "amount"],
+                vec![
+                    vec![CellValue::Int(1), CellValue::Int(10), CellValue::Int(25)],
+                    vec![CellValue::Int(1), CellValue::Int(10), CellValue::Int(25)],
+                    vec![CellValue::Int(2), CellValue::Null, CellValue::Int(7)],
+                    vec![CellValue::Int(2), CellValue::Int(99), CellValue::Int(3)],
+                ],
+            ),
+        ),
+        (TableName::new("customers"), table_instance(&["id"], vec![vec![CellValue::Int(10)]])),
+    ]);
+    let expected = table_instance(
+        output_cols,
+        vec![
+            vec![CellValue::Int(1), CellValue::Int(10), CellValue::Int(2), CellValue::Int(50)],
+            vec![CellValue::Int(2), CellValue::Null, CellValue::Int(2), CellValue::Int(10)],
+        ],
+    );
+    let actual =
+        execute_in_duckdb(GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL, &cat, &populated_inputs)
+            .expect("DuckDB must execute grouped shared-bare-name query");
+    assert_bag_eq(&expected, &actual)
+        .expect("duplicate matched and unmatched NULL-key rows must collapse into single groups");
 }
 
 #[test]
@@ -700,11 +865,11 @@ fn dump_smt2_grouped_sum_preserves_sum_is_deterministic_and_matches_snapshot() {
         catalog: orders_nullable_key_and_amount_catalog(),
         axioms: Vec::new(),
         laws: vec![law.clone()],
-        max_bound: 2,
+        max_bound: bound(2),
     };
 
-    let first = dump_smt2(&plan, &spec, &law, 2).expect("dump_smt2 must succeed");
-    let second = dump_smt2(&plan, &spec, &law, 2).expect("second dump_smt2 must succeed");
+    let first = dump_smt2(&plan, &spec, &law, bound(2)).expect("dump_smt2 must succeed");
+    let second = dump_smt2(&plan, &spec, &law, bound(2)).expect("second dump_smt2 must succeed");
     assert_eq!(first, second);
     insta::assert_snapshot!("grouped_sum_preserves_sum_bound2", first);
 }

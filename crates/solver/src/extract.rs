@@ -51,10 +51,10 @@ impl<'a> Extractor<'a> {
             if !eval_bool(self.model, &sym_row.present, &format!("{label}[{row_idx}].present"))? {
                 continue;
             }
-            let mut cells = BTreeMap::new();
+            let mut cells = Vec::with_capacity(columns.len());
             for (col_idx, name) in columns.iter().enumerate() {
                 let sym_col = schema_column(sym_row, col_idx, name)?;
-                cells.insert(name.clone(), self.cell(&sym_col.val, &format!("{label}.{name}"))?);
+                cells.push(self.cell(&sym_col.val, &format!("{label}.{name}"))?);
             }
             rows.push(Row { cells });
         }
@@ -122,7 +122,7 @@ mod tests {
     use z3::{Config, SatResult, Solver};
 
     use crate::error::SolverError;
-    use crate::sym::{SymCol, SymRow, SymTable, SymVal};
+    use crate::sym::{SymCol, SymInt, SymRow, SymTable, SymVal};
     use crate::text_domain::TextDomain;
 
     use super::{Extractor, eval_int, parse_smt_int};
@@ -165,7 +165,46 @@ mod tests {
                 .table(&table, "t", vec![ColumnName::new("a")])
                 .expect("schema-aligned row must extract");
             assert_eq!(matching.rows.len(), 1);
-            assert_eq!(matching.rows[0].cells.get(&ColumnName::new("a")), Some(&CellValue::Null));
+            assert_eq!(matching.rows[0].cells, vec![CellValue::Null]);
+        });
+    }
+
+    #[test]
+    fn table_preserves_duplicate_column_names_positionally() {
+        z3::with_z3_config(&Config::new(), || {
+            let solver = Solver::new();
+            assert_eq!(solver.check(), SatResult::Sat);
+            let model = solver.get_model().expect("empty solver must produce a model");
+            let plan = RelationalExpression::Scan { table: TableName::new("orders"), alias: None };
+            let text_domain = TextDomain::from_plan(&plan);
+            let mut extractor = Extractor::new(&model, &text_domain);
+            let table = SymTable {
+                rows: vec![SymRow {
+                    present: Bool::from_bool(true),
+                    cols: vec![
+                        SymCol {
+                            qualifier: Some(TableName::new("orders")),
+                            name: ColumnName::new("id"),
+                            ty: SqlType::Int,
+                            val: SymVal::Int(SymInt::non_null(Int::from_i64(10))),
+                        },
+                        SymCol {
+                            qualifier: Some(TableName::new("customers")),
+                            name: ColumnName::new("id"),
+                            ty: SqlType::Int,
+                            val: SymVal::Int(SymInt::non_null(Int::from_i64(20))),
+                        },
+                    ],
+                }],
+            };
+
+            let columns = vec![ColumnName::new("id"), ColumnName::new("id")];
+            let extracted = extractor
+                .table(&table, "output", columns.clone())
+                .expect("join output with duplicate column names must extract");
+            assert_eq!(extracted.columns, columns);
+            assert_eq!(extracted.rows.len(), 1);
+            assert_eq!(extracted.rows[0].cells, vec![CellValue::Int(10), CellValue::Int(20)]);
         });
     }
 
