@@ -1,4 +1,8 @@
-use std::process::{Command, ExitCode};
+#![cfg(test)]
+
+use std::process::Command;
+
+use sqlws::ExitStatus;
 
 const SCHEMA_PATH: &str = "tests/fixtures/schema.toml";
 const LEGACY_LAWS_SCHEMA_PATH: &str = "tests/fixtures/invalid_schema_legacy_laws.toml";
@@ -10,27 +14,20 @@ const NO_LAWS_QUERY_PATH: &str = "tests/fixtures/no_laws.sql";
 const UNSUPPORTED_CTE_QUERY_PATH: &str = "tests/fixtures/unsupported_cte.sql";
 
 struct CliRun {
-    exit_code: ExitCode,
+    status: ExitStatus,
     stdout: String,
     stderr: String,
 }
 
-#[cfg(test)]
 fn run_cli(args: &[&str]) -> CliRun {
     let mut out = Vec::new();
     let mut err_out = Vec::new();
-    let exit_code = sqlws::run_from_iter(args.iter().copied(), &mut out, &mut err_out);
+    let status = sqlws::run(args.iter().copied(), &mut out, &mut err_out);
     let stdout = String::from_utf8(out).expect("stdout should be valid UTF-8");
     let stderr = String::from_utf8(err_out).expect("stderr should be valid UTF-8");
-    CliRun { exit_code, stdout, stderr }
+    CliRun { status, stdout, stderr }
 }
 
-#[cfg(test)]
-fn assert_exit_code(actual: ExitCode, expected: ExitCode) {
-    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-}
-
-#[cfg(test)]
 fn assert_all_outcomes_have_variant(file: &serde_json::Value, variant: &str) {
     let results = file["results"].as_array().expect("results should be a JSON array");
     assert!(!results.is_empty(), "expected at least one law result");
@@ -40,7 +37,6 @@ fn assert_all_outcomes_have_variant(file: &serde_json::Value, variant: &str) {
     );
 }
 
-#[cfg(test)]
 fn run_binary(args: &[&str]) -> (Option<i32>, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_sqlws"))
         .args(args)
@@ -63,7 +59,7 @@ fn single_file_all_pass_text() {
         PASSING_QUERY_PATH,
     ]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(0));
+    assert_eq!(run.status, ExitStatus::Pass);
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
     assert!(run.stdout.contains(PASSING_QUERY_PATH));
     assert!(run.stdout.contains("(bound: 3)"));
@@ -85,7 +81,7 @@ fn multi_file_mixed_pass_and_fail_text() {
         FAILING_QUERY_PATH,
     ]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(1));
+    assert_eq!(run.status, ExitStatus::Violated);
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
     assert!(run.stdout.contains(PASSING_QUERY_PATH));
     assert!(run.stdout.contains(FAILING_QUERY_PATH));
@@ -110,7 +106,7 @@ fn cli_bound_overrides_directive_bound() {
         BOUND_OVERRIDE_QUERY_PATH,
     ]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(0));
+    assert_eq!(run.status, ExitStatus::Pass);
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
     assert!(run.stdout.contains(BOUND_OVERRIDE_QUERY_PATH));
     assert!(run.stdout.contains("(bound: 2)"));
@@ -131,7 +127,7 @@ fn multi_file_json_output() {
         FAILING_QUERY_PATH,
     ]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(1));
+    assert_eq!(run.status, ExitStatus::Violated);
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
 
     let report: serde_json::Value =
@@ -154,7 +150,7 @@ fn multi_file_json_output() {
 fn bad_law_column_reports_miette_span_on_line_3() {
     let run = run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, BAD_LAW_COLUMN_QUERY_PATH]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(2));
+    assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
     assert!(run.stderr.contains("ordr_id"));
     assert!(run.stderr.contains(BAD_LAW_COLUMN_QUERY_PATH));
@@ -166,7 +162,7 @@ fn bad_law_column_reports_miette_span_on_line_3() {
 fn legacy_laws_in_schema_reports_miette_error() {
     let run = run_cli(&["sqlws", "check", "--schema", LEGACY_LAWS_SCHEMA_PATH, PASSING_QUERY_PATH]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(2));
+    assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
     assert!(run.stderr.contains("laws"));
     assert!(run.stderr.contains(LEGACY_LAWS_SCHEMA_PATH));
@@ -178,7 +174,7 @@ fn legacy_laws_in_schema_reports_miette_error() {
 fn zero_law_directives_fails_with_exit_2() {
     let run = run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, NO_LAWS_QUERY_PATH]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(2));
+    assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
     assert!(run.stderr.contains("law directive"));
 }
@@ -187,7 +183,7 @@ fn zero_law_directives_fails_with_exit_2() {
 fn unsupported_cte_reports_miette_error() {
     let run = run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, UNSUPPORTED_CTE_QUERY_PATH]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(2));
+    assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
     assert!(run.stderr.contains("WITH"));
     assert!(run.stderr.contains(UNSUPPORTED_CTE_QUERY_PATH));
@@ -199,14 +195,14 @@ fn unsupported_cte_reports_miette_error() {
 fn missing_file_paths_fail_with_exit_2() {
     let missing_query = "tests/fixtures/does_not_exist.sql";
     let query_run = run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, missing_query]);
-    assert_exit_code(query_run.exit_code, ExitCode::from(2));
+    assert_eq!(query_run.status, ExitStatus::Error);
     assert!(query_run.stdout.is_empty(), "expected empty stdout, got: {}", query_run.stdout);
     assert!(!query_run.stderr.is_empty());
     assert!(query_run.stderr.contains(missing_query));
 
     let missing_schema = "tests/fixtures/missing_schema.toml";
     let schema_run = run_cli(&["sqlws", "check", "--schema", missing_schema, PASSING_QUERY_PATH]);
-    assert_exit_code(schema_run.exit_code, ExitCode::from(2));
+    assert_eq!(schema_run.status, ExitStatus::Error);
     assert!(schema_run.stdout.is_empty(), "expected empty stdout, got: {}", schema_run.stdout);
     assert!(!schema_run.stderr.is_empty());
     assert!(schema_run.stderr.contains(missing_schema));
@@ -240,7 +236,7 @@ fn multi_file_json_emits_no_partial_output_when_second_query_fails() {
         BAD_LAW_COLUMN_QUERY_PATH,
     ]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(2));
+    assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
     assert!(run.stderr.contains("ordr_id"));
 }
@@ -250,8 +246,25 @@ fn zero_bound_cli_flag_fails_with_exit_2() {
     let run =
         run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, "--bound", "0", PASSING_QUERY_PATH]);
 
-    assert_exit_code(run.exit_code, ExitCode::from(2));
+    assert_eq!(run.status, ExitStatus::Error);
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
     assert!(run.stderr.contains("bound must be at least 1"));
     assert!(!run.stderr.contains(PASSING_QUERY_PATH));
+
+    let missing_schema = "tests/fixtures/missing_schema.toml";
+    let early_run = run_cli(&[
+        "sqlws",
+        "check",
+        "--schema",
+        missing_schema,
+        "--bound",
+        "0",
+        PASSING_QUERY_PATH,
+    ]);
+
+    assert_eq!(early_run.status, ExitStatus::Error);
+    assert!(early_run.stdout.is_empty(), "expected empty stdout, got: {}", early_run.stdout);
+    assert!(early_run.stderr.contains("bound must be at least 1"));
+    assert!(!early_run.stderr.contains(missing_schema));
+    assert!(!early_run.stderr.contains(PASSING_QUERY_PATH));
 }
