@@ -514,6 +514,33 @@ fn unsupported_temporal_constructs_report_spans() {
 }
 
 #[test]
+fn clock_functions_are_rejected_as_depending_on_the_current_time() {
+    let cases = [
+        ("SELECT id FROM events WHERE seen_at >= now()", "now", "now"),
+        (
+            "SELECT id FROM events WHERE seen_at < CURRENT_TIMESTAMP",
+            "CURRENT_TIMESTAMP",
+            "current_timestamp",
+        ),
+        ("SELECT id FROM events WHERE event_day = current_date", "current_date", "current_date"),
+        ("SELECT id FROM events WHERE seen_at > pg_catalog.now()", "pg_catalog.now", "now"),
+        (
+            "SELECT clock_timestamp() AS checked_at FROM events",
+            "clock_timestamp",
+            "clock_timestamp",
+        ),
+    ];
+    for (sql, spanned, name) in cases {
+        let err = lower_err(sql);
+        let FrontendError::UnsupportedConstruct { construct, .. } = &err else {
+            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
+        };
+        assert_eq!(construct, &format!("`{name}`, which depends on the current time"), "`{sql}`");
+        assert_eq!(span_text(sql, &err), spanned, "`{sql}`");
+    }
+}
+
+#[test]
 fn columns_of_different_temporal_types_stay_a_type_error() {
     let err = lower_err("SELECT id FROM events WHERE event_day < local_ts");
     let FrontendError::Ir { source, .. } = err else {

@@ -542,7 +542,11 @@ fn named_time_zone_literal_reports_missing_time_zone_database() {
 
 #[test]
 fn now_function_is_rejected_with_span() {
-    let stderr = check_error_stderr(TEMPORAL_SCHEMA_PATH, NOW_QUERY_PATH, "function `now`");
+    let stderr = check_error_stderr(
+        TEMPORAL_SCHEMA_PATH,
+        NOW_QUERY_PATH,
+        "`now`, which depends on the current time",
+    );
     insta::assert_snapshot!("temporal_now_stderr", stderr);
 }
 

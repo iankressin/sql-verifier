@@ -134,6 +134,7 @@ impl Lowerer<'_> {
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
+        self.reject_clock_function(func, span)?;
         match &mut cx.target {
             ExprTarget::Select(aggs) => aggs.aggregate(self, func, None),
             ExprTarget::Row if func.over.is_some() => {
@@ -143,6 +144,14 @@ impl Lowerer<'_> {
                 Err(self.unsupported(format!("function `{}` outside SELECT", func.name), span))
             }
         }
+    }
+
+    pub(super) fn reject_clock_function(&self, func: &Function, span: Span) -> Result<()> {
+        let Some(name) = clock_function_name(func) else {
+            return Ok(());
+        };
+        let construct = format!("`{name}`, which depends on the current time");
+        Err(self.unsupported(construct, span))
     }
 
     pub(super) fn column_ref(&self, expr: &Expr) -> Result<Option<ColumnRef>> {
@@ -217,6 +226,24 @@ impl Lowerer<'_> {
         };
         Ok(lowered)
     }
+}
+
+const CLOCK_FUNCTIONS: [&str; 10] = [
+    "now",
+    "current_timestamp",
+    "current_date",
+    "current_time",
+    "localtimestamp",
+    "localtime",
+    "transaction_timestamp",
+    "statement_timestamp",
+    "clock_timestamp",
+    "timeofday",
+];
+
+fn clock_function_name(func: &Function) -> Option<String> {
+    let name = func.name.0.last()?.as_ident()?.value.to_ascii_lowercase();
+    CLOCK_FUNCTIONS.contains(&name.as_str()).then_some(name)
 }
 
 pub(super) fn unwrap_nested(mut expr: &Expr) -> &Expr {
