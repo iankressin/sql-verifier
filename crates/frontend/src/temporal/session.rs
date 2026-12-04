@@ -2,6 +2,7 @@ use sqlws_ir::temporal::MICROS_PER_SECOND;
 use sqlws_ir::{SqlType, Timestamp};
 
 use super::TemporalError;
+use super::zones::{self, OffsetError};
 
 /// `PostgreSQL` session settings that change how date/time literals are read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -72,7 +73,7 @@ impl SessionSettings {
         })
     }
 
-    fn fixed_offset(&self) -> Result<UtcOffset, TemporalError> {
+    pub(super) fn fixed_offset(&self) -> Result<UtcOffset, TemporalError> {
         match &self.time_zone {
             SessionTimeZone::Fixed(offset) => Ok(*offset),
             SessionTimeZone::Named(zone) => {
@@ -83,15 +84,21 @@ impl SessionSettings {
 }
 
 impl SessionTimeZone {
-    /// Reads a `[session] time_zone` value: `UTC`, an ISO 8601 offset such as `+05:30`, or a
-    /// zone name resolved only when a literal needs it.
+    /// Reads a `[session] time_zone` value: a name that always means UTC (`UTC`, `GMT`, `Z`,
+    /// `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset east of UTC such as `+05:30`, or
+    /// a zone name resolved only when a literal needs it.
     #[must_use]
     pub fn from_setting(setting: &str) -> Self {
         let trimmed = setting.trim();
-        if trimmed.eq_ignore_ascii_case("UTC") {
+        if zones::is_utc_zone_name(&trimmed.to_ascii_lowercase()) {
             return Self::Fixed(UtcOffset::UTC);
         }
-        Self::Named(trimmed.to_owned())
+        match zones::parse_numeric_offset(trimmed) {
+            Ok(seconds_east) => Self::Fixed(UtcOffset::from_seconds_east(seconds_east)),
+            Err(OffsetError::Malformed | OffsetError::OutOfRange) => {
+                Self::Named(trimmed.to_owned())
+            }
+        }
     }
 }
 

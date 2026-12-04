@@ -1,36 +1,224 @@
+mod calendar;
+mod decode;
+mod fields;
+mod keywords;
+mod numbers;
 mod session;
+mod zones;
 
+#[cfg(test)]
+mod tests;
+
+use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
 use sqlws_ir::{Date, SqlType, Timestamp};
 use thiserror::Error;
 
+use calendar::{JULIAN_DAY_OF_2000_01_01, YearMonthDay};
+use decode::{CivilInput, DecodeError, Decoded, InputZone, SpecialValue};
+use fields::FieldBuffer;
 pub use session::{DateOrder, SessionSettings, SessionTimeZone, UtcOffset};
+
+const UNIX_EPOCH: YearMonthDay = YearMonthDay { year: 1970, month: 1, day: 1 };
+const UNIX_EPOCH_MICROS: i64 = -946_684_800_000_000;
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 pub enum TemporalError {
-    #[error("invalid input syntax for type {ty}: \"{input}\"")]
+    #[error("invalid input syntax for type {}: \"{input}\"", postgres_type_name(*.ty))]
     InvalidSyntax { ty: SqlType, input: String },
-    #[error("{ty} value out of range: \"{input}\"")]
+    #[error("date/time field value out of range: \"{input}\"")]
+    FieldOutOfRange { ty: SqlType, input: String },
+    #[error("time zone displacement out of range: \"{input}\"")]
+    TimeZoneDisplacementOutOfRange { ty: SqlType, input: String },
+    #[error("{} out of range: \"{input}\"", range_subject(*.ty))]
     OutOfRange { ty: SqlType, input: String },
-    #[error("{ty} input \"{input}\" depends on the current time, which sqlws does not model")]
+    #[error(
+        "{} input \"{input}\" depends on the current time, which sqlws does not model",
+        postgres_type_name(*.ty)
+    )]
     ClockDependent { ty: SqlType, input: String },
     #[error("time zone \"{zone}\" needs a time-zone database, which sqlws does not bundle yet")]
     NamedTimeZone { zone: String },
 }
 
-pub(crate) fn parse_date(input: &str, _session: &SessionSettings) -> Result<Date, TemporalError> {
-    Err(TemporalError::InvalidSyntax { ty: SqlType::Date, input: input.to_owned() })
+const fn postgres_type_name(ty: SqlType) -> &'static str {
+    match ty {
+        SqlType::Int => "integer",
+        SqlType::Bool => "boolean",
+        SqlType::Text => "text",
+        SqlType::Date => "date",
+        SqlType::Timestamp => "timestamp",
+        SqlType::TimestampTz => "timestamp with time zone",
+    }
 }
 
+const fn range_subject(ty: SqlType) -> &'static str {
+    match ty {
+        SqlType::Date => "date",
+        SqlType::Timestamp | SqlType::TimestampTz => "timestamp",
+        SqlType::Int | SqlType::Bool | SqlType::Text => postgres_type_name(ty),
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Target {
+    Date,
+    Timestamp,
+    TimestampTz,
+}
+
+impl Target {
+    const fn sql_type(self) -> SqlType {
+        match self {
+            Self::Date => SqlType::Date,
+            Self::Timestamp => SqlType::Timestamp,
+            Self::TimestampTz => SqlType::TimestampTz,
+        }
+    }
+
+    const fn field_buffer(self) -> FieldBuffer {
+        match self {
+            Self::Date => FieldBuffer { bytes: 129 },
+            Self::Timestamp | Self::TimestampTz => FieldBuffer { bytes: 153 },
+        }
+    }
+
+    fn error(self, kind: DecodeError, input: &str) -> TemporalError {
+        let (ty, input) = (self.sql_type(), input.to_owned());
+        match kind {
+            DecodeError::Malformed => TemporalError::InvalidSyntax { ty, input },
+            DecodeError::FieldOutOfRange => TemporalError::FieldOutOfRange { ty, input },
+            DecodeError::OffsetOutOfRange => {
+                TemporalError::TimeZoneDisplacementOutOfRange { ty, input }
+            }
+        }
+    }
+
+    fn out_of_range(self, input: &str) -> TemporalError {
+        TemporalError::OutOfRange { ty: self.sql_type(), input: input.to_owned() }
+    }
+
+    fn decode(self, input: &str, session: &SessionSettings) -> Result<Decoded, TemporalError> {
+        let fields = fields::split_fields(input, self.field_buffer())
+            .map_err(|_| self.error(DecodeError::Malformed, input))?;
+        decode::decode(&fields, session.date_order).map_err(|kind| self.error(kind, input))
+    }
+
+    fn reject_clock(self, civil: &CivilInput, input: &str) -> Result<(), TemporalError> {
+        if civil.reads_clock {
+            return Err(TemporalError::ClockDependent {
+                ty: self.sql_type(),
+                input: input.to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Parses `date` input as `PostgreSQL` 16 does under `session`.
+pub(crate) fn parse_date(input: &str, session: &SessionSettings) -> Result<Date, TemporalError> {
+    let target = Target::Date;
+    let date = match target.decode(input, session)? {
+        Decoded::Special(SpecialValue::Epoch) => date_value(UNIX_EPOCH),
+        Decoded::Special(SpecialValue::Infinity) => Some(Date::INFINITY),
+        Decoded::Special(SpecialValue::NegativeInfinity) => Some(Date::NEG_INFINITY),
+        Decoded::Civil(civil) => {
+            target.reject_clock(&civil, input)?;
+            ignore_zone(&civil.zone)?;
+            date_value(civil.date)
+        }
+    };
+    date.ok_or_else(|| target.out_of_range(input))
+}
+
+/// Parses `timestamp` (without time zone) input as `PostgreSQL` 16 does under `session`.
 pub(crate) fn parse_timestamp(
     input: &str,
-    _session: &SessionSettings,
+    session: &SessionSettings,
 ) -> Result<Timestamp, TemporalError> {
-    Err(TemporalError::InvalidSyntax { ty: SqlType::Timestamp, input: input.to_owned() })
+    let target = Target::Timestamp;
+    let timestamp = match target.decode(input, session)? {
+        Decoded::Special(special) => special_timestamp(special),
+        Decoded::Civil(civil) => {
+            target.reject_clock(&civil, input)?;
+            ignore_zone(&civil.zone)?;
+            local_micros(&civil).and_then(finite_timestamp)
+        }
+    };
+    timestamp.ok_or_else(|| target.out_of_range(input))
 }
 
+/// Parses `timestamptz` input as `PostgreSQL` 16 does under `session`: a literal without a zone
+/// is read in the session time zone.
 pub(crate) fn parse_timestamptz(
     input: &str,
-    _session: &SessionSettings,
+    session: &SessionSettings,
 ) -> Result<Timestamp, TemporalError> {
-    Err(TemporalError::InvalidSyntax { ty: SqlType::TimestampTz, input: input.to_owned() })
+    let target = Target::TimestampTz;
+    let timestamp = match target.decode(input, session)? {
+        Decoded::Special(special) => special_timestamp(special),
+        Decoded::Civil(civil) => {
+            target.reject_clock(&civil, input)?;
+            let offset = zone_offset(&civil.zone, session)?;
+            let shift = i64::from(offset.seconds_east()) * MICROS_PER_SECOND;
+            local_micros(&civil)
+                .and_then(|local| local.checked_sub(shift))
+                .and_then(finite_timestamp)
+        }
+    };
+    timestamp.ok_or_else(|| target.out_of_range(input))
+}
+
+// PostgreSQL's date and timestamp (without time zone) input accepts and then ignores any time
+// zone in the literal; only a zone name sqlws cannot check is refused.
+fn ignore_zone(zone: &InputZone) -> Result<(), TemporalError> {
+    match zone {
+        InputZone::Unverified { name } => Err(TemporalError::NamedTimeZone { zone: name.clone() }),
+        InputZone::Session | InputZone::Fixed { .. } | InputZone::Dynamic { .. } => Ok(()),
+    }
+}
+
+fn zone_offset(zone: &InputZone, session: &SessionSettings) -> Result<UtcOffset, TemporalError> {
+    match zone {
+        InputZone::Session => session.fixed_offset(),
+        InputZone::Fixed { seconds_east } => Ok(UtcOffset::from_seconds_east(*seconds_east)),
+        InputZone::Dynamic { zone } => {
+            Err(TemporalError::NamedTimeZone { zone: (*zone).to_owned() })
+        }
+        InputZone::Unverified { name } => Err(TemporalError::NamedTimeZone { zone: name.clone() }),
+    }
+}
+
+fn special_timestamp(special: SpecialValue) -> Option<Timestamp> {
+    match special {
+        SpecialValue::Epoch => finite_timestamp(UNIX_EPOCH_MICROS),
+        SpecialValue::Infinity => Some(Timestamp::INFINITY),
+        SpecialValue::NegativeInfinity => Some(Timestamp::NEG_INFINITY),
+    }
+}
+
+fn days_since_2000(date: YearMonthDay) -> Option<i64> {
+    if !calendar::has_julian_day(date.year, date.month) {
+        return None;
+    }
+    Some(calendar::julian_day(date) - JULIAN_DAY_OF_2000_01_01)
+}
+
+fn date_value(date: YearMonthDay) -> Option<Date> {
+    let days = i32::try_from(days_since_2000(date)?).ok()?;
+    Date::from_days(days).filter(|value| value.is_finite())
+}
+
+fn local_micros(civil: &CivilInput) -> Option<i64> {
+    let days = days_since_2000(civil.date)?;
+    let micros = days.checked_mul(MICROS_PER_DAY)?.checked_add(civil.time.total_micros()?)?;
+    // PostgreSQL rejects a timestamp whose date lies before 1999-12-31 but whose time of day
+    // (which may exceed 24 hours in run-together `hhmmss` input) carries it past 2000-01-01.
+    if micros > 0 && days < -1 {
+        return None;
+    }
+    Some(micros)
+}
+
+fn finite_timestamp(micros: i64) -> Option<Timestamp> {
+    Timestamp::from_micros(micros).filter(|value| value.is_finite())
 }
