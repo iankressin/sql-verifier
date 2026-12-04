@@ -10,6 +10,7 @@ use sqlws_ir::{
 
 use crate::error::FrontendError;
 use crate::span::from_byte_range;
+use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone};
 
 const DEFAULT_MAX_BOUND: usize = 3;
 
@@ -18,6 +19,7 @@ pub struct SchemaSpec {
     catalog: Catalog,
     axioms: Vec<Axiom>,
     default_max_bound: VerificationBound,
+    session: SessionSettings,
 }
 
 impl SchemaSpec {
@@ -35,12 +37,20 @@ impl SchemaSpec {
     pub const fn default_max_bound(&self) -> VerificationBound {
         self.default_max_bound
     }
+
+    /// The `[session]` settings every date/time literal in a query is read under.
+    #[must_use]
+    pub const fn session(&self) -> &SessionSettings {
+        &self.session
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSchema {
     max_bound: Option<usize>,
+    #[serde(default)]
+    session: RawSession,
     #[serde(default)]
     tables: Vec<RawTable>,
     #[serde(default)]
@@ -74,6 +84,47 @@ enum RawSqlType {
     Timestamp,
     #[serde(rename = "timestamptz")]
     TimestampTz,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSession {
+    #[serde(default, deserialize_with = "deserialize_time_zone")]
+    time_zone: SessionTimeZone,
+    #[serde(default, deserialize_with = "deserialize_date_order")]
+    date_order: DateOrder,
+}
+
+impl From<RawSession> for SessionSettings {
+    fn from(RawSession { time_zone, date_order }: RawSession) -> Self {
+        Self { time_zone, date_order }
+    }
+}
+
+// PostgreSQL rejects an empty TimeZone setting; any other text is a UTC offset or a zone name.
+fn deserialize_time_zone<'de, D>(deserializer: D) -> Result<SessionTimeZone, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let setting = String::deserialize(deserializer)?;
+    if setting.trim().is_empty() {
+        return Err(de::Error::custom(
+            "invalid time_zone \"\": expected \"UTC\", a UTC offset such as \"+05:30\", or a time zone name",
+        ));
+    }
+    Ok(SessionTimeZone::from_setting(&setting))
+}
+
+fn deserialize_date_order<'de, D>(deserializer: D) -> Result<DateOrder, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let setting = String::deserialize(deserializer)?;
+    DateOrder::from_setting(&setting).ok_or_else(|| {
+        de::Error::custom(format!(
+            "invalid date_order \"{setting}\": expected \"MDY\", \"DMY\" or \"YMD\""
+        ))
+    })
 }
 
 #[derive(Debug)]
@@ -156,8 +207,9 @@ fn default_nullable() -> bool {
 /// Parses and validates a TOML schema specification into a [`SchemaSpec`].
 ///
 /// # Errors
-/// Returns [`FrontendError`] if TOML parsing fails, `max_bound` is `0`, no tables are declared,
-/// duplicate table names appear, or catalog and axiom IR validation fails.
+/// Returns [`FrontendError`] if TOML parsing fails (including an invalid `[session]` setting),
+/// `max_bound` is `0`, no tables are declared, duplicate table names appear, or catalog and axiom
+/// IR validation fails.
 pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
     let raw: RawSchema = toml::from_str(input).map_err(|err| FrontendError::TomlParse {
         message: err.message().to_owned(),
@@ -176,7 +228,7 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
         validate_axiom(&catalog, axiom)
             .map_err(|source| FrontendError::Ir { source, span: None })?;
     }
-    Ok(SchemaSpec { catalog, axioms, default_max_bound })
+    Ok(SchemaSpec { catalog, axioms, default_max_bound, session: raw.session.into() })
 }
 
 fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
