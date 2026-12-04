@@ -266,6 +266,33 @@ mod tests {
     }
 
     #[test]
+    fn temporal_cells_serialize_to_json_as_postgres_iso_text_and_round_trip() {
+        let date = Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date");
+        let half_second = CivilTime { hour: 9, minute: 30, second: 0, microsecond: 500_000 };
+        let stamp = civil_timestamp(2026, 11, 1, half_second);
+        let cells = vec![
+            CellValue::Date(date),
+            CellValue::Timestamp(stamp),
+            CellValue::TimestampTz(stamp),
+            CellValue::TimestampTz(Timestamp::NEG_INFINITY),
+        ];
+        let json = serde_json::to_value(&cells).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"Date": "2026-11-01"},
+                {"Timestamp": "2026-11-01 09:30:00.5"},
+                {"TimestampTz": "2026-11-01 09:30:00.5+00"},
+                {"TimestampTz": "-infinity"},
+            ])
+        );
+        let decoded: Vec<CellValue> = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, cells);
+        let raw_micros = serde_json::json!([{"Timestamp": 0}]);
+        assert!(serde_json::from_value::<Vec<CellValue>>(raw_micros).is_err());
+    }
+
+    #[test]
     fn formats_bc_and_infinite_temporal_cells() {
         let bc_date = Date::from_civil(CivilDate::new(0, 1, 1)).expect("year 0 is 1 BC");
         let bc_timestamp = civil_timestamp(-4713, 11, 24, CivilTime::default());
