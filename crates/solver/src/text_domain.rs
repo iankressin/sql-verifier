@@ -85,7 +85,14 @@ fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) 
             out.insert(text.clone());
         }
         ScalarExpression::Column(_)
-        | ScalarExpression::Literal(Literal::Null | Literal::Int(_) | Literal::Bool(_)) => {}
+        | ScalarExpression::Literal(
+            Literal::Null
+            | Literal::Int(_)
+            | Literal::Bool(_)
+            | Literal::Date(_)
+            | Literal::Timestamp(_)
+            | Literal::TimestampTz(_),
+        ) => {}
         ScalarExpression::Unary { expr, .. } => collect_expr_literals(expr, out),
         ScalarExpression::Binary { left, right, .. } => {
             collect_expr_literals(left, out);

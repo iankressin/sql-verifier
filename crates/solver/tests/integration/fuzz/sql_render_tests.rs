@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, JoinKind, Literal, RelationalExpression, ScalarExpression,
-    SqlType, TableInstance, TableName, UnaryOp, validate_plan,
+    AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, Date, JoinKind, Literal,
+    RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, Timestamp,
+    UnaryOp, validate_plan,
 };
 
 use super::sql_render::render_sql;
+use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::dsl::{
     agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, proj_item, qcol, qref, row,
@@ -438,4 +440,55 @@ fn render_sql_skips_scan_aliases_when_allocating_subquery_aliases() {
     ]);
     let expected = table_rows(&["lx", "ry"], vec![row([CellValue::Int(2), CellValue::Int(2)])]);
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+}
+
+fn temporal_literal_cases() -> Vec<(Literal, CellValue)> {
+    let dates = date_pool().into_iter().map(|date| (Literal::Date(date), CellValue::Date(date)));
+    let timestamps = timestamp_pool()
+        .into_iter()
+        .map(|timestamp| (Literal::Timestamp(timestamp), CellValue::Timestamp(timestamp)));
+    let instants = timestamp_pool()
+        .into_iter()
+        .map(|timestamp| (Literal::TimestampTz(timestamp), CellValue::TimestampTz(timestamp)));
+    dates.chain(timestamps).chain(instants).collect()
+}
+
+#[test]
+fn renders_temporal_literals_in_duckdb_syntax() {
+    let bc_date = Date::from_civil(CivilDate::new(0, 12, 31)).expect("valid date");
+    let half_second = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 500_000 };
+    let instant = Timestamp::from_civil(CivilDate::new(2026, 11, 1), half_second).expect("valid");
+    let plan = RelationalExpression::Project {
+        input: Box::new(scan("t", None)),
+        items: vec![
+            proj_item(ScalarExpression::Literal(Literal::Date(bc_date)), "d"),
+            proj_item(ScalarExpression::Literal(Literal::Timestamp(Timestamp::INFINITY)), "ts"),
+            proj_item(ScalarExpression::Literal(Literal::TimestampTz(instant)), "tz"),
+        ],
+    };
+    assert_eq!(
+        render_sql(&plan),
+        concat!(
+            r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
+            r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "t""#,
+        )
+    );
+}
+
+#[test]
+fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
+    let cat = catalog(vec![table_schema("t", vec![not_null_col("x", SqlType::Int)])]);
+    let cases = temporal_literal_cases();
+    let aliases: Vec<String> = (0..cases.len()).map(|idx| format!("v{idx}")).collect();
+    let items = cases
+        .iter()
+        .zip(&aliases)
+        .map(|((literal, _), alias)| proj_item(ScalarExpression::Literal(literal.clone()), alias))
+        .collect();
+    let plan = RelationalExpression::Project { input: Box::new(scan("t", None)), items };
+    let one_row = inputs([("t", table_rows(&["x"], vec![row([CellValue::Int(1)])]))]);
+    let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
+    let cells = cases.into_iter().map(|(_, cell)| cell).collect();
+    let expected = table_rows(&alias_refs, vec![Row { cells }]);
+    assert_rendered_sql_matches_bag(&cat, &plan, &one_row, &expected);
 }

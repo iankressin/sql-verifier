@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, ColumnDef, ColumnName, ColumnRef,
-    IrError, JoinKind, Law, Literal, OutputColumn, OutputSchema, ProjectionItem,
-    RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, TypeContext, UnaryOp,
-    VerificationBound, VerificationSpec, validate_axiom, validate_catalog, validate_law,
-    validate_plan, validate_spec,
+    AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CivilDate, CivilTime, ColumnDef,
+    ColumnName, ColumnRef, Date, IrError, JoinKind, Law, Literal, OutputColumn, OutputSchema,
+    ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema,
+    Timestamp, TypeContext, UnaryOp, VerificationBound, VerificationSpec, validate_axiom,
+    validate_catalog, validate_law, validate_plan, validate_spec,
 };
 
 fn col_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
@@ -780,4 +780,119 @@ fn column_ref_matches_and_output_schema_resolve_via_public_api() {
     );
     assert_eq!(schema.resolve_unqualified(&total), Ok(&out_col(None, "total", SqlType::Int, true)));
     assert_eq!(schema.resolve_unqualified(&id), Err(IrError::AmbiguousColumn(id)));
+}
+
+fn temporal_catalog() -> Catalog {
+    let events = TableSchema {
+        columns: vec![
+            col_def("day", SqlType::Date, false),
+            col_def("local_at", SqlType::Timestamp, true),
+            col_def("at", SqlType::TimestampTz, false),
+            col_def("label", SqlType::Text, true),
+        ],
+    };
+    Catalog { tables: BTreeMap::from([(TableName::new("events"), events)]) }
+}
+
+fn filter_events(predicate: ScalarExpression) -> RelationalExpression {
+    RelationalExpression::Filter { input: Box::new(scan("events", None)), predicate }
+}
+
+fn ordering_mismatch(expected: SqlType, actual: SqlType) -> Result<OutputSchema, IrError> {
+    Err(IrError::TypeMismatch { expected, actual, context: TypeContext::OrderingComparison })
+}
+
+#[test]
+fn ordering_accepts_same_temporal_types_columns_literals_and_untyped_null() {
+    let catalog = temporal_catalog();
+    let noon = Timestamp::from_civil(
+        CivilDate::new(2026, 11, 1),
+        CivilTime { hour: 12, minute: 0, second: 0, microsecond: 0 },
+    )
+    .expect("valid timestamp");
+    let first = Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date");
+    let predicates = [
+        bin(BinaryOp::Lt, col_expr(None, "day"), ScalarExpression::Literal(Literal::Date(first))),
+        bin(
+            BinaryOp::Gte,
+            col_expr(None, "local_at"),
+            ScalarExpression::Literal(Literal::Timestamp(noon)),
+        ),
+        bin(
+            BinaryOp::Gt,
+            ScalarExpression::Literal(Literal::TimestampTz(noon)),
+            col_expr(None, "at"),
+        ),
+        bin(BinaryOp::Lte, col_expr(None, "at"), col_expr(None, "at")),
+        bin(BinaryOp::Lt, ScalarExpression::Literal(Literal::Null), col_expr(None, "day")),
+    ];
+    for predicate in predicates {
+        assert!(validate_plan(&catalog, &filter_events(predicate.clone())).is_ok(), "{predicate}");
+    }
+}
+
+#[test]
+fn ordering_rejects_mixed_temporal_types_and_unorderable_types() {
+    let catalog = temporal_catalog();
+    let mixed_zone = bin(BinaryOp::Lt, col_expr(None, "local_at"), col_expr(None, "at"));
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(mixed_zone)),
+        ordering_mismatch(SqlType::Timestamp, SqlType::TimestampTz)
+    );
+    let date_vs_int =
+        bin(BinaryOp::Gt, ScalarExpression::Literal(Literal::Int(1)), col_expr(None, "day"));
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(date_vs_int)),
+        ordering_mismatch(SqlType::Int, SqlType::Date)
+    );
+    let text_vs_date = bin(BinaryOp::Lt, col_expr(None, "label"), col_expr(None, "day"));
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(text_vs_date)),
+        ordering_mismatch(SqlType::Date, SqlType::Text)
+    );
+    let text_vs_text = bin(BinaryOp::Lt, col_expr(None, "label"), col_expr(None, "label"));
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(text_vs_text)),
+        ordering_mismatch(SqlType::Int, SqlType::Text)
+    );
+}
+
+#[test]
+fn temporal_equality_typing_and_predicate_and_projection_types() {
+    let catalog = temporal_catalog();
+    let date_eq_timestamp = bin(BinaryOp::Eq, col_expr(None, "day"), col_expr(None, "local_at"));
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(date_eq_timestamp)),
+        Err(IrError::TypeMismatch {
+            expected: SqlType::Date,
+            actual: SqlType::Timestamp,
+            context: TypeContext::EqualityComparison,
+        })
+    );
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(col_expr(None, "at"))),
+        Err(IrError::PredicateNotBool { actual: SqlType::TimestampTz })
+    );
+
+    let projection = RelationalExpression::Project {
+        input: Box::new(scan("events", None)),
+        items: vec![
+            ProjectionItem {
+                expr: ScalarExpression::Literal(Literal::Date(Date::INFINITY)),
+                alias: ColumnName::new("forever"),
+            },
+            ProjectionItem {
+                expr: bin(BinaryOp::Lt, col_expr(None, "local_at"), col_expr(None, "local_at")),
+                alias: ColumnName::new("earlier"),
+            },
+        ],
+    };
+    let schema = validate_plan(&catalog, &projection).expect("valid projection");
+    assert_eq!(
+        schema.columns,
+        vec![
+            out_col(None, "forever", SqlType::Date, false),
+            out_col(None, "earlier", SqlType::Bool, true),
+        ]
+    );
 }

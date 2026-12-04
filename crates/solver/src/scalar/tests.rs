@@ -1,17 +1,18 @@
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnRef, Literal, RelationalExpression, ScalarExpression, SqlType,
-    TableName, UnaryOp,
+    BinaryOp, ColumnName, ColumnRef, Date, Literal, RelationalExpression, ScalarExpression,
+    SqlType, TableName, Timestamp, UnaryOp,
 };
 use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver, with_z3_config};
 
 use crate::sym::{SymBool, SymColMeta, SymInt, SymVal};
 use crate::test_support::{
-    assert_invariant_err, col_meta, eval_z3_bool, eval_z3_int, mk_bool, mk_int,
+    assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, eval_z3_bool,
+    eval_z3_int, mk_bool, mk_int, timestamp_val, timestamptz_val,
 };
 use crate::text_domain::TextDomain;
 
-use super::{eval_predicate, eval_scalar};
+use super::{eval_predicate, eval_scalar, infer_expr_type};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TriBool {
@@ -52,6 +53,18 @@ fn lit_bool(value: bool) -> ScalarExpression {
 
 fn lit_text(value: &str) -> ScalarExpression {
     ScalarExpression::Literal(Literal::Text(value.to_owned()))
+}
+
+fn lit_date(value: Date) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Date(value))
+}
+
+fn lit_timestamp(value: Timestamp) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Timestamp(value))
+}
+
+fn lit_timestamptz(value: Timestamp) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::TimestampTz(value))
 }
 
 fn col_expr(qualifier: Option<&str>, name: &str) -> ScalarExpression {
@@ -420,5 +433,128 @@ fn scalar_operator_mismatches_column_resolution_and_symbolic_eq() {
         solver.assert(&eq_pred);
         solver.assert(Bool::or(&[&x.is_null, &y.is_null]));
         assert_eq!(solver.check(), SatResult::Unsat);
+    });
+}
+
+fn temporal_ladders() -> [(SqlType, [ScalarExpression; 5]); 3] {
+    let mid_date = civil_date(2026, 11, 1);
+    let mid_instant = civil_timestamp(2026, 11, 1, 12);
+    [
+        (
+            SqlType::Date,
+            [Date::NEG_INFINITY, Date::MIN, mid_date, Date::MAX, Date::INFINITY].map(lit_date),
+        ),
+        (
+            SqlType::Timestamp,
+            [
+                Timestamp::NEG_INFINITY,
+                Timestamp::MIN,
+                mid_instant,
+                Timestamp::MAX,
+                Timestamp::INFINITY,
+            ]
+            .map(lit_timestamp),
+        ),
+        (
+            SqlType::TimestampTz,
+            [
+                Timestamp::NEG_INFINITY,
+                Timestamp::MIN,
+                mid_instant,
+                Timestamp::MAX,
+                Timestamp::INFINITY,
+            ]
+            .map(lit_timestamptz),
+        ),
+    ]
+}
+
+#[test]
+fn temporal_ordering_places_infinities_around_every_finite_value() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        for (ty, ladder) in temporal_ladders() {
+            assert_eq!(infer_expr_type(&ladder[2], &[]), Ok(Some(ty)));
+            assert_ladder_is_strictly_increasing(&ladder, &domain);
+        }
+    });
+}
+
+fn assert_ladder_is_strictly_increasing(ladder: &[ScalarExpression], domain: &TextDomain) {
+    for (i, lhs) in ladder.iter().enumerate() {
+        for (j, rhs) in ladder.iter().enumerate() {
+            assert_ordering_matches_positions(lhs, rhs, i.cmp(&j), domain);
+        }
+    }
+}
+
+fn assert_ordering_matches_positions(
+    lhs: &ScalarExpression,
+    rhs: &ScalarExpression,
+    position: std::cmp::Ordering,
+    domain: &TextDomain,
+) {
+    for (op, expected) in [
+        (BinaryOp::Lt, position.is_lt()),
+        (BinaryOp::Lte, position.is_le()),
+        (BinaryOp::Gt, position.is_gt()),
+        (BinaryOp::Gte, position.is_ge()),
+    ] {
+        assert_predicate_eq(&bin(op, lhs.clone(), rhs.clone()), &[], &[], domain, expected);
+    }
+}
+
+fn comparisons_with_null(null_column: &str, values: &[ScalarExpression]) -> Vec<ScalarExpression> {
+    let mut out = Vec::new();
+    for value in values {
+        for op in [BinaryOp::Lt, BinaryOp::Gte, BinaryOp::Eq, BinaryOp::Neq] {
+            out.push(bin(op, col_expr(None, null_column), value.clone()));
+            out.push(bin(op, value.clone(), lit_null()));
+        }
+    }
+    out
+}
+
+#[test]
+fn temporal_comparisons_with_null_operands_are_unknown() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        let schema = vec![
+            col_meta(None, "d", SqlType::Date),
+            col_meta(None, "ts", SqlType::Timestamp),
+            col_meta(None, "tz", SqlType::TimestampTz),
+        ];
+        let vals = vec![date_val(None), timestamp_val(None), timestamptz_val(None)];
+        for ((_, ladder), column) in temporal_ladders().into_iter().zip(["d", "ts", "tz"]) {
+            for expr in comparisons_with_null(column, &ladder) {
+                assert_scalar_bool(&expr, &schema, &vals, &domain, TriBool::Unknown);
+            }
+            let is_null = un(UnaryOp::IsNull, col_expr(None, column));
+            assert_scalar_bool(&is_null, &schema, &vals, &domain, TriBool::True);
+        }
+    });
+}
+
+#[test]
+fn temporal_operands_reject_arithmetic_and_cross_type_comparisons() {
+    with_z3_config(&Config::new(), || {
+        let domain = text_domain_with(&["2026-11-01"]);
+        let date = lit_date(civil_date(2026, 11, 1));
+        let timestamp = lit_timestamp(civil_timestamp(2026, 11, 1, 0));
+        let timestamptz = lit_timestamptz(civil_timestamp(2026, 11, 1, 0));
+        for expr in [
+            bin(BinaryOp::Add, date.clone(), lit_int(1)),
+            bin(BinaryOp::Sub, timestamp.clone(), timestamp.clone()),
+            un(UnaryOp::Neg, timestamptz.clone()),
+            bin(BinaryOp::Lt, date.clone(), timestamp.clone()),
+            bin(BinaryOp::Gte, timestamp.clone(), timestamptz.clone()),
+            bin(BinaryOp::Gt, timestamptz.clone(), date.clone()),
+            bin(BinaryOp::Lte, date.clone(), lit_int(0)),
+            bin(BinaryOp::Lt, lit_text("2026-11-01"), date.clone()),
+            bin(BinaryOp::Eq, date, timestamp.clone()),
+            bin(BinaryOp::Neq, timestamp, timestamptz),
+        ] {
+            assert_invariant_err(&eval_scalar(&expr, &[], &[], &domain));
+        }
     });
 }

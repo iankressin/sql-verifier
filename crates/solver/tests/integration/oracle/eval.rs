@@ -345,7 +345,11 @@ fn coalesced_int_sum(instance: &TableInstance, column: &ColumnName) -> Result<i1
             CellValue::Int(value) => {
                 total = total.checked_add(*value).ok_or(OracleError::IntegerOverflow)?;
             }
-            CellValue::Bool(_) | CellValue::Text(_) => {
+            CellValue::Bool(_)
+            | CellValue::Text(_)
+            | CellValue::Date(_)
+            | CellValue::Timestamp(_)
+            | CellValue::TimestampTz(_) => {
                 return Err(OracleError::NonIntegerValueInSum {
                     column: column.clone(),
                     value: cell.clone(),

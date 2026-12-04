@@ -1,0 +1,127 @@
+use sqlws_ir::{
+    Catalog, CellValue, CivilDate, CivilTime, Date, Row, SqlType, TableInstance, Timestamp,
+};
+
+use crate::fuzz::temporal_pool::{date_pool, duckdb_max_timestamp, timestamp_pool};
+use crate::oracle::{DuckDbSession, OracleError, assert_bag_eq};
+use crate::support::dsl::{catalog, inputs, null_col, row, table_rows, table_schema};
+
+const COLUMNS: [&str; 3] = ["d", "ts", "tz"];
+
+fn temporal_catalog() -> Catalog {
+    catalog(vec![table_schema(
+        "t",
+        vec![
+            null_col("d", SqlType::Date),
+            null_col("ts", SqlType::Timestamp),
+            null_col("tz", SqlType::TimestampTz),
+        ],
+    )])
+}
+
+fn temporal_row(date: Date, timestamp: Timestamp) -> Row {
+    row([CellValue::Date(date), CellValue::Timestamp(timestamp), CellValue::TimestampTz(timestamp)])
+}
+
+fn pool_table() -> TableInstance {
+    let mut rows: Vec<Row> =
+        date_pool().into_iter().zip(timestamp_pool()).map(|(d, ts)| temporal_row(d, ts)).collect();
+    rows.push(row([CellValue::Null, CellValue::Null, CellValue::Null]));
+    rows.push(temporal_row(Date::INFINITY, Timestamp::NEG_INFINITY));
+    rows.push(temporal_row(Date::INFINITY, Timestamp::NEG_INFINITY));
+    table_rows(&COLUMNS, rows)
+}
+
+fn open_session() -> DuckDbSession {
+    DuckDbSession::open().expect("DuckDB session must initialize")
+}
+
+#[test]
+fn duckdb_round_trips_temporal_cells_with_infinities_nulls_duplicates_and_empty_tables() {
+    let mut session = open_session();
+    let cat = temporal_catalog();
+    let table = pool_table();
+    let actual = session
+        .execute_one("SELECT * FROM t", &cat, &inputs([("t", table.clone())]))
+        .expect("pool values must load and read back");
+    assert_eq!(assert_bag_eq(&table, &actual), Ok(()));
+
+    let empty = table_rows(&COLUMNS, Vec::new());
+    let actual_empty = session
+        .execute_one("SELECT * FROM t", &cat, &inputs([("t", empty.clone())]))
+        .expect("empty table must load");
+    assert_eq!(assert_bag_eq(&empty, &actual_empty), Ok(()));
+}
+
+#[test]
+fn duckdb_orders_both_infinities_around_every_finite_pool_value() {
+    let mut session = open_session();
+    let sql = concat!(
+        "SELECT * FROM t WHERE d > DATE '-infinity' AND d < DATE 'infinity' ",
+        "AND ts > TIMESTAMP '-infinity' AND ts < TIMESTAMP 'infinity' ",
+        "AND tz > TIMESTAMPTZ '-infinity' AND tz < TIMESTAMPTZ 'infinity'",
+    );
+    let actual = session
+        .execute_one(sql, &temporal_catalog(), &inputs([("t", pool_table())]))
+        .expect("infinity comparisons must run");
+    let finite_rows = pool_table()
+        .rows
+        .into_iter()
+        .filter(|candidate| candidate.cells.iter().all(is_finite_temporal))
+        .collect();
+    assert_eq!(assert_bag_eq(&table_rows(&COLUMNS, finite_rows), &actual), Ok(()));
+}
+
+fn is_finite_temporal(cell: &CellValue) -> bool {
+    match cell {
+        CellValue::Date(date) => date.is_finite(),
+        CellValue::Timestamp(timestamp) | CellValue::TimestampTz(timestamp) => {
+            timestamp.is_finite()
+        }
+        CellValue::Null | CellValue::Int(_) | CellValue::Bool(_) | CellValue::Text(_) => false,
+    }
+}
+
+#[test]
+fn session_reads_timestamptz_text_without_an_offset_as_utc() {
+    let mut session = open_session();
+    let actual = session
+        .query_current(concat!(
+            "SELECT TIMESTAMPTZ '2026-11-01 00:00:00' AS no_offset, ",
+            "CAST(TIMESTAMP '2026-11-01 00:00:00' AS TIMESTAMPTZ) AS cast_from_timestamp, ",
+            "TIMESTAMPTZ '2026-11-01 03:00:00+03' AS east_offset",
+        ))
+        .expect("timestamptz literals must parse");
+    let midnight = Timestamp::from_civil(CivilDate::new(2026, 11, 1), CivilTime::default())
+        .expect("valid timestamp");
+    let utc_midnight = CellValue::TimestampTz(midnight);
+    assert_eq!(actual.rows, vec![row([utc_midnight.clone(), utc_midnight.clone(), utc_midnight])]);
+}
+
+#[test]
+fn oracle_fails_loudly_on_values_only_one_side_can_represent() {
+    let mut session = open_session();
+    let beyond_duckdb = duckdb_max_timestamp().checked_add_micros(1).expect("PostgreSQL value");
+    for cells in [
+        [CellValue::Null, CellValue::Timestamp(Timestamp::MAX), CellValue::Null],
+        [CellValue::Null, CellValue::Null, CellValue::TimestampTz(beyond_duckdb)],
+    ] {
+        let unrepresentable = cells.iter().find(|cell| !cell.is_null()).cloned();
+        let dataset = inputs([("t", table_rows(&COLUMNS, vec![row(cells)]))]);
+        let result = session.execute_one("SELECT * FROM t", &temporal_catalog(), &dataset);
+        let Some(value) = unrepresentable else { panic!("each case holds one temporal value") };
+        assert_eq!(result, Err(OracleError::UnrepresentableInDuckDb { value }));
+    }
+
+    for (sql, expected_ty) in [
+        ("SELECT DATE '4714-11-23 (BC)' AS v", SqlType::Date),
+        ("SELECT TIMESTAMP '4714-11-23 (BC) 23:59:59.999999' AS v", SqlType::Timestamp),
+        ("SELECT TIMESTAMPTZ '5000-01-01 (BC) 00:00:00+00' AS v", SqlType::TimestampTz),
+    ] {
+        let result = session.query_current(sql);
+        assert!(
+            matches!(result, Err(OracleError::OutsidePostgresDomain { ty, .. }) if ty == expected_ty),
+            "{sql}: expected OutsidePostgresDomain for {expected_ty}, got {result:?}",
+        );
+    }
+}

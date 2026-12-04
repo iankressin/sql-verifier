@@ -1,4 +1,4 @@
-use sqlws_ir::IrError;
+use sqlws_ir::{IrError, SqlType};
 
 pub(crate) type Result<T, E = SolverError> = std::result::Result<T, E>;
 
@@ -19,6 +19,9 @@ pub enum SolverError {
     #[error("failed to parse integer value `{raw}` from model")]
     IntegerParseFailed { raw: String },
 
+    #[error("model value `{raw}` for `{symbol}` is outside the {ty} value domain")]
+    ValueOutOfDomain { symbol: String, ty: SqlType, raw: i128 },
+
     #[error("solver returned unknown: {reason}")]
     SolverUnknown { reason: String },
 }
@@ -33,7 +36,7 @@ impl SolverError {
 mod tests {
     use std::error::Error as _;
 
-    use sqlws_ir::{IrError, TableName};
+    use sqlws_ir::{IrError, SqlType, TableName};
 
     use super::SolverError;
 
@@ -61,6 +64,16 @@ mod tests {
 
         let parse_failed = SolverError::IntegerParseFailed { raw: String::from("abc") };
         assert_eq!(parse_failed.to_string(), "failed to parse integer value `abc` from model");
+
+        let out_of_domain = SolverError::ValueOutOfDomain {
+            symbol: String::from("t[0].d.val"),
+            ty: SqlType::Date,
+            raw: -1,
+        };
+        assert_eq!(
+            out_of_domain.to_string(),
+            "model value `-1` for `t[0].d.val` is outside the DATE value domain"
+        );
 
         let unknown = SolverError::SolverUnknown { reason: String::from("timeout") };
         assert_eq!(unknown.to_string(), "solver returned unknown: timeout");

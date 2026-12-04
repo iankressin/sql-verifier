@@ -70,6 +70,10 @@ enum RawSqlType {
     Int,
     Bool,
     Text,
+    Date,
+    Timestamp,
+    #[serde(rename = "timestamptz")]
+    TimestampTz,
 }
 
 #[derive(Debug)]

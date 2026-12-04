@@ -16,7 +16,15 @@ pub(super) struct JoinSetup {
 }
 
 fn sql_type_strategy() -> BoxedStrategy<SqlType> {
-    prop_oneof![Just(SqlType::Int), Just(SqlType::Bool), Just(SqlType::Text)].boxed()
+    prop_oneof![
+        2 => Just(SqlType::Int),
+        2 => Just(SqlType::Bool),
+        2 => Just(SqlType::Text),
+        1 => Just(SqlType::Date),
+        1 => Just(SqlType::Timestamp),
+        1 => Just(SqlType::TimestampTz),
+    ]
+    .boxed()
 }
 
 fn column_def_strategy(

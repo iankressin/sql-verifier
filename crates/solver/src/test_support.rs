@@ -1,4 +1,4 @@
-use sqlws_ir::{ColumnName, SqlType, TableName};
+use sqlws_ir::{CivilDate, CivilTime, ColumnName, Date, SqlType, TableName, Timestamp};
 use z3::ast::{Bool, Int};
 use z3::{SatResult, Solver};
 
@@ -51,10 +51,35 @@ pub(crate) fn bool_val(value: Option<bool>) -> SymVal {
 }
 
 pub(crate) fn text_val(id: Option<i64>) -> SymVal {
-    SymVal::Text(match id {
+    SymVal::Text(optional_int(id))
+}
+
+pub(crate) fn date_val(date: Option<Date>) -> SymVal {
+    SymVal::Date(optional_int(date.map(|value| i64::from(value.days()))))
+}
+
+pub(crate) fn timestamp_val(timestamp: Option<Timestamp>) -> SymVal {
+    SymVal::Timestamp(optional_int(timestamp.map(Timestamp::micros)))
+}
+
+pub(crate) fn timestamptz_val(timestamp: Option<Timestamp>) -> SymVal {
+    SymVal::TimestampTz(optional_int(timestamp.map(Timestamp::micros)))
+}
+
+fn optional_int(value: Option<i64>) -> SymInt {
+    match value {
         Some(v) => SymInt::non_null(Int::from_i64(v)),
         None => SymInt::null(),
-    })
+    }
+}
+
+pub(crate) fn civil_date(year: i32, month: u8, day: u8) -> Date {
+    Date::from_civil(CivilDate::new(year, month, day)).expect("valid civil date")
+}
+
+pub(crate) fn civil_timestamp(year: i32, month: u8, day: u8, hour: u8) -> Timestamp {
+    let time = CivilTime { hour, ..CivilTime::default() };
+    Timestamp::from_civil(CivilDate::new(year, month, day), time).expect("valid civil timestamp")
 }
 
 pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> SymColMeta {
@@ -78,6 +103,7 @@ pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {
             | SolverError::ModelMissing
             | SolverError::ModelEvaluationFailed { .. }
             | SolverError::IntegerParseFailed { .. }
+            | SolverError::ValueOutOfDomain { .. }
             | SolverError::SolverUnknown { .. }),
         ) => panic!("expected InternalInvariant, got {other:?}"),
     }

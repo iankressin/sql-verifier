@@ -177,7 +177,13 @@ fn aggregate_column(
 fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
     match typecheck_expression(schema, expr)?.ty {
         Some(SqlType::Bool) | None => Ok(()),
-        Some(actual @ (SqlType::Int | SqlType::Text)) => Err(IrError::PredicateNotBool { actual }),
+        Some(
+            actual @ (SqlType::Int
+            | SqlType::Text
+            | SqlType::Date
+            | SqlType::Timestamp
+            | SqlType::TimestampTz),
+        ) => Err(IrError::PredicateNotBool { actual }),
     }
 }
 
@@ -205,6 +211,9 @@ const fn typecheck_literal(lit: &Literal) -> Typed {
         Literal::Int(_) => SqlType::Int,
         Literal::Bool(_) => SqlType::Bool,
         Literal::Text(_) => SqlType::Text,
+        Literal::Date(_) => SqlType::Date,
+        Literal::Timestamp(_) => SqlType::Timestamp,
+        Literal::TimestampTz(_) => SqlType::TimestampTz,
     };
     Typed::known(ty, false)
 }
@@ -223,9 +232,11 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {
     let (operand_ty, result_ty, context) = match op {
         BinaryOp::Eq | BinaryOp::Neq => (left.ty, SqlType::Bool, TypeContext::EqualityComparison),
-        BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
-            (Some(SqlType::Int), SqlType::Bool, TypeContext::OrderingComparison)
-        }
+        BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => (
+            Some(ordering_operand_type(left, right)),
+            SqlType::Bool,
+            TypeContext::OrderingComparison,
+        ),
         BinaryOp::Add | BinaryOp::Sub => {
             (Some(SqlType::Int), SqlType::Int, TypeContext::ArithmeticOperand)
         }
@@ -237,6 +248,11 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     require_operand_type(right, operand_ty, context)?;
     // SQL 3-valued logic: a NULL operand can make the result NULL, so nullability propagates.
     Ok(Typed::known(result_ty, left.nullable || right.nullable))
+}
+
+fn ordering_operand_type(left: Typed, right: Typed) -> SqlType {
+    let orderable = [left.ty, right.ty].into_iter().flatten().find(|ty| ty.is_orderable());
+    orderable.unwrap_or(SqlType::Int)
 }
 
 fn require_operand_type(
