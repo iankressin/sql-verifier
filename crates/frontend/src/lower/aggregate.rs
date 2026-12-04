@@ -151,6 +151,7 @@ fn lower_aggregate_call(lowerer: &Lowerer<'_>, func: &Function) -> Result<AggOp>
         over,
     } = func;
     let func_span = func.span();
+    lowerer.reject_clock_function(func, func_span)?;
     let has_parameters = match parameters {
         FunctionArguments::None => false,
         FunctionArguments::Subquery(_) | FunctionArguments::List(_) => true,
