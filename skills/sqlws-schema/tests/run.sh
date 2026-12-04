@@ -5,6 +5,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/../introspect.sql"
 sqlws_bin="${SQLWS:-sqlws}"
 temporal="${SQLWS_TEMPORAL:-1}"
+unset PGTZ PGDATESTYLE PGOPTIONS
 images=("$@")
 if [[ ${#images[@]} -eq 0 ]]; then
   images=(postgres:14-alpine postgres:16 postgres:18)
@@ -16,7 +17,7 @@ pass() { echo "  ok   $1"; }
 
 without_temporal() {
   local out="${1%.toml}.pre-temporal.toml"
-  sed -E -e 's/type = "(date|timestamp|timestamptz)"/type = "text"/' "$1" >"$out"
+  sed -E -e 's/type = "(date|timestamp|timestamptz)"/type = "text"/' -e '/^\[session\]$/,/^$/d' "$1" >"$out"
   echo "$out"
 }
 
@@ -58,6 +59,47 @@ expect_note() {
 expect_absent() {
   local label="$1" pattern="$2" file="$3"
   if grep -qE "$pattern" "$file"; then fail "$label: a line matches /$pattern/"; else pass "$label"; fi
+}
+
+expect_text() {
+  local label="$1" text="$2" file="$3"
+  if grep -qF "$text" "$file"; then pass "$label"; else fail "$label: no line contains '$text'"; fi
+}
+
+expect_before() {
+  local label="$1" first="$2" second="$3" file="$4" a b
+  a="$(grep -nE "$first" "$file" | head -1 | cut -d: -f1)"
+  b="$(grep -nE "$second" "$file" | head -1 | cut -d: -f1)"
+  if [[ -n $a && -n $b && $a -lt $b ]]; then pass "$label"; else fail "$label: /$first/ at line ${a:-none}, /$second/ at line ${b:-none}"; fi
+}
+
+expect_zone() {
+  local zone="$1" written="$2" kind="$3" out="$work/zone.toml"
+  PGTZ="$zone" psql "$url" -X -v tables=kv -f "$script" -o "$out"
+  expect_text "TimeZone $zone is written as $written" "time_zone = \"$written\"" "$out"
+  if [[ $kind == named ]]; then
+    expect_text "TimeZone $zone is reported as a named zone" "#   [session]: time_zone \"$written\" is a named zone." "$out"
+  else
+    expect_absent "TimeZone $zone is not reported as a named zone" 'is a named zone' "$out"
+  fi
+}
+
+expect_date_order() {
+  local style="$1" written="$2" out="$work/order.toml"
+  PGDATESTYLE="$style" psql "$url" -X -v tables=kv -f "$script" -o "$out"
+  expect_text "DateStyle '$style' is written as $written" "date_order = \"$written\"" "$out"
+}
+
+expect_session_flip() {
+  local query="$1" variable="$2" value="$3" label other="$work/session.toml"
+  label="$(basename "$query")"
+  expect_database "$label holds on real rows by default" f "$query"
+  expect_exit "$label is proven by default" 0 "$schema" "$query"
+  export "$variable=$value"
+  psql "$url" -X -f "$script" -o "$other"
+  expect_database "$label breaks on real rows with $variable=$value" t "$query"
+  expect_exit "$label reports a counterexample with $variable=$value" 1 "$other" "$query"
+  unset "$variable"
 }
 
 expect_refusal() {
@@ -105,6 +147,10 @@ for image in "${images[@]}"; do
     expect_database "$(basename "$query") holds on real rows" f "$query"
     expect_exit "$(basename "$query") is proven" 0 "$schema" "$query"
   done
+  if [[ $temporal != 0 ]]; then
+    expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ Etc/GMT+3
+    expect_session_flip "$here/cases/temporal-session-date-order.sql" PGDATESTYLE 'ISO, DMY'
+  fi
 
   expect_note "partial unique index is reported" 'orders: unique index "orders_open_per_customer" covers only' "$schema"
   expect_note "expression unique index is reported" 'customers: unique index "customers_email_lower_key" is on an expression' "$schema"
@@ -122,6 +168,11 @@ for image in "${images[@]}"; do
   expect_note "interval stays opaque" 'name = "bar_length", type = "text", nullable = true }, # interval$' "$schema"
   expect_note "foreign key from date to timestamp is reported" 'candles: foreign key "candles_trade_day_fkey" joins columns that map to different sqlws types' "$schema"
   expect_note "foreign key through a date domain is written" '^child_column = "listed_on"$' "$schema"
+  expect_note "session time zone is written" '^time_zone = "UTC"$' "$schema"
+  expect_note "session date order is written" '^date_order = "MDY"$' "$schema"
+  expect_before "[session] comes before the first table" '^\[session\]$' '^\[\[tables\]\]$' "$schema"
+  expect_note "session settings are explained" '^#   \[session\]: TimeZone and DateStyle as this connection started' "$schema"
+  expect_absent "a UTC session has no named-zone note" 'is a named zone' "$schema"
   if [[ $major -ge 18 ]]; then
     expect_note "NOT ENFORCED foreign key is reported" 'refunds: foreign key "refunds_order_fk" is NOT ENFORCED' "$schema"
     expect_note "NOT VALID not-null is reported" 'refunds: NOT NULL on "reason" is NOT VALID' "$schema"
@@ -152,6 +203,24 @@ for image in "${images[@]}"; do
   psql "$url" -X -v schemas='billing,public' -f "$script" -o "$both"
   expect_note "schema list order decides a name clash" 'public.orders: left out, "billing.orders" comes first' "$both"
   expect_note "second schema is included" 'name = "invoices"' "$both"
+
+  expect_zone UTC UTC fixed
+  expect_zone GMT UTC fixed
+  expect_zone GMT-0 UTC fixed
+  expect_zone Etc/Zulu UTC fixed
+  expect_zone Etc/Greenwich UTC fixed
+  expect_zone Etc/GMT+3 -03:00 fixed
+  expect_zone Etc/GMT-14 +14:00 fixed
+  expect_zone UTC+3 -03:00 fixed
+  expect_zone '<+05:30>-05:30' +05:30 fixed
+  expect_zone -3 -03:00 fixed
+  expect_zone FOO-20 FOO-20 named
+  expect_zone America/Sao_Paulo America/Sao_Paulo named
+  expect_zone Europe/London Europe/London named
+  expect_zone EST5EDT EST5EDT named
+  expect_date_order 'SQL, DMY' DMY
+  expect_date_order German DMY
+  expect_date_order 'ISO, YMD' YMD
 
   expect_refusal "unknown table is refused" 'sqlws-schema: not found: nope' -v tables='orders,nope'
   expect_refusal "unknown include is refused" 'sqlws-schema: not found: nope' -v include='nope'
