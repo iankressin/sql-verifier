@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::names::{ColumnName, ColumnRef};
+use crate::temporal::{Date, Timestamp};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum Literal {
@@ -8,6 +9,9 @@ pub enum Literal {
     Int(i64),
     Bool(bool),
     Text(String),
+    Date(Date),
+    Timestamp(Timestamp),
+    TimestampTz(Timestamp),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

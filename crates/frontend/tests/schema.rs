@@ -43,6 +43,9 @@ columns = [
   { name = "id", type = "int", nullable = false },
   { name = "user_id", type = "int", nullable = false },
   { name = "note", type = "text" },
+  { name = "placed_on", type = "date", nullable = false },
+  { name = "placed_at", type = "timestamp" },
+  { name = "settled_at", type = "timestamptz" },
 ]
 
 [[axioms]]
@@ -84,6 +87,9 @@ fn parses_valid_multi_table_schema_with_all_types_and_axioms() {
                     col("id", SqlType::Int, false),
                     col("user_id", SqlType::Int, false),
                     col("note", SqlType::Text, true),
+                    col("placed_on", SqlType::Date, false),
+                    col("placed_at", SqlType::Timestamp, true),
+                    col("settled_at", SqlType::TimestampTz, true),
                 ],
             ),
         ]),
@@ -106,6 +112,19 @@ fn parses_valid_multi_table_schema_with_all_types_and_axioms() {
     assert_eq!(actual.catalog(), &expected_catalog);
     assert_eq!(actual.axioms(), expected_axioms.as_slice());
     assert_eq!(actual.default_max_bound().get(), 5);
+}
+
+#[test]
+fn rejects_unknown_column_type_listing_every_supported_type() {
+    let schema = r#"
+[[tables]]
+name = "items"
+columns = [{ name = "at", type = "timestamp_tz" }]
+"#;
+    assert_toml_parse_error_with_span(
+        schema,
+        "unknown variant `timestamp_tz`, expected one of `int`, `bool`, `text`, `date`, `timestamp`, `timestamptz`",
+    );
 }
 
 #[test]

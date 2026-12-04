@@ -11,6 +11,7 @@ pub mod names;
 pub mod relational;
 pub mod result;
 pub mod schema;
+pub mod temporal;
 pub mod validate;
 
 pub use error::{IrError, TypeContext};
@@ -20,4 +21,5 @@ pub use names::{ColumnName, ColumnRef, TableName};
 pub use relational::{JoinKind, ProjectionItem, RelationalExpression};
 pub use result::{CellValue, Counterexample, LawResult, Row, TableInstance, VerificationOutcome};
 pub use schema::{Axiom, Catalog, ColumnDef, OutputColumn, OutputSchema, SqlType, TableSchema};
+pub use temporal::{CivilDate, CivilTime, Date, Timestamp, TimestampTzDisplay};
 pub use validate::{validate_axiom, validate_catalog, validate_law, validate_plan, validate_spec};
