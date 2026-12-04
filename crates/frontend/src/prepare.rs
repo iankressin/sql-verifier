@@ -32,7 +32,8 @@ pub fn prepare_query(
     let max_bound = cli_bound_override
         .or_else(|| directives.bound_override.map(|(bound, _)| bound))
         .unwrap_or_else(|| schema.default_max_bound());
-    let LoweredQuery { plan, output_schema } = parse_and_lower_sql(sql, schema.catalog())?;
+    let LoweredQuery { plan, output_schema } =
+        parse_and_lower_sql(sql, schema.catalog(), schema.session())?;
     for SpannedLaw { law, span } in &directives.laws {
         validate_law(schema.catalog(), &output_schema, law)
             .map_err(|source| FrontendError::Ir { source, span: Some(*span) })?;

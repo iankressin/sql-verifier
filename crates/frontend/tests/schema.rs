@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use sqlws_frontend::{FrontendError, parse_schema_toml};
+use sqlws_frontend::{
+    DateOrder, FrontendError, SessionSettings, SessionTimeZone, UtcOffset, parse_schema_toml,
+};
 use sqlws_ir::{
     Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, SqlType, TableName, TableSchema,
 };
@@ -393,4 +395,87 @@ column = "id"
 
     let unspanned_err = parse_schema_toml("").expect_err("empty schema should fail");
     assert_eq!(unspanned_err.span(), None);
+}
+
+const SESSION_TABLES_TOML: &str = r#"
+[[tables]]
+name = "prices"
+columns = [{ name = "open_time", type = "timestamptz" }]
+"#;
+
+fn with_session(session: &str) -> String {
+    format!("{session}\n{SESSION_TABLES_TOML}")
+}
+
+fn span_text(input: &str, err: &FrontendError) -> String {
+    let span = err.span().expect("session error should carry a span");
+    input[span.offset..span.offset + span.len].to_owned()
+}
+
+#[test]
+fn session_defaults_to_utc_and_mdy_when_absent_or_empty() {
+    let absent = parse_schema_toml(SESSION_TABLES_TOML).expect("schema without [session]");
+    assert_eq!(absent.session(), &SessionSettings::default());
+    assert_eq!(absent.session().time_zone, SessionTimeZone::Fixed(UtcOffset::UTC));
+    assert_eq!(absent.session().date_order, DateOrder::Mdy);
+
+    let empty = parse_schema_toml(&with_session("[session]")).expect("empty [session]");
+    assert_eq!(empty.session(), &SessionSettings::default());
+}
+
+#[test]
+fn session_reads_time_zone_and_date_order_settings() {
+    let input = with_session("[session]\ntime_zone = \"utc\"\ndate_order = \"dmy\"");
+    let spec = parse_schema_toml(&input).expect("valid [session]");
+    assert_eq!(
+        spec.session(),
+        &SessionSettings {
+            time_zone: SessionTimeZone::Fixed(UtcOffset::UTC),
+            date_order: DateOrder::Dmy,
+        }
+    );
+
+    for setting in ["+05:30", "America/Sao_Paulo"] {
+        let input = with_session(&format!("[session]\ntime_zone = \"{setting}\""));
+        let spec = parse_schema_toml(&input).expect("time zone settings are resolved lazily");
+        assert_eq!(Some(spec.session().time_zone.clone()), SessionTimeZone::from_setting(setting));
+        assert_eq!(spec.session().date_order, DateOrder::Mdy);
+    }
+
+    let input = with_session("[session]\ndate_order = \" YMD \"");
+    let spec = parse_schema_toml(&input).expect("date_order is trimmed and case-insensitive");
+    assert_eq!(spec.session().date_order, DateOrder::Ymd);
+}
+
+#[test]
+fn session_rejects_invalid_values_with_spans() {
+    let bad_order = with_session("[session]\ndate_order = \"MYD\"");
+    let err = parse_schema_toml(&bad_order).expect_err("unknown date order");
+    assert!(err.to_string().contains("invalid date_order \"MYD\""), "{err}");
+    assert_eq!(span_text(&bad_order, &err), "\"MYD\"");
+
+    let empty_zone = with_session("[session]\ntime_zone = \"  \"");
+    let err = parse_schema_toml(&empty_zone).expect_err("empty time zone");
+    assert!(err.to_string().contains("invalid time_zone"), "{err}");
+    assert_eq!(span_text(&empty_zone, &err), "\"  \"");
+
+    let bad_offset = with_session("[session]\ntime_zone = \"+25:00\"");
+    let err = parse_schema_toml(&bad_offset).expect_err("offset beyond 15 hours");
+    assert!(err.to_string().contains("invalid time_zone \"+25:00\""), "{err}");
+    assert_eq!(span_text(&bad_offset, &err), "\"+25:00\"");
+
+    let numeric_zone = with_session("[session]\ntime_zone = 5");
+    let err = parse_schema_toml(&numeric_zone).expect_err("non-string time zone");
+    assert!(matches!(err, FrontendError::TomlParse { .. }), "{err:?}");
+    assert_eq!(span_text(&numeric_zone, &err), "5");
+}
+
+#[test]
+fn session_rejects_unknown_keys_with_spans() {
+    let input = with_session("[session]\ntimezone = \"UTC\"");
+    let err = parse_schema_toml(&input).expect_err("unknown [session] key");
+    assert!(err.to_string().contains("unknown field `timezone`"), "{err}");
+    assert_eq!(span_text(&input, &err), "timezone");
+
+    assert_toml_parse_error_with_span(&with_session("session = 1"), "invalid type");
 }

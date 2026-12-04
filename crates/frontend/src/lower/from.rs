@@ -2,7 +2,7 @@ use sqlparser::ast::{
     Expr, Join, JoinConstraint, JoinOperator, Spanned, TableAlias, TableFactor, TableWithJoins,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{IrError, JoinKind, RelationalExpression, TableName};
+use sqlws_ir::{IrError, JoinKind, OutputSchema, RelationalExpression, TableName};
 
 use super::{Lowerer, Result, normalize_ident};
 
@@ -36,7 +36,7 @@ impl Lowerer<'_> {
                 let source = IrError::DuplicateTableScope(right_scope.scope_name);
                 return Err(self.ir_error(source, scope_span));
             }
-            let on = self.lower_row_expr(on_expr)?;
+            let on = self.lower_row_expr(on_expr, &self.join_scope(&plan, &right))?;
             scopes.push(right_scope);
             plan = RelationalExpression::Join {
                 kind,
@@ -46,6 +46,16 @@ impl Lowerer<'_> {
             };
         }
         Ok((plan, scopes))
+    }
+
+    fn join_scope(
+        &self,
+        left: &RelationalExpression,
+        right: &RelationalExpression,
+    ) -> OutputSchema {
+        let mut columns = self.static_scope(left).columns;
+        columns.extend(self.static_scope(right).columns);
+        OutputSchema { columns }
     }
 
     fn join_kind_and_on<'j>(&self, join: &'j Join) -> Result<(JoinKind, &'j Expr)> {

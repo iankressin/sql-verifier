@@ -2,11 +2,14 @@ use sqlparser::ast::{
     BinaryOperator, Expr, Function, Spanned, UnaryOperator, Value, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{BinaryOp, ColumnName, ColumnRef, Literal, ScalarExpression, TableName, UnaryOp};
+use sqlws_ir::{
+    BinaryOp, ColumnName, ColumnRef, Literal, OutputSchema, ScalarExpression, TableName, UnaryOp,
+};
 
 use crate::error::FrontendError;
 
 use super::aggregate::SelectAggregates;
+use super::compare::ComparisonOp;
 use super::{Lowerer, Result, normalize_ident};
 
 enum ExprTarget<'a> {
@@ -14,59 +17,124 @@ enum ExprTarget<'a> {
     Select(&'a mut SelectAggregates),
 }
 
+pub(super) struct ExprCx<'c> {
+    pub(super) scope: &'c OutputSchema,
+    target: ExprTarget<'c>,
+}
+
 impl Lowerer<'_> {
-    pub(super) fn lower_row_expr(&self, expr: &Expr) -> Result<ScalarExpression> {
-        self.lower_expr(expr, &mut ExprTarget::Row)
+    pub(super) fn lower_row_expr(
+        &self,
+        expr: &Expr,
+        scope: &OutputSchema,
+    ) -> Result<ScalarExpression> {
+        self.lower_expr(expr, &mut ExprCx { scope, target: ExprTarget::Row })
     }
 
     pub(super) fn lower_select_expr(
         &self,
         expr: &Expr,
+        scope: &OutputSchema,
         aggs: &mut SelectAggregates,
     ) -> Result<ScalarExpression> {
-        self.lower_expr(expr, &mut ExprTarget::Select(aggs))
+        self.lower_expr(expr, &mut ExprCx { scope, target: ExprTarget::Select(aggs) })
     }
 
-    fn lower_expr(&self, expr: &Expr, target: &mut ExprTarget<'_>) -> Result<ScalarExpression> {
+    pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
         if let Some(col_ref) = self.column_ref(expr)? {
-            if let ExprTarget::Select(aggs) = target {
+            if let ExprTarget::Select(aggs) = &mut cx.target {
                 aggs.record_column(col_ref.clone(), expr.span());
             }
             return Ok(ScalarExpression::Column(col_ref));
         }
+        let span = expr.span();
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         match expr {
             Expr::Value(value) => Ok(ScalarExpression::Literal(self.lower_literal(value)?)),
-            Expr::Nested(inner) => self.lower_expr(inner, target),
-            Expr::IsNull(inner) => Ok(unary(UnaryOp::IsNull, self.lower_expr(inner, target)?)),
-            Expr::IsNotNull(inner) => {
-                Ok(unary(UnaryOp::IsNotNull, self.lower_expr(inner, target)?))
+            Expr::Nested(inner) => self.lower_expr(inner, cx),
+            Expr::IsNull(inner) => Ok(unary(UnaryOp::IsNull, self.lower_expr(inner, cx)?)),
+            Expr::IsNotNull(inner) => Ok(unary(UnaryOp::IsNotNull, self.lower_expr(inner, cx)?)),
+            Expr::UnaryOp { op, expr: inner } => self.lower_unary_expr(*op, inner, span, cx),
+            Expr::BinaryOp { left, op: BinaryOperator::ArrowAt, right } => {
+                self.lower_containment(left, right, span, cx)
             }
-            Expr::UnaryOp { op, expr: inner } => {
-                if is_min_i64_negation(*op, inner) {
-                    return Ok(ScalarExpression::Literal(Literal::Int(i64::MIN)));
-                }
-                let op = self.lower_unary_op(*op, expr.span())?;
-                Ok(unary(op, self.lower_expr(inner, target)?))
+            Expr::BinaryOp { left, op: BinaryOperator::AtArrow, right } => {
+                self.lower_containment(right, left, span, cx)
             }
             Expr::BinaryOp { left, op, right } => {
-                let op = self.lower_binary_op(op, expr.span())?;
-                let left = Box::new(self.lower_expr(left, target)?);
-                let right = Box::new(self.lower_expr(right, target)?);
-                Ok(ScalarExpression::Binary { op, left, right })
+                self.lower_binary_expr(op, [left, right], span, cx)
             }
-            Expr::Function(func) => self.lower_function_expr(func, expr.span(), target),
-            _ => Err(self.unsupported("unsupported expression", expr.span())),
+            Expr::Between { expr: operand, negated, low, high } => {
+                let in_range = self.lower_between(operand, [low, high], span, cx)?;
+                Ok(negated_if(*negated, in_range))
+            }
+            Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
+            Expr::Function(func) => self.lower_function_expr(func, span, cx),
+            _ => Err(self.unsupported("unsupported expression", span)),
         }
+    }
+
+    fn lower_unary_expr(
+        &self,
+        op: UnaryOperator,
+        inner: &Expr,
+        span: Span,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        if is_min_i64_negation(op, inner) {
+            return Ok(ScalarExpression::Literal(Literal::Int(i64::MIN)));
+        }
+        let op = self.lower_unary_op(op, span)?;
+        Ok(unary(op, self.lower_expr(inner, cx)?))
+    }
+
+    fn lower_binary_expr(
+        &self,
+        op: &BinaryOperator,
+        [left, right]: [&Expr; 2],
+        span: Span,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        let op = self.lower_binary_op(op, span)?;
+        let left = self.lower_operand(left, cx)?;
+        let right = self.lower_operand(right, cx)?;
+        if let Some(comparison) = ComparisonOp::from_binary_op(op) {
+            return self.lower_comparison(comparison, [left, right], span, cx.scope);
+        }
+        let left = Box::new(left.into_text_expr());
+        let right = Box::new(right.into_text_expr());
+        Ok(ScalarExpression::Binary { op, left, right })
+    }
+
+    // SQL `x BETWEEN a AND b` means `x >= a AND x <= b`, each comparison typed on its own.
+    fn lower_between(
+        &self,
+        operand: &Expr,
+        [low, high]: [&Expr; 2],
+        span: Span,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        let operand = self.lower_operand(operand, cx)?;
+        let low = self.lower_operand(low, cx)?;
+        let high = self.lower_operand(high, cx)?;
+        let at_least_low =
+            self.lower_comparison(ComparisonOp::Gte, [operand.clone(), low], span, cx.scope)?;
+        let at_most_high =
+            self.lower_comparison(ComparisonOp::Lte, [operand, high], span, cx.scope)?;
+        Ok(ScalarExpression::Binary {
+            op: BinaryOp::And,
+            left: Box::new(at_least_low),
+            right: Box::new(at_most_high),
+        })
     }
 
     fn lower_function_expr(
         &self,
         func: &Function,
         span: Span,
-        target: &mut ExprTarget<'_>,
+        cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        match target {
+        match &mut cx.target {
             ExprTarget::Select(aggs) => aggs.aggregate(self, func, None),
             ExprTarget::Row if func.over.is_some() => {
                 Err(self.unsupported("window function (OVER)", span))
@@ -160,6 +228,10 @@ pub(super) fn unwrap_nested(mut expr: &Expr) -> &Expr {
 
 fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
     ScalarExpression::Unary { op, expr: Box::new(expr) }
+}
+
+fn negated_if(negated: bool, expr: ScalarExpression) -> ScalarExpression {
+    if negated { unary(UnaryOp::Not, expr) } else { expr }
 }
 
 // SQL parses -9223372036854775808 as unary minus on a positive literal exceeding i64::MAX.
