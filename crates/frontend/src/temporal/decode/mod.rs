@@ -161,26 +161,30 @@ impl Decoder {
         Ok(())
     }
 
+    /// A punctuated field is a date until month and day are known; after that it is a zone name
+    /// (`America/New_York`) or a run-together time with a trailing offset (`101112-08`).
     fn date_field(&mut self, text: &str) -> Result<FieldMask, DecodeError> {
         if self.prefix == Some(Prefix::Julian) {
             return self.julian_day_with_offset(text);
         }
-        if self.prefix.is_some() || self.seen.contains(FieldMask::MONTH | FieldMask::DAY) {
-            return self.zone_after_date(text);
+        if self.prefix.is_some() {
+            return self.time_with_offset(text);
         }
-        self.date_string(text, self.seen)
+        if !self.seen.contains(FieldMask::MONTH | FieldMask::DAY) {
+            return self.date_string(text, self.seen);
+        }
+        if text.starts_with(|character: char| character.is_ascii_digit()) {
+            return self.time_with_offset(text);
+        }
+        self.zone_name = Some(if zones::is_utc_zone_name(text) {
+            ZoneName::Utc
+        } else {
+            ZoneName::Unverified(text.to_owned())
+        });
+        Ok(FieldMask::ZONE)
     }
 
-    fn zone_after_date(&mut self, text: &str) -> Result<FieldMask, DecodeError> {
-        let starts_with_digit = text.starts_with(|character: char| character.is_ascii_digit());
-        if !starts_with_digit && self.prefix.is_none() {
-            self.zone_name = Some(if zones::is_utc_zone_name(text) {
-                ZoneName::Utc
-            } else {
-                ZoneName::Unverified(text.to_owned())
-            });
-            return Ok(FieldMask::ZONE);
-        }
+    fn time_with_offset(&mut self, text: &str) -> Result<FieldMask, DecodeError> {
         self.take_time_prefix()?;
         if self.seen.contains(FieldMask::TIME) {
             return Err(DecodeError::Malformed);
