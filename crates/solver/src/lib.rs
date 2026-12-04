@@ -6,10 +6,14 @@
 mod encode;
 mod error;
 mod extract;
-mod logic;
 mod relational;
+mod scalar;
 mod sym;
 mod text_domain;
+mod z3_ops;
+
+#[cfg(test)]
+mod test_support;
 
 use sqlws_ir::{
     Counterexample, Law, LawResult, OutputSchema, RelationalExpression, VerificationBound,

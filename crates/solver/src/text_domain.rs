@@ -7,6 +7,13 @@ pub(crate) struct TextDomain {
     literals: Vec<String>,
 }
 
+#[derive(Debug)]
+pub(crate) struct TextDecoder<'a> {
+    domain: &'a TextDomain,
+    extras: BTreeMap<i128, String>,
+    next_id: u64,
+}
+
 impl TextDomain {
     pub(crate) fn from_plan(plan: &RelationalExpression) -> Self {
         let mut collected = BTreeSet::new();
@@ -19,28 +26,32 @@ impl TextDomain {
         i64::try_from(idx).ok()
     }
 
-    pub(crate) fn decode(&self, id: i128, extras: &mut BTreeMap<i128, String>) -> String {
-        if let Some(known) = usize::try_from(id).ok().and_then(|idx| self.literals.get(idx)) {
+    pub(crate) fn decoder(&self) -> TextDecoder<'_> {
+        TextDecoder { domain: self, extras: BTreeMap::new(), next_id: 0 }
+    }
+}
+
+impl TextDecoder<'_> {
+    pub(crate) fn decode(&mut self, id: i128) -> String {
+        if let Some(known) = usize::try_from(id).ok().and_then(|idx| self.domain.literals.get(idx))
+        {
             return known.clone();
         }
-        if let Some(existing) = extras.get(&id) {
+        if let Some(existing) = self.extras.get(&id) {
             return existing.clone();
         }
-        let fresh = self.first_unused_synthetic_name(extras);
-        extras.insert(id, fresh.clone());
+        let fresh = self.next_synthetic_name();
+        self.extras.insert(id, fresh.clone());
         fresh
     }
 
-    fn first_unused_synthetic_name(&self, extras: &BTreeMap<i128, String>) -> String {
-        let mut counter: u64 = 0;
+    fn next_synthetic_name(&mut self) -> String {
         loop {
-            let candidate = format!("s{counter}");
-            let used_by_literal = self.id_for_literal(&candidate).is_some();
-            let used_by_extra = extras.values().any(|extra| *extra == candidate);
-            if !used_by_literal && !used_by_extra {
+            let candidate = format!("s{}", self.next_id);
+            self.next_id = self.next_id.saturating_add(1);
+            if self.domain.id_for_literal(&candidate).is_none() {
                 return candidate;
             }
-            counter = counter.saturating_add(1);
         }
     }
 }
@@ -85,8 +96,6 @@ fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) 
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use sqlws_ir::{
         AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, JoinKind, Literal,
         ProjectionItem, RelationalExpression, ScalarExpression, TableName, UnaryOp,
@@ -168,13 +177,13 @@ mod tests {
         assert_eq!(domain, TextDomain::from_plan(&plan));
 
         let expected = [("alpha", 0_i64), ("beta", 1), ("delta", 2), ("mango", 3), ("zebra", 4)];
-        let mut extras = BTreeMap::new();
+        let mut decoder = domain.decoder();
         for (literal, expected_id) in expected {
             assert_eq!(domain.id_for_literal(literal), Some(expected_id));
-            assert_eq!(domain.decode(i128::from(expected_id), &mut extras), literal);
+            assert_eq!(decoder.decode(i128::from(expected_id)), literal);
         }
         assert_eq!(domain.id_for_literal("missing"), None);
-        assert!(extras.is_empty());
+        assert!(decoder.extras.is_empty());
     }
 
     #[test]
@@ -187,22 +196,22 @@ mod tests {
             ],
         };
         let domain = TextDomain::from_plan(&plan);
-        let mut extras = BTreeMap::new();
+        let mut decoder = domain.decoder();
 
-        assert_eq!(domain.decode(0, &mut extras), "alpha");
-        assert_eq!(domain.decode(1, &mut extras), "beta");
-        assert!(extras.is_empty());
+        assert_eq!(decoder.decode(0), "alpha");
+        assert_eq!(decoder.decode(1), "beta");
+        assert!(decoder.extras.is_empty());
 
-        assert_eq!(domain.decode(-1, &mut extras), "s0");
-        assert_eq!(domain.decode(99, &mut extras), "s1");
-        assert_eq!(domain.decode(i128::MAX, &mut extras), "s2");
-        assert_eq!(domain.decode(i128::MIN, &mut extras), "s3");
+        assert_eq!(decoder.decode(-1), "s0");
+        assert_eq!(decoder.decode(99), "s1");
+        assert_eq!(decoder.decode(i128::MAX), "s2");
+        assert_eq!(decoder.decode(i128::MIN), "s3");
 
-        assert_eq!(domain.decode(i128::MAX, &mut extras), "s2");
-        assert_eq!(domain.decode(-1, &mut extras), "s0");
-        assert_eq!(domain.decode(99, &mut extras), "s1");
-        assert_eq!(domain.decode(i128::MIN, &mut extras), "s3");
-        assert_eq!(extras.len(), 4);
+        assert_eq!(decoder.decode(i128::MAX), "s2");
+        assert_eq!(decoder.decode(-1), "s0");
+        assert_eq!(decoder.decode(99), "s1");
+        assert_eq!(decoder.decode(i128::MIN), "s3");
+        assert_eq!(decoder.extras.len(), 4);
     }
 
     #[test]
@@ -216,19 +225,19 @@ mod tests {
             ],
         };
         let domain = TextDomain::from_plan(&plan);
-        let mut extras = BTreeMap::new();
+        let mut decoder = domain.decoder();
 
         assert_eq!(domain.id_for_literal("alpha"), Some(0));
         assert_eq!(domain.id_for_literal("s0"), Some(1));
         assert_eq!(domain.id_for_literal("s1"), Some(2));
 
-        assert_eq!(domain.decode(0, &mut extras), "alpha");
-        assert_eq!(domain.decode(1, &mut extras), "s0");
-        assert_eq!(domain.decode(2, &mut extras), "s1");
-        assert_eq!(domain.decode(3, &mut extras), "s2");
-        assert_eq!(domain.decode(-1, &mut extras), "s3");
-        assert_eq!(domain.decode(3, &mut extras), "s2");
-        assert_eq!(domain.decode(-1, &mut extras), "s3");
+        assert_eq!(decoder.decode(0), "alpha");
+        assert_eq!(decoder.decode(1), "s0");
+        assert_eq!(decoder.decode(2), "s1");
+        assert_eq!(decoder.decode(3), "s2");
+        assert_eq!(decoder.decode(-1), "s3");
+        assert_eq!(decoder.decode(3), "s2");
+        assert_eq!(decoder.decode(-1), "s3");
     }
 
     #[test]
@@ -241,12 +250,12 @@ mod tests {
             ],
         };
         let domain = TextDomain::from_plan(&plan);
-        let mut extras = BTreeMap::new();
+        let mut decoder = domain.decoder();
 
-        assert_eq!(domain.decode(10, &mut extras), "s1");
-        assert_eq!(domain.decode(11, &mut extras), "s3");
-        assert_eq!(domain.decode(10, &mut extras), "s1");
-        assert_eq!(domain.decode(11, &mut extras), "s3");
+        assert_eq!(decoder.decode(10), "s1");
+        assert_eq!(decoder.decode(11), "s3");
+        assert_eq!(decoder.decode(10), "s1");
+        assert_eq!(decoder.decode(11), "s3");
     }
 
     #[test]
@@ -262,10 +271,10 @@ mod tests {
         assert_eq!(scan_only.id_for_literal("s0"), None);
         assert_eq!(scan_only.id_for_literal(""), None);
 
-        let mut extras = BTreeMap::new();
-        assert_eq!(scan_only.decode(0, &mut extras), "s0");
-        assert_eq!(scan_only.decode(0, &mut extras), "s0");
-        assert_eq!(scan_only.decode(-1, &mut extras), "s1");
-        assert_eq!(scan_only.decode(99, &mut extras), "s2");
+        let mut decoder = scan_only.decoder();
+        assert_eq!(decoder.decode(0), "s0");
+        assert_eq!(decoder.decode(0), "s0");
+        assert_eq!(decoder.decode(-1), "s1");
+        assert_eq!(decoder.decode(99), "s2");
     }
 }
