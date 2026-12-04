@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
-    ColumnRef, Law, Literal, ProjectionItem, RelationalExpression, Row, ScalarExpression, SqlType,
-    TableInstance, TableName, TableSchema, UnaryOp, VerificationBound, VerificationSpec,
+    ColumnRef, Date, Law, Literal, ProjectionItem, RelationalExpression, Row, ScalarExpression,
+    SqlType, TableInstance, TableName, TableSchema, Timestamp, UnaryOp, VerificationBound,
+    VerificationSpec,
 };
 
 pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
@@ -48,6 +49,18 @@ pub(crate) fn ucol(column: &str) -> ScalarExpression {
 
 pub(crate) fn int_lit(value: i64) -> ScalarExpression {
     ScalarExpression::Literal(Literal::Int(value))
+}
+
+pub(crate) fn date_lit(value: Date) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Date(value))
+}
+
+pub(crate) fn timestamp_lit(value: Timestamp) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Timestamp(value))
+}
+
+pub(crate) fn timestamptz_lit(value: Timestamp) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::TimestampTz(value))
 }
 
 pub(crate) fn unary(op: UnaryOp, expr: ScalarExpression) -> ScalarExpression {
