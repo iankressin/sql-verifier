@@ -7,22 +7,30 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{Catalog, Counterexample, Law, TableInstance, TableName, VerificationSpec};
 
-pub use bag::assert_bag_eq;
-pub use db::{DuckDbSession, execute_in_duckdb};
-pub use error::OracleError;
-pub use eval::{check_schema_and_axioms, evaluate_law};
+pub(crate) use bag::assert_bag_eq;
+pub(crate) use db::{DuckDbSession, execute_in_duckdb, quote_ident};
+pub(crate) use error::OracleError;
+pub(crate) use eval::{check_schema_and_axioms, evaluate_law};
 
-/// # Errors
-/// Returns [`OracleError`] if the counterexample fails schema, axiom, `DuckDB` execution,
-/// output bag, or law-violation checks.
-pub fn verify_counterexample(
+pub(crate) fn verify_counterexample(
+    sql: &str,
+    spec: &VerificationSpec,
+    law: &Law,
+    cx: &Counterexample,
+) -> Result<(), OracleError> {
+    let mut session = DuckDbSession::open()?;
+    verify_counterexample_with(&mut session, sql, spec, law, cx)
+}
+
+pub(crate) fn verify_counterexample_with(
+    session: &mut DuckDbSession,
     sql: &str,
     spec: &VerificationSpec,
     law: &Law,
     cx: &Counterexample,
 ) -> Result<(), OracleError> {
     check_schema_and_axioms(spec, &cx.inputs)?;
-    let actual_output = execute_in_duckdb(sql, &spec.catalog, &cx.inputs)?;
+    let actual_output = session.execute_one(sql, &spec.catalog, &cx.inputs)?;
     assert_bag_eq(&cx.output, &actual_output)?;
     let normalized_inputs = normalize_inputs(&spec.catalog, &cx.inputs);
     let law_holds = evaluate_law(&normalized_inputs, &actual_output, law)?;
