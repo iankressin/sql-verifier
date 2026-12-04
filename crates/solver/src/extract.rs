@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{Catalog, CellValue, ColumnName, Counterexample, OutputSchema, Row, TableInstance};
+use sqlws_ir::{
+    Catalog, CellValue, ColumnName, Counterexample, Date, OutputSchema, Row, SqlType,
+    TableInstance, Timestamp,
+};
 use z3::Model;
 use z3::ast::{Bool, Int};
 
@@ -73,8 +76,37 @@ impl<'a> Extractor<'a> {
                 let id = eval_int(self.model, &sym_text.val, &val_label)?;
                 CellValue::Text(self.text_decoder.decode(id))
             }
+            SymVal::Date(sym) => CellValue::Date(eval_date(self.model, &sym.val, &val_label)?),
+            SymVal::Timestamp(sym) => CellValue::Timestamp(eval_timestamp(
+                self.model,
+                &sym.val,
+                &val_label,
+                SqlType::Timestamp,
+            )?),
+            SymVal::TimestampTz(sym) => CellValue::TimestampTz(eval_timestamp(
+                self.model,
+                &sym.val,
+                &val_label,
+                SqlType::TimestampTz,
+            )?),
         })
     }
+}
+
+fn eval_date(model: &Model, ast: &Int, symbol: &str) -> Result<Date> {
+    let raw = eval_int(model, ast, symbol)?;
+    let date = i32::try_from(raw).ok().and_then(Date::from_days);
+    date.ok_or_else(|| out_of_domain(symbol, SqlType::Date, raw))
+}
+
+fn eval_timestamp(model: &Model, ast: &Int, symbol: &str, ty: SqlType) -> Result<Timestamp> {
+    let raw = eval_int(model, ast, symbol)?;
+    let timestamp = i64::try_from(raw).ok().and_then(Timestamp::from_micros);
+    timestamp.ok_or_else(|| out_of_domain(symbol, ty, raw))
+}
+
+fn out_of_domain(symbol: &str, ty: SqlType, raw: i128) -> SolverError {
+    SolverError::ValueOutOfDomain { symbol: symbol.to_owned(), ty, raw }
 }
 
 fn validate_table_schema(
@@ -130,13 +162,18 @@ fn parse_smt_int(raw: &str) -> Result<i128> {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{CellValue, ColumnName, RelationalExpression, SqlType, TableName};
+    use sqlws_ir::{
+        CellValue, ColumnName, Date, RelationalExpression, SqlType, TableName, Timestamp,
+    };
     use z3::ast::Int;
     use z3::{Config, SatResult, Solver};
 
     use crate::error::SolverError;
-    use crate::sym::SymVal;
-    use crate::test_support::{assert_invariant_err, col_meta, int_val, sym_row, sym_table};
+    use crate::sym::{SymInt, SymVal};
+    use crate::test_support::{
+        assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, int_val, sym_row,
+        sym_table, timestamp_val, timestamptz_val,
+    };
     use crate::text_domain::TextDomain;
 
     use super::{Extractor, eval_int, parse_smt_int};
@@ -247,6 +284,76 @@ mod tests {
             let model = solver.get_model().expect("model must exist");
             assert_eq!(eval_int(&model, &x, "x"), Ok(big_pos));
             assert_eq!(eval_int(&model, &y, "y"), Ok(big_neg));
+        });
+    }
+
+    fn out_of_domain_values() -> [(SymVal, SqlType, i128); 6] {
+        let raw_int = |raw: i128| SymInt::non_null(Int::from_i128(raw));
+        let date_above_max = i128::from(i32::MAX) - 1;
+        let date_below_neg_infinity = i128::from(i32::MIN) - 1;
+        let date_below_min = i128::from(Date::MIN.days()) - 1;
+        let timestamp_above_max = i128::from(i64::MAX) - 1;
+        let timestamp_below_min = i128::from(Timestamp::MIN.micros()) - 1;
+        let timestamp_above_infinity = i128::from(i64::MAX) + 1;
+        [
+            (SymVal::Date(raw_int(date_above_max)), SqlType::Date, date_above_max),
+            (
+                SymVal::Date(raw_int(date_below_neg_infinity)),
+                SqlType::Date,
+                date_below_neg_infinity,
+            ),
+            (SymVal::Date(raw_int(date_below_min)), SqlType::Date, date_below_min),
+            (
+                SymVal::Timestamp(raw_int(timestamp_above_max)),
+                SqlType::Timestamp,
+                timestamp_above_max,
+            ),
+            (
+                SymVal::TimestampTz(raw_int(timestamp_below_min)),
+                SqlType::TimestampTz,
+                timestamp_below_min,
+            ),
+            (
+                SymVal::TimestampTz(raw_int(timestamp_above_infinity)),
+                SqlType::TimestampTz,
+                timestamp_above_infinity,
+            ),
+        ]
+    }
+
+    #[test]
+    fn cell_decodes_temporal_values_and_rejects_values_outside_their_domain() {
+        z3::with_z3_config(&Config::new(), || {
+            let solver = Solver::new();
+            assert_eq!(solver.check(), SatResult::Sat);
+            let model = solver.get_model().expect("empty solver must produce a model");
+            let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
+            let text_domain = TextDomain::from_plan(&plan);
+            let mut extractor = Extractor::new(&model, &text_domain);
+            let day = civil_date(2026, 11, 1);
+            let noon = civil_timestamp(-4713, 11, 24, 12);
+            for (val, expected) in [
+                (date_val(Some(day)), CellValue::Date(day)),
+                (date_val(Some(Date::NEG_INFINITY)), CellValue::Date(Date::NEG_INFINITY)),
+                (date_val(Some(Date::MAX)), CellValue::Date(Date::MAX)),
+                (timestamp_val(Some(noon)), CellValue::Timestamp(noon)),
+                (timestamp_val(Some(Timestamp::MAX)), CellValue::Timestamp(Timestamp::MAX)),
+                (
+                    timestamptz_val(Some(Timestamp::INFINITY)),
+                    CellValue::TimestampTz(Timestamp::INFINITY),
+                ),
+                (timestamptz_val(None), CellValue::Null),
+            ] {
+                assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
+            }
+
+            for (val, ty, raw) in out_of_domain_values() {
+                let symbol = String::from("t[0].c.val");
+                assert_eq!(
+                    extractor.cell(&val, "t[0].c"),
+                    Err(SolverError::ValueOutOfDomain { symbol, ty, raw })
+                );
+            }
         });
     }
 }

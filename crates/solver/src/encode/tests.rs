@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, Law, Literal, ProjectionItem, RelationalExpression,
-    ScalarExpression, SqlType, TableName, TableSchema,
+    Axiom, Catalog, ColumnDef, ColumnName, Date, Law, Literal, ProjectionItem,
+    RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, Timestamp,
 };
-use z3::ast::Bool;
+use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver};
 
 use crate::relational::encode_rel;
@@ -233,5 +233,104 @@ fn preserves_sum_rejects_unknown_table_and_non_int_column() {
         );
         let inputs = BTreeMap::from([(TableName::new("orders"), text_table)]);
         assert_invariant_err(&encode_law_violation(&preserves_sum_law(), &inputs, &empty_out));
+    });
+}
+
+fn temporal_catalog() -> Catalog {
+    let column = |name: &str, ty, nullable| ColumnDef { name: ColumnName::new(name), ty, nullable };
+    let columns = vec![
+        column("d", SqlType::Date, true),
+        column("ts", SqlType::Timestamp, true),
+        column("tz", SqlType::TimestampTz, false),
+        column("n", SqlType::Int, true),
+    ];
+    Catalog { tables: BTreeMap::from([(TableName::new("t"), TableSchema { columns })]) }
+}
+
+fn temporal_term(val: &SymVal) -> &Int {
+    match val {
+        SymVal::Date(sym) | SymVal::Timestamp(sym) | SymVal::TimestampTz(sym) => &sym.val,
+        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => {
+            panic!("expected a temporal value, got {}", val.sql_type())
+        }
+    }
+}
+
+fn admits(constraints: &[Bool], term: &Int, value: i128) -> bool {
+    let solver = Solver::new();
+    for constraint in constraints {
+        solver.assert(constraint);
+    }
+    solver.assert(term.eq(Int::from_i128(value)));
+    solver.check() == SatResult::Sat
+}
+
+fn domain_edges(neg_infinity: i128, min: i128, max: i128, infinity: i128) -> [(i128, bool); 10] {
+    [
+        (neg_infinity - 1, false),
+        (neg_infinity, true),
+        (neg_infinity + 1, false),
+        (min - 1, false),
+        (min, true),
+        (0, true),
+        (max, true),
+        (max + 1, false),
+        (infinity - 1, false),
+        (infinity, true),
+    ]
+}
+
+#[test]
+fn temporal_columns_admit_only_the_finite_range_and_the_two_infinities() {
+    z3::with_z3_config(&Config::new(), || {
+        let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 1);
+        let row = &inputs[&TableName::new("t")].rows[0];
+        let date_edges = domain_edges(
+            Date::NEG_INFINITY.days().into(),
+            Date::MIN.days().into(),
+            Date::MAX.days().into(),
+            Date::INFINITY.days().into(),
+        );
+        let timestamp_edges = domain_edges(
+            Timestamp::NEG_INFINITY.micros().into(),
+            Timestamp::MIN.micros().into(),
+            Timestamp::MAX.micros().into(),
+            Timestamp::INFINITY.micros().into(),
+        );
+        for (col_idx, edges) in [(0, date_edges), (1, timestamp_edges), (2, timestamp_edges)] {
+            let term = temporal_term(&row.vals[col_idx]);
+            for (value, expected) in edges {
+                assert_eq!(
+                    admits(&constraints, term, value),
+                    expected,
+                    "column {col_idx} = {value}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn domain_constraints_are_added_once_per_temporal_cell_and_hold_for_null_cells() {
+    z3::with_z3_config(&Config::new(), || {
+        let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 2);
+        let symmetry = 1;
+        let tz_not_null = 2;
+        let temporal_cells = 3 * 2;
+        assert_eq!(constraints.len(), symmetry + tz_not_null + temporal_cells);
+
+        let (_, int_bool_text_constraints) = alloc_input_tables(&sample_catalog(), 2);
+        let symmetry_per_table = 2;
+        let not_null_cells = 2 * 2;
+        assert_eq!(int_bool_text_constraints.len(), symmetry_per_table + not_null_cells);
+
+        let row = &inputs[&TableName::new("t")].rows[0];
+        let solver = Solver::new();
+        for constraint in &constraints {
+            solver.assert(constraint);
+        }
+        solver.assert(row.vals[0].is_null());
+        solver.assert(temporal_term(&row.vals[0]).eq(Int::from_i64(i64::from(i32::MAX) - 1)));
+        assert_eq!(solver.check(), SatResult::Unsat);
     });
 }

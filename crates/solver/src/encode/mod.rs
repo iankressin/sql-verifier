@@ -1,4 +1,6 @@
-use sqlws_ir::{Axiom, Catalog, ColumnName, ColumnRef, Law, SqlType, TableName, TableSchema};
+use sqlws_ir::{
+    Axiom, Catalog, ColumnName, ColumnRef, Date, Law, SqlType, TableName, TableSchema, Timestamp,
+};
 use z3::ast::{Bool, Int};
 
 use crate::error::Result;
@@ -44,18 +46,75 @@ fn alloc_row(
     for col in &schema.columns {
         let col_prefix = format!("{row_prefix}__c_{}", col.name);
         let is_null = Bool::new_const(format!("{col_prefix}__null"));
-        let val_name = format!("{col_prefix}__val");
-        let val = match col.ty {
-            SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
-            SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
-            SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
-        };
+        let val = alloc_value(col.ty, is_null, format!("{col_prefix}__val"));
         if !col.nullable {
             constraints.push(present.implies(val.is_null().not()));
         }
+        constraints.extend(value_domain(&val));
         vals.push(val);
     }
     SymRow { present, vals }
+}
+
+fn alloc_value(ty: SqlType, is_null: Bool, val_name: String) -> SymVal {
+    match ty {
+        SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
+        SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
+        SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
+        SqlType::Date => SymVal::Date(Nullable { is_null, val: Int::new_const(val_name) }),
+        SqlType::Timestamp => {
+            SymVal::Timestamp(Nullable { is_null, val: Int::new_const(val_name) })
+        }
+        SqlType::TimestampTz => {
+            SymVal::TimestampTz(Nullable { is_null, val: Int::new_const(val_name) })
+        }
+    }
+}
+
+fn value_domain(val: &SymVal) -> Option<Bool> {
+    let (sym, domain) = match val {
+        SymVal::Date(sym) => (sym, TemporalDomain::date()),
+        SymVal::Timestamp(sym) | SymVal::TimestampTz(sym) => (sym, TemporalDomain::timestamp()),
+        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => return None,
+    };
+    Some(domain.contains(&sym.val))
+}
+
+struct TemporalDomain {
+    neg_infinity: i64,
+    min: i64,
+    max: i64,
+    infinity: i64,
+}
+
+impl TemporalDomain {
+    fn date() -> Self {
+        Self {
+            neg_infinity: Date::NEG_INFINITY.days().into(),
+            min: Date::MIN.days().into(),
+            max: Date::MAX.days().into(),
+            infinity: Date::INFINITY.days().into(),
+        }
+    }
+
+    const fn timestamp() -> Self {
+        Self {
+            neg_infinity: Timestamp::NEG_INFINITY.micros(),
+            min: Timestamp::MIN.micros(),
+            max: Timestamp::MAX.micros(),
+            infinity: Timestamp::INFINITY.micros(),
+        }
+    }
+
+    // PostgreSQL date and timestamp columns hold a value in the finite range or exactly one of
+    // the special values '-infinity' and 'infinity', which sort below and above every finite value.
+    fn contains(&self, val: &Int) -> Bool {
+        let finite =
+            Bool::and(&[&val.ge(Int::from_i64(self.min)), &val.le(Int::from_i64(self.max))]);
+        let neg_infinity = val.eq(Int::from_i64(self.neg_infinity));
+        let infinity = val.eq(Int::from_i64(self.infinity));
+        Bool::or(&[&finite, &neg_infinity, &infinity])
+    }
 }
 
 pub(crate) fn encode_axioms(axioms: &[Axiom], inputs: &SymInputs) -> Result<Vec<Bool>> {
