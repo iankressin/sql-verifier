@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Row, SqlType, TableInstance, TableName,
-    TableSchema, VerificationSpec,
+    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Date, Row, SqlType, TableInstance, TableName,
+    TableSchema, Timestamp, VerificationSpec,
 };
+
+use super::temporal_pool::{date_pool, timestamp_pool};
 
 const INT_DOMAIN: [i128; 5] = [-2, -1, 0, 1, 2];
 const BOOL_DOMAIN: [bool; 2] = [false, true];
@@ -361,5 +363,14 @@ fn sample_unconstrained_value(ty: SqlType, rng: &mut SplitMix64) -> CellValue {
         SqlType::Text => {
             CellValue::Text(rng.choose(&TEXT_DOMAIN).copied().unwrap_or("a").to_owned())
         }
+        SqlType::Date => {
+            CellValue::Date(rng.choose(&date_pool()).copied().unwrap_or(Date::INFINITY))
+        }
+        SqlType::Timestamp => CellValue::Timestamp(sample_timestamp(rng)),
+        SqlType::TimestampTz => CellValue::TimestampTz(sample_timestamp(rng)),
     }
+}
+
+fn sample_timestamp(rng: &mut SplitMix64) -> Timestamp {
+    rng.choose(&timestamp_pool()).copied().unwrap_or(Timestamp::INFINITY)
 }

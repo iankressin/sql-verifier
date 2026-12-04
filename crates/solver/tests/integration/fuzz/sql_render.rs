@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, ColumnRef, JoinKind, Literal, ProjectionItem,
-    RelationalExpression, ScalarExpression, TableName, UnaryOp,
+    AggOp, AggregateExpression, BinaryOp, CivilDate, ColumnRef, Date, JoinKind, Literal,
+    ProjectionItem, RelationalExpression, ScalarExpression, TableName, Timestamp, UnaryOp,
 };
 
 use crate::oracle::quote_ident;
@@ -337,7 +337,43 @@ fn render_literal(literal: &Literal) -> String {
         Literal::Bool(true) => String::from("TRUE"),
         Literal::Bool(false) => String::from("FALSE"),
         Literal::Text(text) => quote_text(text),
+        Literal::Date(date) => format!("DATE '{}'", duckdb_date_text(*date)),
+        Literal::Timestamp(timestamp) => {
+            format!("TIMESTAMP '{}'", duckdb_timestamp_text(*timestamp, ""))
+        }
+        Literal::TimestampTz(timestamp) => {
+            format!("TIMESTAMPTZ '{}'", duckdb_timestamp_text(*timestamp, "+00"))
+        }
     }
+}
+
+fn duckdb_date_text(date: Date) -> String {
+    date.civil().map_or_else(|| date.to_string(), duckdb_civil_date_text)
+}
+
+fn duckdb_timestamp_text(timestamp: Timestamp, utc_offset: &str) -> String {
+    let Some((date, time)) = timestamp.civil() else {
+        return timestamp.to_string();
+    };
+    format!(
+        "{} {:02}:{:02}:{:02}.{:06}{utc_offset}",
+        duckdb_civil_date_text(date),
+        time.hour,
+        time.minute,
+        time.second,
+        time.microsecond
+    )
+}
+
+// DuckDB writes and parses astronomical year 0 as `0001-..-.. (BC)` with the era right after the
+// date part, where PostgreSQL appends ` BC` after the time and offset.
+fn duckdb_civil_date_text(date: CivilDate) -> String {
+    let (year, era) = if date.year > 0 {
+        (i64::from(date.year), "")
+    } else {
+        (1 - i64::from(date.year), " (BC)")
+    };
+    format!("{year:04}-{:02}-{:02}{era}", date.month, date.day)
 }
 
 fn render_unary(op: UnaryOp, expr: &ScalarExpression, scope: ColumnScope) -> String {

@@ -206,7 +206,12 @@ fn grouped_count_divergence_plan() -> RelationalExpression {
 fn assert_nonzero_int(cell: &CellValue) {
     match cell {
         CellValue::Int(value) => assert_ne!(*value, 0),
-        CellValue::Null | CellValue::Bool(_) | CellValue::Text(_) => {
+        CellValue::Null
+        | CellValue::Bool(_)
+        | CellValue::Text(_)
+        | CellValue::Date(_)
+        | CellValue::Timestamp(_)
+        | CellValue::TimestampTz(_) => {
             panic!("expected non-zero Int cell, got {cell:?}")
         }
     }

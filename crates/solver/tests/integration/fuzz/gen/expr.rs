@@ -6,6 +6,11 @@ use sqlws_ir::{
 };
 
 use super::weighted_union;
+use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
+
+const TEMPORAL_TYPES: [SqlType; 3] = [SqlType::Date, SqlType::Timestamp, SqlType::TimestampTz];
+
+type OperandPair = (ScalarExpression, ScalarExpression);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RefStyle {
@@ -53,7 +58,17 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> BoxedStrategy<Sca
         1 => literal_strategy(SqlType::Int),
         1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text),
+        1 => temporal_literal_strategy(),
         1 => Just(ScalarExpression::Literal(Literal::Null)),
+    ]
+    .boxed()
+}
+
+fn temporal_literal_strategy() -> BoxedStrategy<ScalarExpression> {
+    prop_oneof![
+        literal_strategy(SqlType::Date),
+        literal_strategy(SqlType::Timestamp),
+        literal_strategy(SqlType::TimestampTz),
     ]
     .boxed()
 }
@@ -68,6 +83,15 @@ fn literal_strategy(ty: SqlType) -> BoxedStrategy<ScalarExpression> {
         }
         SqlType::Text => select(vec!["a", "b", "s0"])
             .prop_map(|value| ScalarExpression::Literal(Literal::Text(value.to_owned())))
+            .boxed(),
+        SqlType::Date => select(date_pool())
+            .prop_map(|value| ScalarExpression::Literal(Literal::Date(value)))
+            .boxed(),
+        SqlType::Timestamp => select(timestamp_pool())
+            .prop_map(|value| ScalarExpression::Literal(Literal::Timestamp(value)))
+            .boxed(),
+        SqlType::TimestampTz => select(timestamp_pool())
+            .prop_map(|value| ScalarExpression::Literal(Literal::TimestampTz(value)))
             .boxed(),
     }
 }
@@ -162,10 +186,11 @@ fn ordering_comparison_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarEx
         Just(BinaryOp::Gt),
         Just(BinaryOp::Gte),
     ];
-    let left = int_expr_strategy(schema, 1);
-    let right = with_optional_null(int_expr_strategy(schema, 1));
-    (op, left, right, any::<bool>())
-        .prop_map(|(op, a, b, swap)| {
+    let int_pair = (int_expr_strategy(schema, 1), with_optional_null(int_expr_strategy(schema, 1)));
+    let mut arms = vec![(3, int_pair.boxed())];
+    arms.extend(temporal_pair_arms(schema));
+    (op, weighted_union(arms), any::<bool>())
+        .prop_map(|(op, (a, b), swap)| {
             let (lhs, rhs) = if swap { (b, a) } else { (a, b) };
             ScalarExpression::Binary { op, left: Box::new(lhs), right: Box::new(rhs) }
         })
@@ -183,13 +208,28 @@ fn equality_comparison_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarEx
         typed_leaf_strategy(schema, SqlType::Bool),
         with_optional_null(typed_leaf_strategy(schema, SqlType::Bool)),
     );
-    let pair = prop_oneof![3 => int_pair, 2 => text_pair, 2 => bool_pair];
-    (eq_op, pair, any::<bool>())
+    let mut arms = vec![(3, int_pair.boxed()), (2, text_pair.boxed()), (2, bool_pair.boxed())];
+    arms.extend(temporal_pair_arms(schema));
+    (eq_op, weighted_union(arms), any::<bool>())
         .prop_map(|(op, (a, b), swap)| {
             let (lhs, rhs) = if swap { (b, a) } else { (a, b) };
             ScalarExpression::Binary { op, left: Box::new(lhs), right: Box::new(rhs) }
         })
         .boxed()
+}
+
+fn temporal_pair_arms(schema: &OutputSchema) -> Vec<(u32, BoxedStrategy<OperandPair>)> {
+    TEMPORAL_TYPES
+        .into_iter()
+        .filter(|&ty| !col_ref_choices(schema, Some(ty)).is_empty())
+        .map(|ty| {
+            let pair = (
+                typed_leaf_strategy(schema, ty),
+                with_optional_null(typed_leaf_strategy(schema, ty)),
+            );
+            (2, pair.boxed())
+        })
+        .collect()
 }
 
 fn null_check_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarExpression> {
@@ -231,7 +271,7 @@ fn cross_table_predicate_strategy(
     combined: &OutputSchema,
 ) -> BoxedStrategy<ScalarExpression> {
     let mut eq_pairs = Vec::new();
-    let mut int_pairs = Vec::new();
+    let mut orderable_pairs = Vec::new();
     for l_col in &left_schema.columns {
         for r_col in &right_schema.columns {
             if l_col.ty != r_col.ty {
@@ -240,8 +280,8 @@ fn cross_table_predicate_strategy(
             let l_ref = column_ref_for(combined, l_col, RefStyle::Qualified);
             let r_ref = column_ref_for(combined, r_col, RefStyle::Qualified);
             eq_pairs.push((l_ref.clone(), r_ref.clone()));
-            if l_col.ty == SqlType::Int {
-                int_pairs.push((l_ref, r_ref));
+            if l_col.ty.is_orderable() {
+                orderable_pairs.push((l_ref, r_ref));
             }
         }
     }
@@ -257,10 +297,11 @@ fn cross_table_predicate_strategy(
         Just(BinaryOp::Gt),
         Just(BinaryOp::Gte),
     ];
-    let ord_expr = (ord_op, select(int_pairs)).prop_map(|(op, (l, r))| ScalarExpression::Binary {
-        op,
-        left: Box::new(ScalarExpression::Column(l)),
-        right: Box::new(ScalarExpression::Column(r)),
-    });
+    let ord_expr =
+        (ord_op, select(orderable_pairs)).prop_map(|(op, (l, r))| ScalarExpression::Binary {
+            op,
+            left: Box::new(ScalarExpression::Column(l)),
+            right: Box::new(ScalarExpression::Column(r)),
+        });
     prop_oneof![3 => eq_expr, 1 => ord_expr].boxed()
 }

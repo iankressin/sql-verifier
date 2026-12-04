@@ -46,6 +46,12 @@ pub(crate) enum OracleError {
 
     #[error("unsupported DuckDB value: {0}")]
     UnsupportedDuckDbValue(String),
+
+    #[error("{value:?} has no DuckDB representation")]
+    UnrepresentableInDuckDb { value: CellValue },
+
+    #[error("DuckDB {ty} value {raw} lies outside the PostgreSQL value domain")]
+    OutsidePostgresDomain { ty: SqlType, raw: i64 },
 }
 
 impl From<duckdb::Error> for OracleError {
