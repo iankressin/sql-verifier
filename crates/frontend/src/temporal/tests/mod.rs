@@ -1,9 +1,146 @@
-use sqlws_ir::{Date, Timestamp};
+mod pg16_cases;
+
+use sqlws_ir::{Date, SqlType, Timestamp};
 
 use super::{
     DateOrder, SessionSettings, SessionTimeZone, TemporalError, UtcOffset, parse_date,
     parse_timestamp, parse_timestamptz,
 };
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Session {
+    UtcMdy,
+    KolkataDmy,
+    PacificYmd,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Expect {
+    V(i64),
+    PosInf,
+    NegInf,
+    Syntax,
+    FieldRange,
+    ZoneRange,
+    Range,
+    Clock,
+    Named,
+}
+
+type Case = (&'static str, &'static [Session], [Expect; 3]);
+
+const ALL: &[Session] = &[Session::UtcMdy, Session::KolkataDmy, Session::PacificYmd];
+
+impl Session {
+    fn settings(self) -> SessionSettings {
+        let (seconds_east, date_order) = match self {
+            Self::UtcMdy => (0, DateOrder::Mdy),
+            Self::KolkataDmy => (19_800, DateOrder::Dmy),
+            Self::PacificYmd => (-28_800, DateOrder::Ymd),
+        };
+        let time_zone = SessionTimeZone::Fixed(UtcOffset::from_seconds_east(seconds_east));
+        SessionSettings { time_zone, date_order }
+    }
+}
+
+fn postgres_message(error: &TemporalError, ty: SqlType, input: &str) -> Option<String> {
+    let type_name = match ty {
+        SqlType::Date => "date",
+        SqlType::Timestamp => "timestamp",
+        SqlType::TimestampTz => "timestamp with time zone",
+        SqlType::Int | SqlType::Bool | SqlType::Text => unreachable!("not a temporal type"),
+    };
+    let range_subject = if ty == SqlType::Date { "date" } else { "timestamp" };
+    match error {
+        TemporalError::InvalidSyntax { .. } => {
+            Some(format!("invalid input syntax for type {type_name}: \"{input}\""))
+        }
+        TemporalError::FieldOutOfRange { .. } => {
+            Some(format!("date/time field value out of range: \"{input}\""))
+        }
+        TemporalError::TimeZoneDisplacementOutOfRange { .. } => {
+            Some(format!("time zone displacement out of range: \"{input}\""))
+        }
+        TemporalError::OutOfRange { .. } => {
+            Some(format!("{range_subject} out of range: \"{input}\""))
+        }
+        TemporalError::ClockDependent { .. } | TemporalError::NamedTimeZone { .. } => None,
+    }
+}
+
+fn error_kind(error: &TemporalError, ty: SqlType, input: &str) -> Expect {
+    if let Some(message) = postgres_message(error, ty, input) {
+        assert_eq!(error.to_string(), message, "message for {input:?} as {ty}");
+    }
+    match error {
+        TemporalError::InvalidSyntax { ty: reported, .. }
+        | TemporalError::FieldOutOfRange { ty: reported, .. }
+        | TemporalError::TimeZoneDisplacementOutOfRange { ty: reported, .. }
+        | TemporalError::OutOfRange { ty: reported, .. }
+        | TemporalError::ClockDependent { ty: reported, .. } => assert_eq!(*reported, ty),
+        TemporalError::NamedTimeZone { .. } => {}
+    }
+    match error {
+        TemporalError::InvalidSyntax { .. } => Expect::Syntax,
+        TemporalError::FieldOutOfRange { .. } => Expect::FieldRange,
+        TemporalError::TimeZoneDisplacementOutOfRange { .. } => Expect::ZoneRange,
+        TemporalError::OutOfRange { .. } => Expect::Range,
+        TemporalError::ClockDependent { .. } => Expect::Clock,
+        TemporalError::NamedTimeZone { .. } => Expect::Named,
+    }
+}
+
+fn observe_date(input: &str, session: &SessionSettings) -> Expect {
+    match parse_date(input, session) {
+        Ok(Date::INFINITY) => Expect::PosInf,
+        Ok(Date::NEG_INFINITY) => Expect::NegInf,
+        Ok(date) => Expect::V(i64::from(date.days())),
+        Err(error) => error_kind(&error, SqlType::Date, input),
+    }
+}
+
+fn observe_timestamp(result: Result<Timestamp, TemporalError>, ty: SqlType, input: &str) -> Expect {
+    match result {
+        Ok(Timestamp::INFINITY) => Expect::PosInf,
+        Ok(Timestamp::NEG_INFINITY) => Expect::NegInf,
+        Ok(timestamp) => Expect::V(timestamp.micros()),
+        Err(error) => error_kind(&error, ty, input),
+    }
+}
+
+fn observe(input: &str, session: Session) -> [Expect; 3] {
+    let settings = session.settings();
+    [
+        observe_date(input, &settings),
+        observe_timestamp(parse_timestamp(input, &settings), SqlType::Timestamp, input),
+        observe_timestamp(parse_timestamptz(input, &settings), SqlType::TimestampTz, input),
+    ]
+}
+
+#[test]
+fn matches_postgres_16_for_every_recorded_input() {
+    let mismatches: Vec<String> = pg16_cases::CASES
+        .iter()
+        .flat_map(|(input, sessions, expected)| {
+            sessions.iter().filter_map(move |session| {
+                let observed = observe(input, *session);
+                (observed != *expected).then(|| {
+                    format!("{input:?} {session:?}: expected {expected:?}, got {observed:?}")
+                })
+            })
+        })
+        .collect();
+    assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
+}
+
+#[test]
+fn recorded_inputs_cover_every_session_and_outcome() {
+    let checks: usize = pg16_cases::CASES.iter().map(|(_, sessions, _)| sessions.len() * 3).sum();
+    assert!(checks > 3_000);
+    for session in ALL {
+        assert!(pg16_cases::CASES.iter().any(|(_, sessions, _)| sessions.contains(session)));
+    }
+}
 
 fn named_session() -> SessionSettings {
     SessionSettings {
