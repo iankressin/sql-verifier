@@ -9,95 +9,150 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, ValueEnum};
+use sqlws_ir::VerificationBound;
+
+use crate::runner::CliError;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ExitStatus {
+    Pass = 0,
+    Violated = 1,
+    Error = 2,
+}
+
+impl From<ExitStatus> for ExitCode {
+    fn from(status: ExitStatus) -> Self {
+        Self::from(status as u8)
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "sqlws", version, about = "Static SQL law verifier")]
-pub enum Cli {
+pub(crate) enum Cli {
     Check(CheckArgs),
 }
 
 #[derive(Debug, Args)]
-pub struct CheckArgs {
+pub(crate) struct CheckArgs {
     #[arg(long)]
-    pub schema: PathBuf,
-    #[arg(long)]
-    pub bound: Option<usize>,
+    pub(crate) schema: PathBuf,
+    #[arg(long, value_parser = parse_positive_bound)]
+    pub(crate) bound: Option<VerificationBound>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-    pub format: OutputFormat,
+    pub(crate) format: OutputFormat,
     #[arg(required = true)]
-    pub queries: Vec<PathBuf>,
+    pub(crate) queries: Vec<PathBuf>,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub enum OutputFormat {
+pub(crate) enum OutputFormat {
     Text,
     Json,
 }
 
-pub fn run_from_iter<I, T>(args: I, out: &mut dyn Write, err_out: &mut dyn Write) -> ExitCode
+pub fn run<I, T>(args: I, out: &mut dyn Write, err_out: &mut dyn Write) -> ExitStatus
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let err = match Cli::try_parse_from(args) {
-        Ok(cli) => return run(cli, out, err_out),
-        Err(err) => err,
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(err) => return handle_clap_error(&err, out, err_out),
     };
+    let Cli::Check(check_args) = cli;
+    let report = match runner::check(&check_args) {
+        Ok(report) => report,
+        Err(err) => {
+            render::write_error(&err, err_out);
+            return ExitStatus::Error;
+        }
+    };
+    if let Err(err) = report.write(check_args.format, out) {
+        render::write_error(&CliError::WriteOutput(err), err_out);
+        return ExitStatus::Error;
+    }
+    report.exit_status()
+}
+
+fn handle_clap_error(
+    err: &clap::Error,
+    out: &mut dyn Write,
+    err_out: &mut dyn Write,
+) -> ExitStatus {
     if err.use_stderr() {
         let _ = write!(err_out, "{err}");
+        ExitStatus::Error
     } else if let Err(write_err) = write!(out, "{err}") {
-        return write_failure(&format!("failed to write output: {write_err}"), err_out);
+        render::write_error(&CliError::WriteOutput(write_err), err_out);
+        ExitStatus::Error
+    } else {
+        ExitStatus::Pass
     }
-    ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2))
 }
 
-pub fn run(cli: Cli, out: &mut dyn Write, err_out: &mut dyn Write) -> ExitCode {
-    let Cli::Check(args) = cli;
-    runner::check(&args, out).unwrap_or_else(|diagnostic| write_failure(&diagnostic, err_out))
-}
-
-fn write_failure(diagnostic: &str, err_out: &mut dyn Write) -> ExitCode {
-    let _ = writeln!(err_out, "{diagnostic}");
-    ExitCode::from(2)
+fn parse_positive_bound(raw: &str) -> Result<VerificationBound, String> {
+    let value: usize =
+        raw.parse().map_err(|err| format!("invalid verification bound `{raw}`: {err}"))?;
+    VerificationBound::new(value)
+        .ok_or_else(|| format!("invalid verification bound {value}: bound must be at least 1"))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::path::PathBuf;
-    use std::process::ExitCode;
 
     use clap::{CommandFactory, Parser};
+    use sqlws_ir::VerificationBound;
 
-    use super::{Cli, OutputFormat, run_from_iter};
+    use super::{Cli, ExitStatus, OutputFormat, run};
 
-    fn assert_exit_code(actual: ExitCode, expected: u8) {
-        assert_eq!(format!("{actual:?}"), format!("{:?}", ExitCode::from(expected)));
+    struct FailingWriter;
+
+    impl io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
-    fn help_and_version_write_to_stdout_with_exit_zero() {
+    fn help_and_version_write_to_stdout_with_pass_status() {
         let mut help_out = Vec::new();
         let mut help_err = Vec::new();
-        let help_code = run_from_iter(["sqlws", "--help"], &mut help_out, &mut help_err);
-        assert_exit_code(help_code, 0);
+        let help_status = run(["sqlws", "--help"], &mut help_out, &mut help_err);
+        assert_eq!(help_status, ExitStatus::Pass);
         assert!(!help_out.is_empty());
         assert!(help_err.is_empty());
 
         let mut ver_out = Vec::new();
         let mut ver_err = Vec::new();
-        let ver_code = run_from_iter(["sqlws", "--version"], &mut ver_out, &mut ver_err);
-        assert_exit_code(ver_code, 0);
+        let ver_status = run(["sqlws", "--version"], &mut ver_out, &mut ver_err);
+        assert_eq!(ver_status, ExitStatus::Pass);
         let ver_text = String::from_utf8(ver_out).unwrap();
         assert!(ver_text.contains(env!("CARGO_PKG_VERSION")));
         assert!(ver_err.is_empty());
     }
 
     #[test]
-    fn missing_subcommand_writes_to_stderr_with_exit_two() {
+    fn help_stdout_write_error_returns_error_status() {
+        let mut out = FailingWriter;
+        let mut err = Vec::new();
+        let status = run(["sqlws", "--help"], &mut out, &mut err);
+        assert_eq!(status, ExitStatus::Error);
+        let stderr = String::from_utf8(err).unwrap();
+        assert!(stderr.contains("failed to write output"));
+    }
+
+    #[test]
+    fn missing_subcommand_writes_to_stderr_with_error_status() {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = run_from_iter(["sqlws"], &mut out, &mut err);
-        assert_exit_code(code, 2);
+        let status = run(["sqlws"], &mut out, &mut err);
+        assert_eq!(status, ExitStatus::Error);
         assert!(out.is_empty());
         assert!(!err.is_empty());
     }
@@ -124,7 +179,7 @@ mod tests {
         .unwrap();
         let Cli::Check(args) = cli;
         assert_eq!(args.schema, PathBuf::from("schema.toml"));
-        assert_eq!(args.bound, Some(2));
+        assert_eq!(args.bound, VerificationBound::new(2));
         assert_eq!(args.format, OutputFormat::Json);
         assert_eq!(args.queries, vec![PathBuf::from("a.sql"), PathBuf::from("b.sql")]);
     }
@@ -139,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_format_and_missing_queries() {
+    fn rejects_invalid_format_zero_bound_and_missing_queries() {
         assert!(
             Cli::try_parse_from([
                 "sqlws", "check", "--schema", "s.toml", "q.sql", "--format", "yaml",
@@ -147,6 +202,15 @@ mod tests {
             .is_err()
         );
         assert!(Cli::try_parse_from(["sqlws", "check", "--schema", "s.toml"]).is_err());
+        let zero_err =
+            Cli::try_parse_from(["sqlws", "check", "--schema", "s.toml", "--bound", "0", "q.sql"])
+                .unwrap_err();
+        assert!(zero_err.to_string().contains("bound must be at least 1"));
+        let non_numeric_err = Cli::try_parse_from([
+            "sqlws", "check", "--schema", "s.toml", "--bound", "abc", "q.sql",
+        ])
+        .unwrap_err();
+        assert!(non_numeric_err.to_string().contains("invalid verification bound `abc`"));
     }
 
     #[test]
@@ -157,7 +221,7 @@ mod tests {
         .unwrap();
         let Cli::Check(args) = cli;
         assert_eq!(args.schema, PathBuf::from("s.toml"));
-        assert_eq!(args.bound, Some(2));
+        assert_eq!(args.bound, VerificationBound::new(2));
         assert_eq!(args.queries, vec![PathBuf::from("a.sql"), PathBuf::from("b.sql")]);
     }
 }
