@@ -149,10 +149,8 @@ pub(crate) struct SymRow {
 
 impl SymRow {
     pub(crate) fn resolve(&self, col_ref: &ColumnRef) -> Result<&SymCol> {
-        let mut matches = self.cols.iter().filter(|col| match &col_ref.table {
-            Some(table) => col.qualifier.as_ref() == Some(table) && col.name == col_ref.column,
-            None => col.name == col_ref.column,
-        });
+        let mut matches =
+            self.cols.iter().filter(|col| col_ref.matches(col.qualifier.as_ref(), &col.name));
         let Some(first) = matches.next() else {
             return Err(SolverError::UnknownColumn(col_ref.clone()));
         };

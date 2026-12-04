@@ -52,6 +52,11 @@ impl ColumnRef {
     pub fn qualified(table: TableName, column: ColumnName) -> Self {
         Self { table: Some(table), column }
     }
+
+    #[must_use]
+    pub fn matches(&self, qualifier: Option<&TableName>, name: &ColumnName) -> bool {
+        &self.column == name && self.table.as_ref().is_none_or(|table| qualifier == Some(table))
+    }
 }
 
 #[cfg(test)]
@@ -80,5 +85,25 @@ mod tests {
         let qualified = ColumnRef::qualified(TableName::new("orders"), ColumnName::new("amount"));
         assert_eq!(qualified.table, Some(TableName::new("orders")));
         assert_eq!(qualified.column, ColumnName::new("amount"));
+    }
+
+    #[test]
+    fn column_ref_matches_respects_qualifier_and_name() {
+        let orders = TableName::new("orders");
+        let customers = TableName::new("customers");
+        let id = ColumnName::new("id");
+        let amount = ColumnName::new("amount");
+
+        let unqualified = ColumnRef::unqualified(id.clone());
+        assert!(unqualified.matches(None, &id));
+        assert!(unqualified.matches(Some(&orders), &id));
+        assert!(!unqualified.matches(None, &amount));
+        assert!(!unqualified.matches(Some(&orders), &amount));
+
+        let qualified = ColumnRef::qualified(orders.clone(), id.clone());
+        assert!(qualified.matches(Some(&orders), &id));
+        assert!(!qualified.matches(Some(&customers), &id));
+        assert!(!qualified.matches(None, &id));
+        assert!(!qualified.matches(Some(&orders), &amount));
     }
 }

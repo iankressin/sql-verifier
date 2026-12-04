@@ -318,7 +318,7 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
 
     let prepared: PreparedQuery = prepare_query(sql, &schema, None).expect("query should prepare");
     insta::assert_snapshot!(format!("{}", prepared.plan));
-    assert_eq!(prepared.spec.max_bound, 4);
+    assert_eq!(prepared.spec.max_bound.get(), 4);
     assert_eq!(prepared.spec.catalog, schema.catalog);
     assert_eq!(prepared.spec.axioms, schema.axioms);
     assert_eq!(
@@ -343,7 +343,7 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
     );
 
     let overridden = prepare_query(sql, &schema, Some(6)).expect("cli override should prepare");
-    assert_eq!(overridden.spec.max_bound, 6);
+    assert_eq!(overridden.spec.max_bound.get(), 6);
 }
 
 #[test]

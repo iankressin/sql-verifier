@@ -11,8 +11,8 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     Catalog, ColumnName, ColumnRef, IrError, JoinKind, OutputSchema, ProjectionItem,
-    RelationalExpression, ScalarExpression, TableName, VerificationSpec, validate_plan,
-    validate_spec,
+    RelationalExpression, ScalarExpression, TableName, VerificationBound, VerificationSpec,
+    validate_axiom, validate_catalog, validate_law, validate_plan,
 };
 
 use crate::directives::{SpannedLaw, parse_sql_directives};
@@ -78,24 +78,28 @@ pub fn prepare_query(
         (None, Some((bound, span))) => (bound, ErrorSource::Query, Some(span)),
         (None, None) => (schema.default_max_bound, ErrorSource::Schema, None),
     };
-    if max_bound == 0 {
-        return Err(FrontendError::InvalidBound { max_bound, source, span });
-    }
-    let LoweredQuery { plan, output_schema } = parse_and_lower_sql(sql, &schema.catalog)?;
-    let spec_with = |axioms, laws| VerificationSpec {
-        catalog: schema.catalog.clone(),
-        axioms,
-        laws,
+    let max_bound = VerificationBound::new(max_bound).ok_or(FrontendError::InvalidBound {
         max_bound,
-    };
-    validate_spec(&spec_with(schema.axioms.clone(), Vec::new()), &output_schema)
-        .map_err(FrontendError::SchemaIr)?;
+        source,
+        span,
+    })?;
+    let LoweredQuery { plan, output_schema } = parse_and_lower_sql(sql, &schema.catalog)?;
+    validate_catalog(&schema.catalog).map_err(FrontendError::SchemaIr)?;
+    for axiom in &schema.axioms {
+        validate_axiom(&schema.catalog, axiom).map_err(FrontendError::SchemaIr)?;
+    }
     for SpannedLaw { law, span } in &directives.laws {
-        validate_spec(&spec_with(Vec::new(), vec![law.clone()]), &output_schema)
+        validate_law(&schema.catalog, &output_schema, law)
             .map_err(|source| ir_error(source, Some(*span)))?;
     }
     let laws = directives.laws.into_iter().map(|spanned| spanned.law).collect();
-    Ok(PreparedQuery { plan, output_schema, spec: spec_with(schema.axioms.clone(), laws) })
+    let spec = VerificationSpec {
+        catalog: schema.catalog.clone(),
+        axioms: schema.axioms.clone(),
+        laws,
+        max_bound,
+    };
+    Ok(PreparedQuery { plan, output_schema, spec })
 }
 
 fn lower_query(sql: &str, catalog: &Catalog, query: &Query) -> Result<LoweredQuery> {

@@ -1,9 +1,10 @@
 use std::fmt;
 
 use crate::expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
-use crate::names::ColumnRef;
+use crate::law::Law;
+use crate::names::{ColumnName, ColumnRef, TableName};
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
-use crate::schema::SqlType;
+use crate::schema::{Axiom, SqlType};
 
 macro_rules! display_keywords {
     ($ty:ty { $($variant:ident => $keyword:literal),+ $(,)? }) => {
@@ -43,7 +44,7 @@ impl fmt::Display for Literal {
             Self::Int(value) => write!(f, "{value}"),
             Self::Bool(true) => f.write_str("TRUE"),
             Self::Bool(false) => f.write_str("FALSE"),
-            Self::Text(text) => write!(f, "'{}'", text.replace('\'', "''")),
+            Self::Text(text) => write_escaped_text(text, f),
         }
     }
 }
@@ -53,13 +54,22 @@ impl fmt::Display for ScalarExpression {
         match self {
             Self::Column(col) => write!(f, "{col}"),
             Self::Literal(lit) => write!(f, "{lit}"),
-            Self::Unary { op: UnaryOp::Not, expr } => write!(f, "NOT {}", operand(expr)),
-            Self::Unary { op: UnaryOp::Neg, expr } => write!(f, "-{}", operand(expr)),
+            Self::Unary { op: UnaryOp::Not, expr } => {
+                f.write_str("NOT ")?;
+                write_operand(expr, f)
+            }
+            Self::Unary { op: UnaryOp::Neg, expr } => {
+                f.write_str("-")?;
+                write_operand(expr, f)
+            }
             Self::Unary { op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull), expr } => {
-                write!(f, "{} {op}", operand(expr))
+                write_operand(expr, f)?;
+                write!(f, " {op}")
             }
             Self::Binary { op, left, right } => {
-                write!(f, "{} {op} {}", operand(left), operand(right))
+                write_operand(left, f)?;
+                write!(f, " {op} ")?;
+                write_operand(right, f)
             }
         }
     }
@@ -89,66 +99,164 @@ impl fmt::Display for ProjectionItem {
 
 impl fmt::Display for RelationalExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_relational_expression(self, f, 0)
+        write_node(self, f, 0)
     }
 }
 
-fn operand(expr: &ScalarExpression) -> String {
+impl fmt::Display for Law {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unique { columns, nulls_distinct } => {
+                f.write_str("unique(")?;
+                write_joined(columns, ", ", f)?;
+                write_nulls_distinct_suffix(!columns.is_empty(), *nulls_distinct, f)?;
+                f.write_str(")")
+            }
+            Self::NotNull { column } => write!(f, "not_null({column})"),
+            Self::PreservesSum { input_table, input_column, output_column } => {
+                write!(f, "preserves_sum({input_table}.{input_column} -> {output_column})")
+            }
+        }
+    }
+}
+
+impl fmt::Display for Axiom {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unique { table, columns, nulls_distinct } => {
+                f.write_str("unique(")?;
+                write_qualified_columns(table, columns, f)?;
+                write_nulls_distinct_suffix(!columns.is_empty(), *nulls_distinct, f)?;
+                f.write_str(")")
+            }
+            Self::NotNull { table, column } => write!(f, "not_null({table}.{column})"),
+            Self::ForeignKey { child_table, child_column, parent_table, parent_column } => {
+                write!(
+                    f,
+                    "foreign_key({child_table}.{child_column} -> {parent_table}.{parent_column})"
+                )
+            }
+        }
+    }
+}
+
+fn write_escaped_text(text: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("'")?;
+    for (index, segment) in text.split('\'').enumerate() {
+        if index > 0 {
+            f.write_str("''")?;
+        }
+        f.write_str(segment)?;
+    }
+    f.write_str("'")
+}
+
+fn write_qualified_columns(
+    table: &TableName,
+    columns: &[ColumnName],
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{table}.{column}")?;
+    }
+    Ok(())
+}
+
+fn write_operand(expr: &ScalarExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match expr {
-        ScalarExpression::Column(_) | ScalarExpression::Literal(_) => expr.to_string(),
-        ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => format!("({expr})"),
+        ScalarExpression::Column(_) | ScalarExpression::Literal(_) => write!(f, "{expr}"),
+        ScalarExpression::Unary { .. } | ScalarExpression::Binary { .. } => write!(f, "({expr})"),
     }
 }
 
-fn join_list<T: fmt::Display>(items: &[T]) -> String {
-    items.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+fn write_joined<T: fmt::Display>(
+    items: &[T],
+    separator: &str,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            f.write_str(separator)?;
+        }
+        write!(f, "{item}")?;
+    }
+    Ok(())
 }
 
-fn aggregate_header(group_by: &[ColumnRef], aggregates: &[AggregateExpression]) -> String {
-    let mut sections = Vec::new();
+fn write_nulls_distinct_suffix(
+    has_columns: bool,
+    nulls_distinct: bool,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    if nulls_distinct {
+        if has_columns {
+            f.write_str(", ")?;
+        }
+        f.write_str("nulls_distinct = true")?;
+    }
+    Ok(())
+}
+
+fn write_aggregate_header(
+    group_by: &[ColumnRef],
+    aggregates: &[AggregateExpression],
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    f.write_str("Aggregate [")?;
     if !group_by.is_empty() {
-        sections.push(format!("group_by: {}", join_list(group_by)));
+        f.write_str("group_by: ")?;
+        write_joined(group_by, ", ", f)?;
+    }
+    if !group_by.is_empty() && !aggregates.is_empty() {
+        f.write_str("; ")?;
     }
     if !aggregates.is_empty() {
-        sections.push(format!("aggs: {}", join_list(aggregates)));
+        f.write_str("aggs: ")?;
+        write_joined(aggregates, ", ", f)?;
     }
-    format!("Aggregate [{}]", sections.join("; "))
+    f.write_str("]")
 }
 
-fn node_header_and_children(expr: &RelationalExpression) -> (String, Vec<&RelationalExpression>) {
-    match expr {
-        RelationalExpression::Scan { table, alias: Some(alias) } => {
-            (format!("Scan {table} AS {alias}"), vec![])
-        }
-        RelationalExpression::Scan { table, alias: None } => (format!("Scan {table}"), vec![]),
-        RelationalExpression::Filter { input, predicate } => {
-            (format!("Filter [{predicate}]"), vec![input])
-        }
-        RelationalExpression::Project { input, items } => {
-            (format!("Project [{}]", join_list(items)), vec![input])
-        }
-        RelationalExpression::Join { kind, left, right, on } => {
-            (format!("Join [{kind} ON {on}]"), vec![left, right])
-        }
-        RelationalExpression::Aggregate { input, group_by, aggregates } => {
-            (aggregate_header(group_by, aggregates), vec![input])
-        }
-        RelationalExpression::Distinct { input } => (String::from("Distinct"), vec![input]),
-    }
-}
-
-fn write_relational_expression(
+fn write_node(
     expr: &RelationalExpression,
     f: &mut fmt::Formatter<'_>,
     depth: usize,
 ) -> fmt::Result {
-    let (header, children) = node_header_and_children(expr);
-    write!(f, "{:indent$}{header}", "", indent = depth * 2)?;
-    for child in children {
-        writeln!(f)?;
-        write_relational_expression(child, f, depth + 1)?;
+    write!(f, "{:indent$}", "", indent = depth * 2)?;
+    match expr {
+        RelationalExpression::Scan { table, alias: Some(alias) } => {
+            write!(f, "Scan {table} AS {alias}")
+        }
+        RelationalExpression::Scan { table, alias: None } => write!(f, "Scan {table}"),
+        RelationalExpression::Filter { input, predicate } => {
+            writeln!(f, "Filter [{predicate}]")?;
+            write_node(input, f, depth + 1)
+        }
+        RelationalExpression::Project { input, items } => {
+            f.write_str("Project [")?;
+            write_joined(items, ", ", f)?;
+            writeln!(f, "]")?;
+            write_node(input, f, depth + 1)
+        }
+        RelationalExpression::Join { kind, left, right, on } => {
+            writeln!(f, "Join [{kind} ON {on}]")?;
+            write_node(left, f, depth + 1)?;
+            writeln!(f)?;
+            write_node(right, f, depth + 1)
+        }
+        RelationalExpression::Aggregate { input, group_by, aggregates } => {
+            write_aggregate_header(group_by, aggregates, f)?;
+            writeln!(f)?;
+            write_node(input, f, depth + 1)
+        }
+        RelationalExpression::Distinct { input } => {
+            writeln!(f, "Distinct")?;
+            write_node(input, f, depth + 1)
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -156,9 +264,10 @@ mod tests {
     use crate::expression::{
         AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp,
     };
+    use crate::law::Law;
     use crate::names::{ColumnName, ColumnRef, TableName};
     use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
-    use crate::schema::SqlType;
+    use crate::schema::{Axiom, SqlType};
 
     fn uref(column: &str) -> ColumnRef {
         ColumnRef::unqualified(ColumnName::new(column))
@@ -340,6 +449,7 @@ mod tests {
         assert_eq!(Literal::Text(String::new()).to_string(), "''");
         assert_eq!(Literal::Text(String::from("hello")).to_string(), "'hello'");
         assert_eq!(Literal::Text(String::from("it's")).to_string(), "'it''s'");
+        assert_eq!(Literal::Text(String::from("'a''b'")).to_string(), "'''a''''b'''");
     }
 
     #[test]
@@ -370,5 +480,60 @@ mod tests {
 
         let eq_is_null = unary(UnaryOp::IsNull, binary(BinaryOp::Eq, col("a"), col("b")));
         assert_eq!(eq_is_null.to_string(), "(a = b) IS NULL");
+    }
+
+    #[test]
+    fn formats_all_law_variants() {
+        let unique_default = Law::Unique {
+            columns: vec![ColumnName::new("id"), ColumnName::new("tenant_id")],
+            nulls_distinct: false,
+        };
+        assert_eq!(unique_default.to_string(), "unique(id, tenant_id)");
+
+        let unique_nulls_distinct =
+            Law::Unique { columns: vec![ColumnName::new("email")], nulls_distinct: true };
+        assert_eq!(unique_nulls_distinct.to_string(), "unique(email, nulls_distinct = true)");
+
+        let empty_nulls_distinct = Law::Unique { columns: vec![], nulls_distinct: true };
+        assert_eq!(empty_nulls_distinct.to_string(), "unique(nulls_distinct = true)");
+
+        let not_null = Law::NotNull { column: ColumnName::new("total") };
+        assert_eq!(not_null.to_string(), "not_null(total)");
+
+        let preserves_sum = Law::PreservesSum {
+            input_table: TableName::new("orders"),
+            input_column: ColumnName::new("amount"),
+            output_column: ColumnName::new("total_amount"),
+        };
+        assert_eq!(preserves_sum.to_string(), "preserves_sum(orders.amount -> total_amount)");
+    }
+
+    #[test]
+    fn formats_all_axiom_variants() {
+        let unique = Axiom::Unique {
+            table: TableName::new("users"),
+            columns: vec![ColumnName::new("tenant_id"), ColumnName::new("email")],
+            nulls_distinct: false,
+        };
+        assert_eq!(unique.to_string(), "unique(users.tenant_id, users.email)");
+
+        let unique_nulls_distinct = Axiom::Unique {
+            table: TableName::new("users"),
+            columns: vec![ColumnName::new("email")],
+            nulls_distinct: true,
+        };
+        assert_eq!(unique_nulls_distinct.to_string(), "unique(users.email, nulls_distinct = true)");
+
+        let not_null =
+            Axiom::NotNull { table: TableName::new("orders"), column: ColumnName::new("amount") };
+        assert_eq!(not_null.to_string(), "not_null(orders.amount)");
+
+        let fk = Axiom::ForeignKey {
+            child_table: TableName::new("orders"),
+            child_column: ColumnName::new("customer_id"),
+            parent_table: TableName::new("customers"),
+            parent_column: ColumnName::new("id"),
+        };
+        assert_eq!(fk.to_string(), "foreign_key(orders.customer_id -> customers.id)");
     }
 }

@@ -12,7 +12,7 @@ mod sym;
 mod text_domain;
 
 use sqlws_ir::{
-    Counterexample, IrError, Law, LawResult, OutputSchema, RelationalExpression,
+    Counterexample, Law, LawResult, OutputSchema, RelationalExpression, VerificationBound,
     VerificationOutcome, VerificationSpec,
 };
 use z3::{Config, SatResult, Solver};
@@ -44,26 +44,20 @@ pub fn verify(
 /// `(plan, spec, law, bound)`.
 ///
 /// # Errors
-/// Returns [`SolverError`] if `bound == 0`, `plan`, `spec`, or `law` fails IR validation, or
+/// Returns [`SolverError`] if `plan`, `spec`'s catalog or axioms, or `law` fails IR validation, or
 /// encoding fails.
 pub fn dump_smt2(
     plan: &RelationalExpression,
     spec: &VerificationSpec,
     law: &Law,
-    bound: usize,
+    bound: VerificationBound,
 ) -> Result<String, SolverError> {
-    if bound == 0 {
-        return Err(SolverError::Ir(IrError::InvalidBound { max_bound: 0 }));
-    }
-    let problem = Problem::new(plan, spec)?;
-    let standalone = VerificationSpec {
-        catalog: spec.catalog.clone(),
-        axioms: Vec::new(),
-        laws: vec![law.clone()],
-        max_bound: bound,
-    };
-    sqlws_ir::validate_spec(&standalone, &problem.output_schema)?;
-    problem.solve(law, bound, |solver, _, _| Ok(solver.to_string()))
+    let output_schema = sqlws_ir::validate_plan(&spec.catalog, plan)?;
+    sqlws_ir::validate_catalog(&spec.catalog)?;
+    spec.axioms.iter().try_for_each(|axiom| sqlws_ir::validate_axiom(&spec.catalog, axiom))?;
+    sqlws_ir::validate_law(&spec.catalog, &output_schema, law)?;
+    let problem = Problem { plan, spec, output_schema, text_domain: TextDomain::from_plan(plan) };
+    problem.solve(law, bound.get(), |solver, _, _| Ok(solver.to_string()))
 }
 
 pub(crate) struct Problem<'a> {
@@ -84,7 +78,7 @@ impl<'a> Problem<'a> {
     }
 
     fn verify(&self, law: &Law) -> Result<VerificationOutcome, SolverError> {
-        for bound in 1..=self.spec.max_bound {
+        for bound in 1..=self.spec.max_bound.get() {
             let counterexample =
                 self.solve(law, bound, |solver, inputs, output| match solver.check() {
                     SatResult::Unsat => Ok(None),

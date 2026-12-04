@@ -1,15 +1,17 @@
 use std::io::{self, Write};
 
 use comfy_table::{Table, presets};
-use serde::Serialize;
-use sqlws_ir::{CellValue, ColumnName, Law, LawResult, Row, TableInstance, VerificationOutcome};
+use serde::{Deserialize, Serialize};
+use sqlws_ir::{
+    CellValue, ColumnName, LawResult, Row, TableInstance, VerificationBound, VerificationOutcome,
+};
 
 use crate::OutputFormat;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FileReport {
     pub(crate) query: String,
-    pub(crate) bound: usize,
+    pub(crate) bound: VerificationBound,
     pub(crate) results: Vec<LawResult>,
 }
 
@@ -41,15 +43,21 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
 }
 
 fn write_law_result(result: &LawResult, out: &mut dyn Write) -> io::Result<()> {
-    let law = format_law(&result.law);
     match &result.outcome {
-        VerificationOutcome::ProvenUpToBound { bound } => {
-            writeln!(out, "PASS  {law}  [proven up to {bound} {}/table]", row_word(*bound))
-        }
-        VerificationOutcome::Unsupported(reason) => writeln!(out, "UNSUPPORTED  {law}  [{reason}]"),
+        VerificationOutcome::ProvenUpToBound { bound } => writeln!(
+            out,
+            "PASS  {}  [proven up to {bound} {}/table]",
+            result.law,
+            row_word(bound.get())
+        ),
         VerificationOutcome::Violated(counterexample) => {
             let rows: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
-            writeln!(out, "FAIL  {law}  [counterexample found: {rows} input {}]", row_word(rows))?;
+            writeln!(
+                out,
+                "FAIL  {}  [counterexample found: {rows} input {}]",
+                result.law,
+                row_word(rows)
+            )?;
             for (table_name, instance) in &counterexample.inputs {
                 write_table(&format!("Input table: {table_name}"), instance, out)?;
             }
@@ -64,32 +72,17 @@ fn write_table(title: &str, instance: &TableInstance, out: &mut dyn Write) -> io
     if count == 0 {
         return Ok(());
     }
-    let rows = instance.rows.iter().map(|row| row_cells(row, &instance.columns));
+    let rows = instance.rows.iter().map(|row| row_cells(row, instance.columns.len()));
     let mut table = Table::new();
     table.load_style(presets::UTF8_FULL).force_no_tty();
     table.set_header(instance.columns.iter().map(ColumnName::as_str)).add_rows(rows);
     table.to_string().lines().try_for_each(|line| writeln!(out, "  {line}"))
 }
 
-fn row_cells(row: &Row, columns: &[ColumnName]) -> Vec<String> {
-    columns
-        .iter()
-        .map(|column| format_cell(row.cells.get(column).unwrap_or(&CellValue::Null)))
+fn row_cells(row: &Row, column_count: usize) -> Vec<String> {
+    (0..column_count)
+        .map(|index| row.cells.get(index).map_or_else(String::new, format_cell))
         .collect()
-}
-
-fn format_law(law: &Law) -> String {
-    match law {
-        Law::Unique { columns, nulls_distinct } => {
-            let option = nulls_distinct.then_some("nulls_distinct = true");
-            let args: Vec<&str> = columns.iter().map(ColumnName::as_str).chain(option).collect();
-            format!("unique({})", args.join(", "))
-        }
-        Law::NotNull { column } => format!("not_null({column})"),
-        Law::PreservesSum { input_table, input_column, output_column } => {
-            format!("preserves_sum({input_table}.{input_column} -> {output_column})")
-        }
-    }
 }
 
 fn format_cell(value: &CellValue) -> String {
@@ -111,17 +104,17 @@ mod tests {
 
     use sqlws_ir::{
         CellValue, ColumnName, Counterexample, Law, LawResult, Row, TableInstance, TableName,
-        VerificationOutcome,
+        VerificationBound, VerificationOutcome,
     };
 
-    use super::{FileReport, Report, format_cell, format_law, write_text_report};
+    use super::{FileReport, Report, format_cell, write_text_report};
     use crate::OutputFormat;
 
-    fn make_row(entries: &[(&str, CellValue)]) -> Row {
-        let cells = entries
-            .iter()
-            .map(|(col, val)| (ColumnName::new(*col), val.clone()))
-            .collect::<BTreeMap<_, _>>();
+    fn bound(value: usize) -> VerificationBound {
+        VerificationBound::new(value).expect("test bound must be non-zero")
+    }
+
+    fn make_row(cells: Vec<CellValue>) -> Row {
         Row { cells }
     }
 
@@ -142,29 +135,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_all_law_variants() {
-        let unique_default = Law::Unique {
-            columns: vec![ColumnName::new("id"), ColumnName::new("tenant_id")],
-            nulls_distinct: false,
-        };
-        assert_eq!(format_law(&unique_default), "unique(id, tenant_id)");
-
-        let unique_nulls_distinct =
-            Law::Unique { columns: vec![ColumnName::new("email")], nulls_distinct: true };
-        assert_eq!(format_law(&unique_nulls_distinct), "unique(email, nulls_distinct = true)");
-
-        let not_null = Law::NotNull { column: ColumnName::new("total") };
-        assert_eq!(format_law(&not_null), "not_null(total)");
-
-        let preserves_sum = Law::PreservesSum {
-            input_table: TableName::new("orders"),
-            input_column: ColumnName::new("amount"),
-            output_column: ColumnName::new("total_amount"),
-        };
-        assert_eq!(format_law(&preserves_sum), "preserves_sum(orders.amount -> total_amount)");
-    }
-
-    #[test]
     fn formats_all_cell_value_variants() {
         assert_eq!(format_cell(&CellValue::Null), "<NULL>");
         assert_eq!(format_cell(&CellValue::Int(-42)), "-42");
@@ -175,21 +145,21 @@ mod tests {
     }
 
     #[test]
-    fn renders_proven_and_unsupported_with_pluralization() {
+    fn renders_proven_with_pluralization() {
         let reports = vec![FileReport {
             query: String::from("queries/a.sql"),
-            bound: 1,
+            bound: bound(1),
             results: vec![
                 LawResult {
                     law: Law::NotNull { column: ColumnName::new("id") },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: 1 },
+                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(1) },
                 },
                 LawResult {
                     law: Law::Unique {
                         columns: vec![ColumnName::new("id")],
                         nulls_distinct: false,
                     },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: 4 },
+                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(4) },
                 },
                 LawResult {
                     law: Law::PreservesSum {
@@ -197,7 +167,7 @@ mod tests {
                         input_column: ColumnName::new("price"),
                         output_column: ColumnName::new("sum_price"),
                     },
-                    outcome: VerificationOutcome::Unsupported(String::from("window functions")),
+                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(2) },
                 },
             ],
         }];
@@ -207,7 +177,7 @@ mod tests {
 ==> queries/a.sql (bound: 1)
 PASS  not_null(id)  [proven up to 1 row/table]
 PASS  unique(id)  [proven up to 4 rows/table]
-UNSUPPORTED  preserves_sum(items.price -> sum_price)  [window functions]
+PASS  preserves_sum(items.price -> sum_price)  [proven up to 2 rows/table]
 ";
         assert_eq!(rendered, expected);
     }
@@ -218,28 +188,29 @@ UNSUPPORTED  preserves_sum(items.price -> sum_price)  [window functions]
         inputs.insert(
             TableName::new("orders"),
             make_table(
-                &["id", "active", "note", "missing"],
+                &["id", "active", "note", "empty"],
                 vec![
-                    make_row(&[
-                        ("id", CellValue::Int(1)),
-                        ("active", CellValue::Bool(true)),
-                        ("note", CellValue::Text(String::from("ok"))),
+                    make_row(vec![
+                        CellValue::Int(1),
+                        CellValue::Bool(true),
+                        CellValue::Text(String::from("ok")),
+                        CellValue::Null,
                     ]),
-                    make_row(&[
-                        ("id", CellValue::Null),
-                        ("active", CellValue::Bool(false)),
-                        ("note", CellValue::Text(String::from("bad"))),
-                        ("missing", CellValue::Null),
+                    make_row(vec![
+                        CellValue::Null,
+                        CellValue::Bool(false),
+                        CellValue::Text(String::from("bad")),
+                        CellValue::Null,
                     ]),
                 ],
             ),
         );
 
-        let output = make_table(&["id"], vec![make_row(&[("id", CellValue::Null)])]);
+        let output = make_table(&["id"], vec![make_row(vec![CellValue::Null])]);
 
         let report = FileReport {
             query: String::from("queries/orders.sql"),
-            bound: 3,
+            bound: bound(3),
             results: vec![LawResult {
                 law: Law::NotNull { column: ColumnName::new("id") },
                 outcome: VerificationOutcome::Violated(Counterexample { inputs, output }),
@@ -271,7 +242,7 @@ UNSUPPORTED  preserves_sum(items.price -> sum_price)  [window functions]
 
         let report = FileReport {
             query: String::from("queries/zero.sql"),
-            bound: 2,
+            bound: bound(2),
             results: vec![LawResult {
                 law: Law::PreservesSum {
                     input_table: TableName::new("empty_tbl"),
@@ -301,14 +272,14 @@ FAIL  preserves_sum(empty_tbl.id -> id)  [counterexample found: 0 input rows]
         inputs.insert(TableName::new("a_empty"), make_table(&["id"], Vec::new()));
         inputs.insert(
             TableName::new("b_single"),
-            make_table(&["id"], vec![make_row(&[("id", CellValue::Int(7))])]),
+            make_table(&["id"], vec![make_row(vec![CellValue::Int(7)])]),
         );
 
         let output = make_table(&["total"], Vec::new());
 
         let report = FileReport {
             query: String::from("queries/empty.sql"),
-            bound: 2,
+            bound: bound(2),
             results: vec![LawResult {
                 law: Law::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: true },
                 outcome: VerificationOutcome::Violated(Counterexample { inputs, output }),
@@ -330,18 +301,18 @@ FAIL  preserves_sum(empty_tbl.id -> id)  [counterexample found: 0 input rows]
         let reports = vec![
             FileReport {
                 query: String::from("first.sql"),
-                bound: 2,
+                bound: bound(2),
                 results: vec![LawResult {
                     law: Law::NotNull { column: ColumnName::new("a") },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: 2 },
+                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(2) },
                 }],
             },
             FileReport {
                 query: String::from("second.sql"),
-                bound: 3,
+                bound: bound(3),
                 results: vec![LawResult {
                     law: Law::NotNull { column: ColumnName::new("b") },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: 3 },
+                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(3) },
                 }],
             },
         ];
@@ -379,12 +350,6 @@ PASS  not_null(b)  [proven up to 3 rows/table]
     }
 
     fn sample_counterexample() -> Counterexample {
-        let mut cells = BTreeMap::new();
-        cells.insert(ColumnName::new("id"), CellValue::Int(1));
-        cells.insert(ColumnName::new("flag"), CellValue::Bool(true));
-        cells.insert(ColumnName::new("label"), CellValue::Text(String::from("x")));
-        cells.insert(ColumnName::new("empty"), CellValue::Null);
-
         let mut inputs = BTreeMap::new();
         inputs.insert(
             TableName::new("orders"),
@@ -395,7 +360,14 @@ PASS  not_null(b)  [proven up to 3 rows/table]
                     ColumnName::new("label"),
                     ColumnName::new("empty"),
                 ],
-                rows: vec![Row { cells }],
+                rows: vec![Row {
+                    cells: vec![
+                        CellValue::Int(1),
+                        CellValue::Bool(true),
+                        CellValue::Text(String::from("x")),
+                        CellValue::Null,
+                    ],
+                }],
             },
         );
 
@@ -407,14 +379,14 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         let files = vec![
             FileReport {
                 query: String::from("q1.sql"),
-                bound: 3,
+                bound: bound(3),
                 results: vec![
                     LawResult {
                         law: Law::Unique {
                             columns: vec![ColumnName::new("id")],
                             nulls_distinct: true,
                         },
-                        outcome: VerificationOutcome::ProvenUpToBound { bound: 3 },
+                        outcome: VerificationOutcome::ProvenUpToBound { bound: bound(3) },
                     },
                     LawResult {
                         law: Law::NotNull { column: ColumnName::new("id") },
@@ -424,14 +396,14 @@ PASS  not_null(b)  [proven up to 3 rows/table]
             },
             FileReport {
                 query: String::from("q2.sql"),
-                bound: 2,
+                bound: bound(2),
                 results: vec![LawResult {
                     law: Law::PreservesSum {
                         input_table: TableName::new("orders"),
                         input_column: ColumnName::new("amount"),
                         output_column: ColumnName::new("total"),
                     },
-                    outcome: VerificationOutcome::Unsupported(String::from("cte")),
+                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(2) },
                 }],
             },
         ];
@@ -446,6 +418,40 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         assert_eq!(parsed["files"][0]["query"], "q1.sql");
         assert_eq!(parsed["files"][0]["bound"], 3);
         assert_eq!(parsed["files"][0]["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 3);
-        assert_eq!(parsed["files"][1]["results"][0]["outcome"]["Unsupported"], "cte");
+        assert_eq!(parsed["files"][1]["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 2);
+    }
+
+    #[test]
+    fn file_report_round_trips_bound_and_positional_rows_through_json() {
+        let report = FileReport {
+            query: String::from("q1.sql"),
+            bound: bound(3),
+            results: vec![
+                LawResult {
+                    law: Law::Unique {
+                        columns: vec![ColumnName::new("id")],
+                        nulls_distinct: false,
+                    },
+                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(3) },
+                },
+                LawResult {
+                    law: Law::NotNull { column: ColumnName::new("id") },
+                    outcome: VerificationOutcome::Violated(sample_counterexample()),
+                },
+            ],
+        };
+
+        let json = serde_json::to_string(&report).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["bound"], 3);
+        assert_eq!(value["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 3);
+        assert_eq!(
+            value["results"][1]["outcome"]["Violated"]["inputs"]["orders"]["rows"][0]["cells"],
+            serde_json::json!([{"Int": 1}, {"Bool": true}, {"Text": "x"}, "Null"])
+        );
+
+        let decoded: FileReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, report);
+        assert!(serde_json::from_str::<VerificationBound>("0").is_err());
     }
 }

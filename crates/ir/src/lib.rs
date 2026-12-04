@@ -13,11 +13,11 @@ pub mod result;
 pub mod schema;
 pub mod validate;
 
-pub use error::IrError;
+pub use error::{IrError, TypeContext};
 pub use expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
-pub use law::{Law, VerificationSpec};
+pub use law::{Law, VerificationBound, VerificationSpec};
 pub use names::{ColumnName, ColumnRef, TableName};
 pub use relational::{JoinKind, ProjectionItem, RelationalExpression};
 pub use result::{CellValue, Counterexample, LawResult, Row, TableInstance, VerificationOutcome};
-pub use schema::{Axiom, Catalog, ColumnDef, SqlType, TableSchema};
-pub use validate::{OutputColumn, OutputSchema, validate_plan, validate_spec};
+pub use schema::{Axiom, Catalog, ColumnDef, OutputColumn, OutputSchema, SqlType, TableSchema};
+pub use validate::{validate_axiom, validate_catalog, validate_law, validate_plan, validate_spec};

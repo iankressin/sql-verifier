@@ -2,7 +2,7 @@ use sqlws_frontend::{
     ErrorSource, FrontendError, QueryDirectives, SchemaSpec, SpannedLaw, TextSpan,
     parse_schema_toml, parse_sql_directives, prepare_query,
 };
-use sqlws_ir::{ColumnName, ColumnRef, IrError, Law, TableName};
+use sqlws_ir::{ColumnName, ColumnRef, IrError, Law, SqlType, TableName, TypeContext};
 
 fn span_slice(source: &str, offset: usize, len: usize) -> Option<&str> {
     source.get(offset..(offset + len))
@@ -427,17 +427,17 @@ fn prepare_query_applies_bound_precedence_and_rejects_cli_zero() {
 
     let from_default =
         prepare_query(query_without_bound, &default_schema, None).expect("default bound");
-    assert_eq!(from_default.spec.max_bound, 3);
+    assert_eq!(from_default.spec.max_bound.get(), 3);
 
     let from_schema = prepare_query(query_without_bound, &schema_five, None).expect("schema bound");
-    assert_eq!(from_schema.spec.max_bound, 5);
+    assert_eq!(from_schema.spec.max_bound.get(), 5);
 
     let from_directive =
         prepare_query(query_with_bound, &schema_five, None).expect("directive bound");
-    assert_eq!(from_directive.spec.max_bound, 7);
+    assert_eq!(from_directive.spec.max_bound.get(), 7);
 
     let from_cli = prepare_query(query_with_bound, &schema_five, Some(9)).expect("cli bound");
-    assert_eq!(from_cli.spec.max_bound, 9);
+    assert_eq!(from_cli.spec.max_bound.get(), 9);
 
     let err = prepare_query(query_with_bound, &schema_five, Some(0))
         .expect_err("cli bound 0 should fail");
@@ -446,4 +446,29 @@ fn prepare_query_applies_bound_precedence_and_rejects_cli_zero() {
     };
     assert_eq!(max_bound, 0);
     assert_eq!(span, None);
+}
+
+#[test]
+fn prepare_query_reports_type_context_for_spanned_law_type_mismatch() {
+    let schema: SchemaSpec = parse_schema_toml(&orders_schema_toml(None)).expect("valid schema");
+    let sql = "-- @law preserves_sum(orders.amount -> label)\n\
+               SELECT id, 'tag' AS label FROM orders\n";
+    let err = prepare_query(sql, &schema, None).expect_err("text output column should fail");
+    assert_error_source(err.error_source(), ErrorSource::Query);
+    let FrontendError::SpannedIr { source, span } = err else {
+        panic!("expected SpannedIr, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        IrError::TypeMismatch {
+            expected: SqlType::Int,
+            actual: SqlType::Text,
+            context: TypeContext::PreservesSumOutputColumn,
+        }
+    );
+    let span = span.expect("expected span on law type mismatch");
+    assert_eq!(
+        span_slice(sql, span.offset, span.len),
+        Some("@law preserves_sum(orders.amount -> label)")
+    );
 }

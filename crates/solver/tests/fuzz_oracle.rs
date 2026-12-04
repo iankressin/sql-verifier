@@ -78,7 +78,8 @@ fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &D
         assert_violated_outcome(case, &sql, law, cx);
     }
     if !proven.is_empty() {
-        let ctx = ProvenBatchContext { case, sql: &sql, laws: &proven, bound: case.spec.max_bound };
+        let ctx =
+            ProvenBatchContext { case, sql: &sql, laws: &proven, bound: case.spec.max_bound.get() };
         assert_proven_batch(&ctx, sample_seed, session);
     }
 }
@@ -102,10 +103,6 @@ fn partition_outcomes(
                 );
                 proven.push(law);
             }
-            VerificationOutcome::Unsupported(reason) => panic!(
-                "solver returned Unsupported:\nsql: {sql}\nplan: {:#?}\nspec: {:#?}\nlaw: {law:#?}\nreason: {reason}",
-                case.plan, case.spec,
-            ),
         }
     }
     (violated, proven)
@@ -201,12 +198,12 @@ fn null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable: true }
 }
 
-fn table_schema(name: &str, columns: Vec<ColumnDef>) -> TableSchema {
-    TableSchema { name: TableName::new(name), columns }
+fn table_schema(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
+    (TableName::new(name), TableSchema { columns })
 }
 
-fn catalog(tables: Vec<TableSchema>) -> Catalog {
-    Catalog { tables: tables.into_iter().map(|schema| (schema.name.clone(), schema)).collect() }
+fn catalog(tables: Vec<(TableName, TableSchema)>) -> Catalog {
+    Catalog { tables: tables.into_iter().collect() }
 }
 
 fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
@@ -245,8 +242,8 @@ fn agg_item(op: AggOp, alias: &str) -> AggregateExpression {
     AggregateExpression { op, alias: ColumnName::new(alias) }
 }
 
-fn row<const N: usize>(entries: [(&str, CellValue); N]) -> Row {
-    Row { cells: entries.into_iter().map(|(name, value)| (ColumnName::new(name), value)).collect() }
+fn row<const N: usize>(cells: [CellValue; N]) -> Row {
+    Row { cells: cells.into_iter().collect() }
 }
 
 fn table(columns: &[&str], rows: Vec<Row>) -> TableInstance {
@@ -346,31 +343,19 @@ fn render_sql_handles_compound_and_empty_aggregates() {
         table(
             &["group_col", "x"],
             vec![
-                row([("group_col", CellValue::Int(10)), ("x", CellValue::Int(5))]),
-                row([("group_col", CellValue::Int(10)), ("x", CellValue::Int(7))]),
-                row([("group_col", CellValue::Int(20)), ("x", CellValue::Null)]),
-                row([("group_col", CellValue::Null), ("x", CellValue::Int(3))]),
+                row([CellValue::Int(10), CellValue::Int(5)]),
+                row([CellValue::Int(10), CellValue::Int(7)]),
+                row([CellValue::Int(20), CellValue::Null]),
+                row([CellValue::Null, CellValue::Int(3)]),
             ],
         ),
     )]);
     let grouped_expected = table(
         &["group_col", "sum_plus_one", "sum_plus_group"],
         vec![
-            row([
-                ("group_col", CellValue::Int(10)),
-                ("sum_plus_one", CellValue::Int(13)),
-                ("sum_plus_group", CellValue::Int(22)),
-            ]),
-            row([
-                ("group_col", CellValue::Int(20)),
-                ("sum_plus_one", CellValue::Null),
-                ("sum_plus_group", CellValue::Null),
-            ]),
-            row([
-                ("group_col", CellValue::Null),
-                ("sum_plus_one", CellValue::Int(4)),
-                ("sum_plus_group", CellValue::Null),
-            ]),
+            row([CellValue::Int(10), CellValue::Int(13), CellValue::Int(22)]),
+            row([CellValue::Int(20), CellValue::Null, CellValue::Null]),
+            row([CellValue::Null, CellValue::Int(4), CellValue::Null]),
         ],
     );
     assert_rendered_sql_matches_bag(
@@ -381,10 +366,8 @@ fn render_sql_handles_compound_and_empty_aggregates() {
     );
 
     let empty_inputs = inputs([("t0", table(&["group_col", "x"], Vec::new()))]);
-    let ungrouped_expected = table(
-        &["sum_plus_one", "row_count"],
-        vec![row([("sum_plus_one", CellValue::Null), ("row_count", CellValue::Int(0))])],
-    );
+    let ungrouped_expected =
+        table(&["sum_plus_one", "row_count"], vec![row([CellValue::Null, CellValue::Int(0)])]);
     assert_rendered_sql_matches_bag(
         &cat,
         &ungrouped_compound_aggregate_plan(),
@@ -404,11 +387,11 @@ fn render_sql_handles_self_join_aliases_and_distinct_nulls() {
         table(
             &["id", "parent_id"],
             vec![
-                row([("id", CellValue::Int(1)), ("parent_id", CellValue::Null)]),
-                row([("id", CellValue::Int(2)), ("parent_id", CellValue::Int(1))]),
-                row([("id", CellValue::Int(3)), ("parent_id", CellValue::Null)]),
-                row([("id", CellValue::Int(4)), ("parent_id", CellValue::Int(1))]),
-                row([("id", CellValue::Int(5)), ("parent_id", CellValue::Int(99))]),
+                row([CellValue::Int(1), CellValue::Null]),
+                row([CellValue::Int(2), CellValue::Int(1)]),
+                row([CellValue::Int(3), CellValue::Null]),
+                row([CellValue::Int(4), CellValue::Int(1)]),
+                row([CellValue::Int(5), CellValue::Int(99)]),
             ],
         ),
     )]);
@@ -416,11 +399,11 @@ fn render_sql_handles_self_join_aliases_and_distinct_nulls() {
     let self_join_expected = table(
         &["a_id", "b_id"],
         vec![
-            row([("a_id", CellValue::Int(1)), ("b_id", CellValue::Null)]),
-            row([("a_id", CellValue::Int(2)), ("b_id", CellValue::Int(1))]),
-            row([("a_id", CellValue::Int(3)), ("b_id", CellValue::Null)]),
-            row([("a_id", CellValue::Int(4)), ("b_id", CellValue::Int(1))]),
-            row([("a_id", CellValue::Int(5)), ("b_id", CellValue::Null)]),
+            row([CellValue::Int(1), CellValue::Null]),
+            row([CellValue::Int(2), CellValue::Int(1)]),
+            row([CellValue::Int(3), CellValue::Null]),
+            row([CellValue::Int(4), CellValue::Int(1)]),
+            row([CellValue::Int(5), CellValue::Null]),
         ],
     );
     assert_rendered_sql_matches_bag(
@@ -438,11 +421,7 @@ fn render_sql_handles_self_join_aliases_and_distinct_nulls() {
     };
     let distinct_expected = table(
         &["parent_id"],
-        vec![
-            row([("parent_id", CellValue::Null)]),
-            row([("parent_id", CellValue::Int(1))]),
-            row([("parent_id", CellValue::Int(99))]),
-        ],
+        vec![row([CellValue::Null]), row([CellValue::Int(1)]), row([CellValue::Int(99)])],
     );
     assert_rendered_sql_matches_bag(&cat, &distinct_plan, &input_tables, &distinct_expected);
 }
@@ -457,20 +436,14 @@ fn render_sql_preserves_filtered_join_operand_aliases() {
         ),
     ]);
     let input_tables = inputs([
-        (
-            "t0",
-            table(
-                &["id"],
-                vec![row([("id", CellValue::Int(1))]), row([("id", CellValue::Int(2))])],
-            ),
-        ),
+        ("t0", table(&["id"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
         (
             "t1",
             table(
                 &["id", "left_id"],
                 vec![
-                    row([("id", CellValue::Int(10)), ("left_id", CellValue::Int(2))]),
-                    row([("id", CellValue::Int(11)), ("left_id", CellValue::Int(1))]),
+                    row([CellValue::Int(10), CellValue::Int(2)]),
+                    row([CellValue::Int(11), CellValue::Int(1)]),
                 ],
             ),
         ),
@@ -491,9 +464,6 @@ fn render_sql_preserves_filtered_join_operand_aliases() {
         input: Box::new(joined),
         items: vec![proj_item(qcol("a", "id"), "a_id"), proj_item(qcol("b", "id"), "b_id")],
     };
-    let expected = table(
-        &["a_id", "b_id"],
-        vec![row([("a_id", CellValue::Int(2)), ("b_id", CellValue::Int(10))])],
-    );
+    let expected = table(&["a_id", "b_id"], vec![row([CellValue::Int(2), CellValue::Int(10)])]);
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
 }

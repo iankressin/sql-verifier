@@ -6,8 +6,8 @@ use oracle::verify_counterexample;
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
     ColumnRef, Counterexample, IrError, JoinKind, Law, Literal, ProjectionItem,
-    RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, UnaryOp,
-    VerificationOutcome, VerificationSpec,
+    RelationalExpression, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
+    UnaryOp, VerificationBound, VerificationOutcome, VerificationSpec,
 };
 use sqlws_solver::{SolverError, dump_smt2, verify};
 
@@ -43,12 +43,25 @@ fn null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable: true }
 }
 
-fn table_schema(name: &str, columns: Vec<ColumnDef>) -> TableSchema {
-    TableSchema { name: TableName::new(name), columns }
+#[cfg(test)]
+fn bound(value: usize) -> VerificationBound {
+    VerificationBound::new(value).expect("test bound must be non-zero")
 }
 
-fn catalog(tables: Vec<TableSchema>) -> Catalog {
-    Catalog { tables: tables.into_iter().map(|schema| (schema.name.clone(), schema)).collect() }
+fn table_schema(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
+    (TableName::new(name), TableSchema { columns })
+}
+
+fn catalog(tables: Vec<(TableName, TableSchema)>) -> Catalog {
+    Catalog { tables: tables.into_iter().collect() }
+}
+
+#[cfg(test)]
+fn cell<'a>(table: &'a TableInstance, row_idx: usize, column: &str) -> &'a CellValue {
+    let col_idx = table
+        .column_index(&ColumnName::new(column))
+        .unwrap_or_else(|| panic!("missing column `{column}`"));
+    &table.rows[row_idx].cells[col_idx]
 }
 
 fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
@@ -154,9 +167,6 @@ fn unwrap_single_violated(results: Vec<sqlws_ir::LawResult>, expected_law: &Law)
         VerificationOutcome::ProvenUpToBound { bound } => {
             panic!("expected Violated, got ProvenUpToBound {{ bound: {bound} }}")
         }
-        VerificationOutcome::Unsupported(reason) => {
-            panic!("expected Violated, got Unsupported({reason})")
-        }
     }
 }
 
@@ -169,7 +179,10 @@ fn assert_single_proven(
     assert_eq!(results.len(), 1);
     let result = results.into_iter().next().expect("single law result must exist");
     assert_eq!(&result.law, expected_law);
-    assert_eq!(result.outcome, VerificationOutcome::ProvenUpToBound { bound: expected_bound });
+    assert_eq!(
+        result.outcome,
+        VerificationOutcome::ProvenUpToBound { bound: bound(expected_bound) }
+    );
 }
 
 #[test]
@@ -180,20 +193,18 @@ fn left_join_fan_out_breaks_unique_order_id() {
         catalog: orders_payments_catalog(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
     let cx = unwrap_single_violated(results, &law);
-    let orders_rows = &cx.inputs[&TableName::new("orders")].rows;
-    let payments_rows = &cx.inputs[&TableName::new("payments")].rows;
-    assert!(!orders_rows.is_empty() && orders_rows.len() <= 2);
-    assert_eq!(payments_rows.len(), 2);
-    let shared_order_id = &payments_rows[0].cells[&ColumnName::new("order_id")];
-    assert_eq!(shared_order_id, &payments_rows[1].cells[&ColumnName::new("order_id")]);
-    assert!(
-        orders_rows.iter().any(|row| &row.cells[&ColumnName::new("order_id")] == shared_order_id)
-    );
+    let orders = &cx.inputs[&TableName::new("orders")];
+    let payments = &cx.inputs[&TableName::new("payments")];
+    assert!(!orders.rows.is_empty() && orders.rows.len() <= 2);
+    assert_eq!(payments.rows.len(), 2);
+    let shared_order_id = cell(payments, 0, "order_id");
+    assert_eq!(shared_order_id, cell(payments, 1, "order_id"));
+    assert!((0..orders.rows.len()).any(|idx| cell(orders, idx, "order_id") == shared_order_id));
     verify_counterexample(LEFT_JOIN_ORDERS_PAYMENTS_SQL, &spec, &law, &cx)
         .expect("DuckDB oracle must validate fan-out counterexample");
 }
@@ -209,7 +220,7 @@ fn left_join_with_right_unique_axiom_proves_unique_order_id() {
             unique_axiom("payments", &["order_id"], false),
         ],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -224,7 +235,7 @@ fn left_join_unmatched_right_column_breaks_not_null() {
         catalog: orders_payments_catalog(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -232,7 +243,7 @@ fn left_join_unmatched_right_column_breaks_not_null() {
     assert_eq!(cx.inputs[&TableName::new("orders")].rows.len(), 1);
     assert!(cx.inputs[&TableName::new("payments")].rows.is_empty());
     assert_eq!(cx.output.rows.len(), 1);
-    assert_eq!(cx.output.rows[0].cells[&ColumnName::new("payment_id")], CellValue::Null);
+    assert_eq!(cell(&cx.output, 0, "payment_id"), &CellValue::Null);
     verify_counterexample(LEFT_JOIN_ORDERS_PAYMENTS_SQL, &spec, &law, &cx)
         .expect("DuckDB oracle must validate unmatched LEFT JOIN counterexample");
 }
@@ -251,7 +262,7 @@ fn foreign_key_and_not_null_prove_left_join_right_column_not_null() {
         catalog: orders_customers_catalog(false),
         axioms: vec![fk],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let results = verify(&plan, &spec).expect("verification must succeed");
@@ -272,7 +283,7 @@ fn foreign_key_allows_null_child_unless_not_null_axiom_present() {
         catalog: orders_customers_catalog(true),
         axioms: vec![fk.clone()],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let violated = verify(&plan, &nullable_spec).expect("verification must succeed");
@@ -290,7 +301,7 @@ fn foreign_key_allows_null_child_unless_not_null_axiom_present() {
             },
         ],
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let proven = verify(&plan, &constrained_spec).expect("verification must succeed");
     assert_single_proven(proven, &law, 3);
@@ -327,7 +338,7 @@ fn where_neq_text_literal_filters_nulls_and_uses_text_domain() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![not_null_status.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let proven = verify(&neq_plan, &spec_not_null).expect("verification must succeed");
     assert_single_proven(proven, &not_null_status, 3);
@@ -337,14 +348,14 @@ fn where_neq_text_literal_filters_nulls_and_uses_text_domain() {
         catalog: orders_cat,
         axioms: Vec::new(),
         laws: vec![unique_id.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let violated = verify(&neq_plan, &spec_unique).expect("verification must succeed");
     let cx = unwrap_single_violated(violated, &unique_id);
-    for row in &cx.output.rows {
-        let cell = &row.cells[&ColumnName::new("status")];
-        assert_ne!(cell, &CellValue::Null);
-        assert_ne!(cell, &CellValue::Text(String::from("cancelled")));
+    for row_idx in 0..cx.output.rows.len() {
+        let status = cell(&cx.output, row_idx, "status");
+        assert_ne!(status, &CellValue::Null);
+        assert_ne!(status, &CellValue::Text(String::from("cancelled")));
     }
     verify_counterexample(
         "SELECT id, status FROM orders WHERE status != 'cancelled'",
@@ -363,14 +374,14 @@ fn where_eq_text_literal_emits_exact_domain_literal() {
         catalog: status_orders_catalog(),
         axioms: Vec::new(),
         laws: vec![unique_id.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let eq_violated = verify(&eq_plan, &eq_spec).expect("verification must succeed");
     let eq_cx = unwrap_single_violated(eq_violated, &unique_id);
-    for row in &eq_cx.output.rows {
+    for row_idx in 0..eq_cx.output.rows.len() {
         assert_eq!(
-            row.cells[&ColumnName::new("status")],
-            CellValue::Text(String::from("cancelled"))
+            cell(&eq_cx.output, row_idx, "status"),
+            &CellValue::Text(String::from("cancelled"))
         );
     }
     verify_counterexample(
@@ -400,7 +411,7 @@ fn where_amount_equals_null_versus_is_null() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let proven = verify(&eq_null_plan, &spec).expect("verification must succeed");
     assert_single_proven(proven, &law, 3);
@@ -419,7 +430,7 @@ fn where_amount_equals_null_versus_is_null() {
         catalog: orders_cat,
         axioms: Vec::new(),
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let violated = verify(&is_null_plan, &spec_is_null).expect("verification must succeed");
     let cx = unwrap_single_violated(violated, &law);
@@ -444,17 +455,14 @@ fn composite_unique_nulls_distinct_false_vs_true() {
         catalog: pairs_cat.clone(),
         axioms: vec![distinct_axiom.clone()],
         laws: vec![law_not_distinct.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let violated = verify(&plan, &spec_not_distinct).expect("verification must succeed");
     let cx = unwrap_single_violated(violated, &law_not_distinct);
     assert_eq!(cx.output.rows.len(), 2);
-    assert_eq!(cx.output.rows[0].cells[&ColumnName::new("a")], CellValue::Null);
-    assert_eq!(cx.output.rows[1].cells[&ColumnName::new("a")], CellValue::Null);
-    assert_eq!(
-        cx.output.rows[0].cells[&ColumnName::new("b")],
-        cx.output.rows[1].cells[&ColumnName::new("b")]
-    );
+    assert_eq!(cell(&cx.output, 0, "a"), &CellValue::Null);
+    assert_eq!(cell(&cx.output, 1, "a"), &CellValue::Null);
+    assert_eq!(cell(&cx.output, 0, "b"), cell(&cx.output, 1, "b"));
     verify_counterexample("SELECT a, b FROM pairs", &spec_not_distinct, &law_not_distinct, &cx)
         .expect("DuckDB oracle must validate composite NULL collision counterexample");
 
@@ -463,7 +471,7 @@ fn composite_unique_nulls_distinct_false_vs_true() {
         catalog: pairs_cat,
         axioms: vec![distinct_axiom],
         laws: vec![law_distinct.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let proven = verify(&plan, &spec_distinct).expect("verification must succeed");
     assert_single_proven(proven, &law_distinct, 3);
@@ -492,7 +500,7 @@ fn self_join_resolves_qualified_columns_without_collision() {
         catalog: orders_cat.clone(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
         laws: vec![law_not_null.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let violated = verify(&plan, &spec).expect("verification must succeed");
@@ -506,7 +514,7 @@ fn self_join_resolves_qualified_columns_without_collision() {
         catalog: orders_cat,
         axioms: Vec::new(),
         laws: vec![law_unique.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let dup_violated = verify(&plan, &spec_no_unique).expect("verification must succeed");
     let dup_cx = unwrap_single_violated(dup_violated, &law_unique);
@@ -531,7 +539,7 @@ fn distinct_and_aggregate_verify_unique_id() {
         catalog: orders_cat.clone(),
         axioms: Vec::new(),
         laws: vec![unique_id.clone()],
-        max_bound: 2,
+        max_bound: bound(2),
     };
     let distinct_cx = unwrap_single_violated(
         verify(&distinct_plan, &distinct_spec).expect("Distinct verification must succeed"),
@@ -557,7 +565,7 @@ fn distinct_and_aggregate_verify_unique_id() {
         catalog: orders_cat,
         axioms: Vec::new(),
         laws: vec![unique_id.clone()],
-        max_bound: 2,
+        max_bound: bound(2),
     };
     assert_single_proven(
         verify(&agg_plan, &agg_spec).expect("Aggregate verification must succeed"),
@@ -585,13 +593,13 @@ fn preserves_sum_and_not_null_prove_together_on_projection() {
         catalog: orders_cat,
         axioms: Vec::new(),
         laws: vec![not_null_law("id"), preserves_sum.clone()],
-        max_bound: 2,
+        max_bound: bound(2),
     };
     let mixed = verify(&base_project, &mixed_spec).expect("mixed laws must succeed");
     assert_eq!(mixed.len(), 2);
-    assert_eq!(mixed[0].outcome, VerificationOutcome::ProvenUpToBound { bound: 2 });
+    assert_eq!(mixed[0].outcome, VerificationOutcome::ProvenUpToBound { bound: bound(2) });
     assert_eq!(mixed[1].law, preserves_sum);
-    assert_eq!(mixed[1].outcome, VerificationOutcome::ProvenUpToBound { bound: 2 });
+    assert_eq!(mixed[1].outcome, VerificationOutcome::ProvenUpToBound { bound: bound(2) });
 }
 
 #[test]
@@ -602,7 +610,7 @@ fn inner_join_preserves_not_null_and_fans_out_without_right_unique() {
         catalog: orders_payments_catalog(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
         laws: vec![not_null_payment.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     assert_single_proven(
         verify(&plan, &spec_not_null).expect("verification must succeed"),
@@ -615,7 +623,7 @@ fn inner_join_preserves_not_null_and_fans_out_without_right_unique() {
         catalog: orders_payments_catalog(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
         laws: vec![unique_order.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
     let violated = verify(&plan, &spec_unique).expect("verification must succeed");
     let cx = unwrap_single_violated(violated, &unique_order);
@@ -646,7 +654,7 @@ fn bag_semantics_duplicate_rows_with_bool_and_text_break_unique() {
         catalog: items_cat,
         axioms: Vec::new(),
         laws: vec![law.clone()],
-        max_bound: 3,
+        max_bound: bound(3),
     };
 
     let violated = verify(&plan, &spec).expect("verification must succeed");
@@ -658,18 +666,65 @@ fn bag_semantics_duplicate_rows_with_bool_and_text_break_unique() {
 }
 
 #[test]
-fn dump_smt2_rejects_zero_bound() {
+fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
+    assert_eq!(VerificationBound::new(0), None);
+
     let plan = orders_payments_join_plan(JoinKind::Left);
-    let law = unique_law(&["order_id"], false);
-    let spec = VerificationSpec {
+    let valid_law = unique_law(&["order_id"], false);
+    let valid_spec = VerificationSpec {
         catalog: orders_payments_catalog(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
-        laws: vec![law.clone()],
-        max_bound: 2,
+        laws: vec![valid_law.clone()],
+        max_bound: bound(2),
+    };
+
+    let missing_law = not_null_law("missing_col");
+    assert_eq!(
+        dump_smt2(&plan, &valid_spec, &missing_law, bound(2)),
+        Err(SolverError::Ir(IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new(
+            "missing_col"
+        ))))),
+    );
+
+    let bad_plan = scan("nonexistent", None);
+    assert_eq!(
+        dump_smt2(&bad_plan, &valid_spec, &valid_law, bound(2)),
+        Err(SolverError::Ir(IrError::UnknownTable(TableName::new("nonexistent")))),
+    );
+
+    let mut dup_catalog = orders_payments_catalog();
+    dup_catalog.tables.insert(
+        TableName::new("extra"),
+        TableSchema {
+            columns: vec![not_null_col("x", SqlType::Int), not_null_col("x", SqlType::Int)],
+        },
+    );
+    let dup_col_spec = VerificationSpec {
+        catalog: dup_catalog,
+        axioms: Vec::new(),
+        laws: Vec::new(),
+        max_bound: bound(2),
     };
     assert_eq!(
-        dump_smt2(&plan, &spec, &law, 0),
-        Err(SolverError::Ir(IrError::InvalidBound { max_bound: 0 }))
+        dump_smt2(&plan, &dup_col_spec, &valid_law, bound(2)),
+        Err(SolverError::Ir(IrError::DuplicateColumnName(ColumnName::new("x")))),
+    );
+
+    let bad_axiom_spec = VerificationSpec {
+        catalog: orders_payments_catalog(),
+        axioms: vec![Axiom::NotNull {
+            table: TableName::new("orders"),
+            column: ColumnName::new("ghost"),
+        }],
+        laws: Vec::new(),
+        max_bound: bound(2),
+    };
+    assert_eq!(
+        dump_smt2(&plan, &bad_axiom_spec, &valid_law, bound(2)),
+        Err(SolverError::Ir(IrError::UnknownColumn(ColumnRef::qualified(
+            TableName::new("orders"),
+            ColumnName::new("ghost"),
+        )))),
     );
 }
 
@@ -681,11 +736,11 @@ fn dump_smt2_left_join_unique_is_deterministic_and_matches_snapshot() {
         catalog: orders_payments_catalog(),
         axioms: vec![unique_axiom("orders", &["order_id"], false)],
         laws: vec![law.clone()],
-        max_bound: 2,
+        max_bound: bound(2),
     };
 
-    let first = dump_smt2(&plan, &spec, &law, 2).expect("dump_smt2 must succeed");
-    let second = dump_smt2(&plan, &spec, &law, 2).expect("second dump_smt2 must succeed");
+    let first = dump_smt2(&plan, &spec, &law, bound(2)).expect("dump_smt2 must succeed");
+    let second = dump_smt2(&plan, &spec, &law, bound(2)).expect("second dump_smt2 must succeed");
     assert_eq!(first, second);
     insta::assert_snapshot!("left_join_unique_bound2", first);
 }

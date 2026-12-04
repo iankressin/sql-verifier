@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use proptest::collection::vec;
 use proptest::option::of;
@@ -8,8 +8,8 @@ use proptest::sample::select;
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, ColumnDef, ColumnName, ColumnRef,
     JoinKind, Law, Literal, OutputColumn, OutputSchema, ProjectionItem, RelationalExpression,
-    ScalarExpression, SqlType, TableName, TableSchema, UnaryOp, VerificationSpec, validate_plan,
-    validate_spec,
+    ScalarExpression, SqlType, TableName, TableSchema, UnaryOp, VerificationBound,
+    VerificationSpec, validate_plan, validate_spec,
 };
 
 #[derive(Clone, Debug)]
@@ -42,9 +42,16 @@ struct PlanWithSchema {
     schema: OutputSchema,
 }
 
+const fn bound(value: usize) -> VerificationBound {
+    match VerificationBound::new(value) {
+        Some(bound) => bound,
+        None => VerificationBound::MIN,
+    }
+}
+
 #[must_use = "proptest strategies do nothing unless executed"]
 pub fn single_table_case_strategy() -> BoxedStrategy<FuzzCase> {
-    (single_table_catalog_strategy(), 2_usize..=3_usize)
+    (single_table_catalog_strategy(), (2_usize..=3_usize).prop_map(bound))
         .prop_flat_map(|(catalog, max_bound)| {
             let plan_strategy = single_table_plan_strategy(&catalog);
             let axioms_strategy = axioms_strategy(&catalog);
@@ -82,7 +89,7 @@ fn build_join_case_strategy(shape: JoinShape) -> BoxedStrategy<FuzzCase> {
             (Just(catalog), Just(built.plan), Just(axioms), laws)
         })
         .prop_map(|(catalog, plan, axioms, laws)| {
-            finalize_case(plan, VerificationSpec { catalog, axioms, laws, max_bound: 2 })
+            finalize_case(plan, VerificationSpec { catalog, axioms, laws, max_bound: bound(2) })
         })
         .boxed()
 }
@@ -119,7 +126,7 @@ fn table_schema_strategy(
     table_name: &'static str,
     second_col: &'static str,
     third_col: &'static str,
-) -> BoxedStrategy<TableSchema> {
+) -> BoxedStrategy<(TableName, TableSchema)> {
     (
         column_def_strategy("c0", Some(SqlType::Int)),
         column_def_strategy(second_col, None),
@@ -130,15 +137,13 @@ fn table_schema_strategy(
             if let Some(extra) = col2 {
                 columns.push(extra);
             }
-            TableSchema { name: TableName::new(table_name), columns }
+            (TableName::new(table_name), TableSchema { columns })
         })
         .boxed()
 }
 
-fn catalog_from_tables(tables: Vec<TableSchema>) -> Catalog {
-    let map: BTreeMap<TableName, TableSchema> =
-        tables.into_iter().map(|table| (table.name.clone(), table)).collect();
-    Catalog { tables: map }
+fn catalog_from_tables(tables: Vec<(TableName, TableSchema)>) -> Catalog {
+    Catalog { tables: tables.into_iter().collect() }
 }
 
 fn single_table_catalog_strategy() -> BoxedStrategy<Catalog> {
@@ -183,9 +188,9 @@ fn axioms_strategy(catalog: &Catalog) -> BoxedStrategy<Vec<Axiom>> {
 
 fn not_null_axiom_candidates(catalog: &Catalog) -> Vec<Axiom> {
     let mut out = Vec::new();
-    for table in catalog.tables.values() {
+    for (table_name, table) in &catalog.tables {
         for col in &table.columns {
-            out.push(Axiom::NotNull { table: table.name.clone(), column: col.name.clone() });
+            out.push(Axiom::NotNull { table: table_name.clone(), column: col.name.clone() });
         }
     }
     out
@@ -193,11 +198,11 @@ fn not_null_axiom_candidates(catalog: &Catalog) -> Vec<Axiom> {
 
 fn unique_single_axiom_candidates(catalog: &Catalog) -> Vec<Axiom> {
     let mut out = Vec::new();
-    for table in catalog.tables.values() {
+    for (table_name, table) in &catalog.tables {
         for col in &table.columns {
             for nulls_distinct in [false, true] {
                 out.push(Axiom::Unique {
-                    table: table.name.clone(),
+                    table: table_name.clone(),
                     columns: vec![col.name.clone()],
                     nulls_distinct,
                 });
@@ -209,22 +214,22 @@ fn unique_single_axiom_candidates(catalog: &Catalog) -> Vec<Axiom> {
 
 fn unique_pair_axiom_candidates(catalog: &Catalog) -> Vec<Axiom> {
     let mut out = Vec::new();
-    for table in catalog.tables.values() {
-        push_unique_pair_axioms(table, &mut out);
+    for (table_name, table) in &catalog.tables {
+        push_unique_pair_axioms(table_name, table, &mut out);
     }
     out
 }
 
-fn push_unique_pair_axioms(table: &TableSchema, out: &mut Vec<Axiom>) {
+fn push_unique_pair_axioms(table_name: &TableName, table: &TableSchema, out: &mut Vec<Axiom>) {
     for (i, first) in table.columns.iter().enumerate() {
         for second in table.columns.iter().skip(i + 1) {
             let columns = vec![first.name.clone(), second.name.clone()];
             out.push(Axiom::Unique {
-                table: table.name.clone(),
+                table: table_name.clone(),
                 columns: columns.clone(),
                 nulls_distinct: false,
             });
-            out.push(Axiom::Unique { table: table.name.clone(), columns, nulls_distinct: true });
+            out.push(Axiom::Unique { table: table_name.clone(), columns, nulls_distinct: true });
         }
     }
 }
@@ -853,14 +858,14 @@ fn preserves_sum_law_candidates(catalog: &Catalog, output: &OutputSchema) -> Vec
     let output_int_cols: Vec<&ColumnName> =
         output.columns.iter().filter(|col| col.ty == SqlType::Int).map(|col| &col.name).collect();
     let mut out = Vec::new();
-    for table in catalog.tables.values() {
+    for (table_name, table) in &catalog.tables {
         for input_col in &table.columns {
             if input_col.ty != SqlType::Int {
                 continue;
             }
             for &output_col in &output_int_cols {
                 out.push(Law::PreservesSum {
-                    input_table: table.name.clone(),
+                    input_table: table_name.clone(),
                     input_column: input_col.name.clone(),
                     output_column: output_col.clone(),
                 });

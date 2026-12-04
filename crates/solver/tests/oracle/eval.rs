@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Law, Row, SqlType, TableInstance, TableName,
+    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Law, Row, TableInstance, TableName,
     TableSchema, VerificationSpec,
 };
 
@@ -90,19 +90,13 @@ fn check_table_schema(
             actual: instance.columns.clone(),
         });
     }
-    let expected_keys: BTreeSet<&ColumnName> = instance.columns.iter().collect();
     for (row_index, row) in instance.rows.iter().enumerate() {
-        if !row_has_expected_keys(row, &expected_keys) {
+        if row.cells.len() != schema.columns.len() {
             return Err(OracleError::RowShapeMismatch { table: table.clone(), row_index });
         }
         check_row_cells(table, &schema.columns, row_index, row)?;
     }
     Ok(())
-}
-
-fn row_has_expected_keys(row: &Row, expected_keys: &BTreeSet<&ColumnName>) -> bool {
-    row.cells.len() == expected_keys.len()
-        && row.cells.keys().all(|key| expected_keys.contains(key))
 }
 
 fn check_row_cells(
@@ -111,10 +105,7 @@ fn check_row_cells(
     row_index: usize,
     row: &Row,
 ) -> Result<(), OracleError> {
-    for col_def in columns {
-        let Some(cell) = row.cells.get(&col_def.name) else {
-            return Err(OracleError::RowShapeMismatch { table: table.clone(), row_index });
-        };
+    for (col_def, cell) in columns.iter().zip(&row.cells) {
         check_cell_schema(table, col_def, row_index, cell)?;
     }
     Ok(())
@@ -126,7 +117,7 @@ fn check_cell_schema(
     row_index: usize,
     cell: &CellValue,
 ) -> Result<(), OracleError> {
-    if !cell_matches_type(cell, col_def.ty) {
+    if !cell.matches_type(col_def.ty) {
         return Err(OracleError::CellTypeMismatch {
             table: table.clone(),
             column: col_def.name.clone(),
@@ -134,7 +125,7 @@ fn check_cell_schema(
             actual: cell.clone(),
         });
     }
-    if !col_def.nullable && is_null(cell) {
+    if !col_def.nullable && cell.is_null() {
         return Err(OracleError::SchemaNotNullViolated {
             table: table.clone(),
             column: col_def.name.clone(),
@@ -142,25 +133,6 @@ fn check_cell_schema(
         });
     }
     Ok(())
-}
-
-pub(super) fn cell_matches_type(cell: &CellValue, expected: SqlType) -> bool {
-    match (expected, cell) {
-        (SqlType::Int | SqlType::Bool | SqlType::Text, CellValue::Null)
-        | (SqlType::Int, CellValue::Int(_))
-        | (SqlType::Bool, CellValue::Bool(_))
-        | (SqlType::Text, CellValue::Text(_)) => true,
-        (SqlType::Int, CellValue::Bool(_) | CellValue::Text(_))
-        | (SqlType::Bool, CellValue::Int(_) | CellValue::Text(_))
-        | (SqlType::Text, CellValue::Int(_) | CellValue::Bool(_)) => false,
-    }
-}
-
-fn is_null(cell: &CellValue) -> bool {
-    match cell {
-        CellValue::Null => true,
-        CellValue::Int(_) | CellValue::Bool(_) | CellValue::Text(_) => false,
-    }
 }
 
 fn check_axiom(ctx: &AxiomContext<'_>, axiom: &Axiom) -> Result<(), OracleError> {
@@ -182,17 +154,16 @@ fn check_catalog_column(
     table: &TableName,
     column: &ColumnName,
     axiom: &Axiom,
-) -> Result<(), OracleError> {
+) -> Result<usize, OracleError> {
     let Some(schema) = catalog.table(table) else {
         return Err(OracleError::UnknownInputTable(table.clone()));
     };
-    if schema.column(column).is_none() {
-        return Err(OracleError::AxiomViolated {
+    schema.columns.iter().position(|col| &col.name == column).ok_or_else(|| {
+        OracleError::AxiomViolated {
             axiom: axiom.clone(),
             detail: format!("table `{table}` has no column `{column}`"),
-        });
-    }
-    Ok(())
+        }
+    })
 }
 
 fn check_not_null_axiom(
@@ -201,15 +172,15 @@ fn check_not_null_axiom(
     table: &TableName,
     column: &ColumnName,
 ) -> Result<(), OracleError> {
-    check_catalog_column(ctx.catalog, table, column, axiom)?;
+    let col_idx = check_catalog_column(ctx.catalog, table, column, axiom)?;
     for (row_index, row) in ctx.rows(table).iter().enumerate() {
-        let Some(cell) = row.cells.get(column) else {
+        let Some(cell) = row.cells.get(col_idx) else {
             return Err(OracleError::AxiomViolated {
                 axiom: axiom.clone(),
                 detail: format!("row {row_index} of `{table}` is missing column `{column}`"),
             });
         };
-        if is_null(cell) {
+        if cell.is_null() {
             return Err(OracleError::AxiomViolated {
                 axiom: axiom.clone(),
                 detail: format!("row {row_index} of `{table}` has NULL in `{column}`"),
@@ -227,16 +198,18 @@ fn check_unique_axiom(
     let Some(schema) = ctx.catalog.table(target.table) else {
         return Err(OracleError::UnknownInputTable(target.table.clone()));
     };
+    let mut col_indices = Vec::with_capacity(target.columns.len());
     for column in target.columns {
-        if schema.column(column).is_none() {
+        let Some(col_idx) = schema.columns.iter().position(|col| &col.name == column) else {
             return Err(OracleError::AxiomViolated {
                 axiom: axiom.clone(),
                 detail: format!("table `{}` has no column `{column}`", target.table),
             });
-        }
+        };
+        col_indices.push((col_idx, column));
     }
     let rows = ctx.rows(target.table);
-    match check_unique_rows(rows, target.columns, target.nulls_distinct) {
+    match check_unique_rows(rows, &col_indices, target.nulls_distinct) {
         UniqueOutcome::Unique => Ok(()),
         UniqueOutcome::Duplicate { row_index } => Err(OracleError::AxiomViolated {
             axiom: axiom.clone(),
@@ -254,16 +227,11 @@ fn check_foreign_key_axiom(
     axiom: &Axiom,
     fk: &ForeignKeyTarget<'_>,
 ) -> Result<(), OracleError> {
-    check_catalog_column(ctx.catalog, fk.child_table, fk.child_column, axiom)?;
-    check_catalog_column(ctx.catalog, fk.parent_table, fk.parent_column, axiom)?;
-    let parent_values = collect_non_null_values(
-        ctx.rows(fk.parent_table),
-        fk.parent_table,
-        fk.parent_column,
-        axiom,
-    )?;
+    let child_idx = check_catalog_column(ctx.catalog, fk.child_table, fk.child_column, axiom)?;
+    let parent_idx = check_catalog_column(ctx.catalog, fk.parent_table, fk.parent_column, axiom)?;
+    let parent_values = collect_non_null_values(ctx.rows(fk.parent_table), parent_idx, fk, axiom)?;
     for (row_index, row) in ctx.rows(fk.child_table).iter().enumerate() {
-        let Some(cell) = row.cells.get(fk.child_column) else {
+        let Some(cell) = row.cells.get(child_idx) else {
             return Err(OracleError::AxiomViolated {
                 axiom: axiom.clone(),
                 detail: format!(
@@ -273,7 +241,7 @@ fn check_foreign_key_axiom(
             });
         };
         // SQL foreign keys are vacuously satisfied when the referencing column is NULL.
-        if is_null(cell) {
+        if cell.is_null() {
             continue;
         }
         if !parent_values.contains(cell) {
@@ -291,19 +259,22 @@ fn check_foreign_key_axiom(
 
 fn collect_non_null_values<'a>(
     rows: &'a [Row],
-    table: &TableName,
-    column: &ColumnName,
+    col_idx: usize,
+    fk: &ForeignKeyTarget<'_>,
     axiom: &Axiom,
 ) -> Result<BTreeSet<&'a CellValue>, OracleError> {
     let mut values = BTreeSet::new();
     for (row_index, row) in rows.iter().enumerate() {
-        let Some(cell) = row.cells.get(column) else {
+        let Some(cell) = row.cells.get(col_idx) else {
             return Err(OracleError::AxiomViolated {
                 axiom: axiom.clone(),
-                detail: format!("row {row_index} of `{table}` is missing column `{column}`"),
+                detail: format!(
+                    "row {row_index} of `{}` is missing column `{}`",
+                    fk.parent_table, fk.parent_column
+                ),
             });
         };
-        if !is_null(cell) {
+        if !cell.is_null() {
             values.insert(cell);
         }
     }
@@ -312,15 +283,15 @@ fn collect_non_null_values<'a>(
 
 fn extract_unique_key<'a>(
     row: &'a Row,
-    columns: &[ColumnName],
+    columns: &[(usize, &ColumnName)],
 ) -> Result<(Vec<&'a CellValue>, bool), ColumnName> {
     let mut key = Vec::with_capacity(columns.len());
     let mut has_null = false;
-    for column in columns {
-        let Some(cell) = row.cells.get(column) else {
+    for &(col_idx, column) in columns {
+        let Some(cell) = row.cells.get(col_idx) else {
             return Err(column.clone());
         };
-        if is_null(cell) {
+        if cell.is_null() {
             has_null = true;
         }
         key.push(cell);
@@ -328,7 +299,11 @@ fn extract_unique_key<'a>(
     Ok((key, has_null))
 }
 
-fn check_unique_rows(rows: &[Row], columns: &[ColumnName], nulls_distinct: bool) -> UniqueOutcome {
+fn check_unique_rows(
+    rows: &[Row],
+    columns: &[(usize, &ColumnName)],
+    nulls_distinct: bool,
+) -> UniqueOutcome {
     let mut seen = BTreeSet::new();
     for (row_index, row) in rows.iter().enumerate() {
         let (key, has_null) = match extract_unique_key(row, columns) {
@@ -348,14 +323,14 @@ fn check_unique_rows(rows: &[Row], columns: &[ColumnName], nulls_distinct: bool)
 }
 
 fn evaluate_not_null_law(output: &TableInstance, column: &ColumnName) -> Result<bool, OracleError> {
-    if !output.columns.contains(column) {
+    let Some(col_idx) = output.column_index(column) else {
         return Err(OracleError::MissingLawColumn { column: column.clone() });
-    }
+    };
     for row in &output.rows {
-        let Some(cell) = row.cells.get(column) else {
+        let Some(cell) = row.cells.get(col_idx) else {
             return Err(OracleError::MissingLawColumn { column: column.clone() });
         };
-        if is_null(cell) {
+        if cell.is_null() {
             return Ok(false);
         }
     }
@@ -367,12 +342,14 @@ fn evaluate_unique_law(
     columns: &[ColumnName],
     nulls_distinct: bool,
 ) -> Result<bool, OracleError> {
+    let mut col_indices = Vec::with_capacity(columns.len());
     for column in columns {
-        if !output.columns.contains(column) {
+        let Some(col_idx) = output.column_index(column) else {
             return Err(OracleError::MissingLawColumn { column: column.clone() });
-        }
+        };
+        col_indices.push((col_idx, column));
     }
-    match check_unique_rows(&output.rows, columns, nulls_distinct) {
+    match check_unique_rows(&output.rows, &col_indices, nulls_distinct) {
         UniqueOutcome::Unique => Ok(true),
         UniqueOutcome::Duplicate { row_index: _ } => Ok(false),
         UniqueOutcome::MissingCell { row_index: _, column } => {
@@ -397,13 +374,13 @@ fn evaluate_preserves_sum_law(
 }
 
 fn coalesced_int_sum(instance: &TableInstance, column: &ColumnName) -> Result<i128, OracleError> {
-    if !instance.columns.contains(column) {
+    let Some(col_idx) = instance.column_index(column) else {
         return Err(OracleError::MissingLawColumn { column: column.clone() });
-    }
+    };
     // SQL SUM ignores NULLs; COALESCE(SUM(col), 0) yields 0 for empty or all-NULL multisets.
     let mut total: i128 = 0;
     for row in &instance.rows {
-        let Some(cell) = row.cells.get(column) else {
+        let Some(cell) = row.cells.get(col_idx) else {
             return Err(OracleError::MissingLawColumn { column: column.clone() });
         };
         match cell {
