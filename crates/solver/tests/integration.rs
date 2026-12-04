@@ -14,3 +14,5 @@ mod oracle;
 mod oracle_tests;
 #[path = "integration/support/mod.rs"]
 mod support;
+#[path = "integration/temporal.rs"]
+mod temporal;
