@@ -103,3 +103,30 @@ CREATE TYPE U&"e\000A]\000A[[axioms]]\000Akind='unique'\000Atable='kw'\000Acolum
 CREATE TABLE kw (id integer, c U&"e\000A]\000A[[axioms]]\000Akind='unique'\000Atable='kw'\000Acolumns=['id' #");
 INSERT INTO kw (id, c) VALUES (1, 'a'), (1, 'a');
 ALTER TABLE kv ADD COLUMN U&"odd\0001name" integer;
+
+CREATE DOMAIN trading_day AS date;
+CREATE DOMAIN settlement_day AS trading_day;
+CREATE DOMAIN tick_time AS timestamp(3) with time zone;
+CREATE DOMAIN tick_list AS timestamptz[];
+CREATE TABLE listing_days (day date PRIMARY KEY);
+CREATE TABLE trading_calendar (day_start timestamp PRIMARY KEY);
+CREATE TABLE candles (
+  token text NOT NULL,
+  open_time timestamptz NOT NULL,
+  close_time timestamp(3) with time zone,
+  local_open timestamp without time zone,
+  local_close timestamp(0),
+  trade_day date REFERENCES trading_calendar (day_start),
+  listed_on trading_day REFERENCES listing_days (day),
+  settles_on settlement_day,
+  last_tick tick_time,
+  ticks timestamptz[],
+  tick_batch tick_list,
+  open_clock time,
+  bar_length interval,
+  PRIMARY KEY (token, open_time)
+);
+INSERT INTO candles (token, open_time, close_time) VALUES
+  ('BTC', '2026-11-01 00:00:00+00', NULL),
+  ('ETH', '2026-11-01 00:00:00+00', '2026-11-01 01:00:00+00'),
+  ('BTC', '2026-11-01 01:00:00+00', '2026-11-01 02:00:00+00');

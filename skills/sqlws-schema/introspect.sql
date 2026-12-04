@@ -199,11 +199,15 @@ typed AS (
       WHEN c.base = 'numeric'::regtype
         AND format_type(c.base, c.base_typmod) ~ '^numeric\(\d+,(0|-\d+)\)$' THEN 'int'
       WHEN c.base = 'bool'::regtype THEN 'bool'
+      WHEN c.base = 'date'::regtype THEN 'date'
+      WHEN c.base = 'timestamp'::regtype THEN 'timestamp'
+      WHEN c.base = 'timestamptz'::regtype THEN 'timestamptz'
       ELSE 'text'
     END AS ty,
     c.base NOT IN (
       'int2'::regtype, 'int4'::regtype, 'int8'::regtype, 'numeric'::regtype,
-      'bool'::regtype, 'text'::regtype, 'varchar'::regtype
+      'bool'::regtype, 'text'::regtype, 'varchar'::regtype,
+      'date'::regtype, 'timestamp'::regtype, 'timestamptz'::regtype
     ) OR (c.base = 'numeric'::regtype
       AND format_type(c.base, c.base_typmod) !~ '^numeric\(\d+,(0|-\d+)\)$') AS opaque
   FROM col c
