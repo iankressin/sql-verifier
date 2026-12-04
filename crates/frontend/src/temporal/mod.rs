@@ -77,8 +77,8 @@ impl Target {
 
     const fn field_buffer(self) -> FieldBuffer {
         match self {
-            Self::Date => FieldBuffer { bytes: 129 },
-            Self::Timestamp | Self::TimestampTz => FieldBuffer { bytes: 153 },
+            Self::Date => FieldBuffer::DATE,
+            Self::Timestamp | Self::TimestampTz => FieldBuffer::TIMESTAMP,
         }
     }
 

@@ -19,10 +19,15 @@ pub(super) struct Field {
 }
 
 /// `PostgreSQL` copies fields into a fixed buffer: the field texts plus one terminator each
-/// must fit, which caps the input length (128 + 25 bytes for timestamps, 129 for dates).
+/// must fit, which caps the input length.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct FieldBuffer {
-    pub(super) bytes: usize,
+    bytes: usize,
+}
+
+impl FieldBuffer {
+    pub(super) const DATE: Self = Self { bytes: 129 };
+    pub(super) const TIMESTAMP: Self = Self { bytes: 153 };
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -189,10 +194,8 @@ impl Scanner<'_> {
 mod tests {
     use super::*;
 
-    const TIMESTAMP_BUFFER: FieldBuffer = FieldBuffer { bytes: 153 };
-
     fn kinds_and_texts(input: &str) -> Vec<(FieldKind, String)> {
-        split_fields(input, TIMESTAMP_BUFFER)
+        split_fields(input, FieldBuffer::TIMESTAMP)
             .unwrap()
             .into_iter()
             .map(|field| (field.kind, field.text))
@@ -241,11 +244,11 @@ mod tests {
 
     #[test]
     fn rejects_stray_bytes_and_overlong_input() {
-        assert_eq!(split_fields("2026-11-01 \u{e9}", TIMESTAMP_BUFFER), Err(MalformedInput));
-        assert_eq!(split_fields("+", TIMESTAMP_BUFFER), Err(MalformedInput));
+        assert_eq!(split_fields("2026-11-01 \u{e9}", FieldBuffer::TIMESTAMP), Err(MalformedInput));
+        assert_eq!(split_fields("+", FieldBuffer::TIMESTAMP), Err(MalformedInput));
         let long = "1 ".repeat(26);
-        assert_eq!(split_fields(&long, TIMESTAMP_BUFFER), Err(MalformedInput));
+        assert_eq!(split_fields(&long, FieldBuffer::TIMESTAMP), Err(MalformedInput));
         let wide = "1".repeat(153);
-        assert_eq!(split_fields(&wide, TIMESTAMP_BUFFER), Err(MalformedInput));
+        assert_eq!(split_fields(&wide, FieldBuffer::TIMESTAMP), Err(MalformedInput));
     }
 }
