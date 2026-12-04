@@ -1,4 +1,4 @@
-use sqlws_ir::{ColumnName, ColumnRef, IrError, TableName};
+use sqlws_ir::IrError;
 
 pub(crate) type Result<T, E = SolverError> = std::result::Result<T, E>;
 
@@ -7,17 +7,8 @@ pub enum SolverError {
     #[error("{0}")]
     Ir(#[from] IrError),
 
-    #[error("unknown table `{0}`")]
-    UnknownTable(TableName),
-
-    #[error("unknown column `{0}`")]
-    UnknownColumn(ColumnRef),
-
-    #[error("ambiguous column `{0}`")]
-    AmbiguousColumn(ColumnName),
-
-    #[error("type mismatch: expected {expected}, found {actual}")]
-    TypeMismatch { expected: String, actual: String },
+    #[error("internal solver invariant violated: {detail}")]
+    InternalInvariant { detail: String },
 
     #[error("solver reported SAT without a model")]
     ModelMissing,
@@ -33,8 +24,8 @@ pub enum SolverError {
 }
 
 impl SolverError {
-    pub(crate) fn type_mismatch(expected: &str, actual: &str) -> Self {
-        Self::TypeMismatch { expected: expected.to_owned(), actual: actual.to_owned() }
+    pub(crate) fn invariant(detail: impl Into<String>) -> Self {
+        Self::InternalInvariant { detail: detail.into() }
     }
 }
 
@@ -42,7 +33,7 @@ impl SolverError {
 mod tests {
     use std::error::Error as _;
 
-    use sqlws_ir::{ColumnName, ColumnRef, IrError, TableName};
+    use sqlws_ir::{IrError, TableName};
 
     use super::SolverError;
 
@@ -57,21 +48,11 @@ mod tests {
 
     #[test]
     fn variants_format_readable_messages() {
-        let unknown_table = SolverError::UnknownTable(TableName::new("users"));
-        assert_eq!(unknown_table.to_string(), "unknown table `users`");
-
-        let col = ColumnRef::qualified(TableName::new("users"), ColumnName::new("id"));
-        let unknown_column = SolverError::UnknownColumn(col);
-        assert_eq!(unknown_column.to_string(), "unknown column `users.id`");
-
-        let ambiguous = SolverError::AmbiguousColumn(ColumnName::new("id"));
-        assert_eq!(ambiguous.to_string(), "ambiguous column `id`");
-
-        let mismatch = SolverError::TypeMismatch {
-            expected: String::from("INT"),
-            actual: String::from("TEXT"),
-        };
-        assert_eq!(mismatch.to_string(), "type mismatch: expected INT, found TEXT");
+        let invariant = SolverError::invariant("missing text literal");
+        assert_eq!(
+            invariant.to_string(),
+            "internal solver invariant violated: missing text literal"
+        );
 
         assert_eq!(SolverError::ModelMissing.to_string(), "solver reported SAT without a model");
 

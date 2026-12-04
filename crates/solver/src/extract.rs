@@ -1,24 +1,21 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{
-    Catalog, CellValue, ColumnName, ColumnRef, Counterexample, OutputSchema, Row, TableInstance,
-};
+use sqlws_ir::{Catalog, CellValue, ColumnName, Counterexample, OutputSchema, Row, TableInstance};
 use z3::Model;
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
-use crate::sym::{SymCol, SymInputs, SymRow, SymTable, SymVal, lookup_table};
-use crate::text_domain::TextDomain;
+use crate::sym::{SymColMeta, SymInputs, SymTable, SymVal, lookup_table};
+use crate::text_domain::{TextDecoder, TextDomain};
 
 pub(crate) struct Extractor<'a> {
     model: &'a Model,
-    text_domain: &'a TextDomain,
-    fresh_texts: BTreeMap<i128, String>,
+    text_decoder: TextDecoder<'a>,
 }
 
 impl<'a> Extractor<'a> {
     pub(crate) fn new(model: &'a Model, text_domain: &'a TextDomain) -> Self {
-        Self { model, text_domain, fresh_texts: BTreeMap::new() }
+        Self { model, text_decoder: text_domain.decoder() }
     }
 
     pub(crate) fn counterexample(
@@ -46,6 +43,7 @@ impl<'a> Extractor<'a> {
         label: &str,
         columns: Vec<ColumnName>,
     ) -> Result<TableInstance> {
+        validate_table_schema(&sym_table.schema, &columns, label)?;
         let mut rows = Vec::new();
         for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
             if !eval_bool(self.model, &sym_row.present, &format!("{label}[{row_idx}].present"))? {
@@ -53,38 +51,53 @@ impl<'a> Extractor<'a> {
             }
             let mut cells = Vec::with_capacity(columns.len());
             for (col_idx, name) in columns.iter().enumerate() {
-                let sym_col = schema_column(sym_row, col_idx, name)?;
-                cells.push(self.cell(&sym_col.val, &format!("{label}.{name}"))?);
+                let val = sym_row.val(col_idx)?;
+                cells.push(self.cell(val, &format!("{label}[{row_idx}].{name}"))?);
             }
             rows.push(Row { cells });
         }
         Ok(TableInstance { columns, rows })
     }
 
-    fn cell(&mut self, val: &SymVal, symbol: &str) -> Result<CellValue> {
-        if eval_bool(self.model, &val.is_null_bool(), symbol)? {
+    fn cell(&mut self, val: &SymVal, cell_label: &str) -> Result<CellValue> {
+        if eval_bool(self.model, val.is_null(), &format!("{cell_label}.is_null"))? {
             return Ok(CellValue::Null);
         }
+        let val_label = format!("{cell_label}.val");
         Ok(match val {
-            SymVal::Int(sym_int) => CellValue::Int(eval_int(self.model, &sym_int.val, symbol)?),
+            SymVal::Int(sym_int) => CellValue::Int(eval_int(self.model, &sym_int.val, &val_label)?),
             SymVal::Bool(sym_bool) => {
-                CellValue::Bool(eval_bool(self.model, &sym_bool.val, symbol)?)
+                CellValue::Bool(eval_bool(self.model, &sym_bool.val, &val_label)?)
             }
             SymVal::Text(sym_text) => {
-                let id = eval_int(self.model, &sym_text.val, symbol)?;
-                CellValue::Text(self.text_domain.decode(id, &mut self.fresh_texts))
+                let id = eval_int(self.model, &sym_text.val, &val_label)?;
+                CellValue::Text(self.text_decoder.decode(id))
             }
-            SymVal::UntypedNull => CellValue::Null,
         })
     }
 }
 
-fn schema_column<'r>(sym_row: &'r SymRow, col_idx: usize, name: &ColumnName) -> Result<&'r SymCol> {
-    sym_row
-        .cols
-        .get(col_idx)
-        .filter(|sym_col| sym_col.name == *name)
-        .ok_or_else(|| SolverError::UnknownColumn(ColumnRef::unqualified(name.clone())))
+fn validate_table_schema(
+    schema: &[SymColMeta],
+    expected: &[ColumnName],
+    label: &str,
+) -> Result<()> {
+    if schema.len() != expected.len() {
+        return Err(SolverError::invariant(format!(
+            "table `{label}` schema length {} does not match expected {}",
+            schema.len(),
+            expected.len()
+        )));
+    }
+    for (meta, name) in schema.iter().zip(expected) {
+        if meta.name != *name {
+            return Err(SolverError::invariant(format!(
+                "table `{label}` expected column `{name}`, found `{}`",
+                meta.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn eval_bool(model: &Model, ast: &Bool, symbol: &str) -> Result<bool> {
@@ -117,12 +130,13 @@ fn parse_smt_int(raw: &str) -> Result<i128> {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{CellValue, ColumnName, ColumnRef, RelationalExpression, SqlType, TableName};
-    use z3::ast::{Bool, Int};
+    use sqlws_ir::{CellValue, ColumnName, RelationalExpression, SqlType, TableName};
+    use z3::ast::Int;
     use z3::{Config, SatResult, Solver};
 
     use crate::error::SolverError;
-    use crate::sym::{SymCol, SymInt, SymRow, SymTable, SymVal};
+    use crate::sym::SymVal;
+    use crate::test_support::{assert_invariant_err, col_meta, int_val, sym_row, sym_table};
     use crate::text_domain::TextDomain;
 
     use super::{Extractor, eval_int, parse_smt_int};
@@ -136,30 +150,17 @@ mod tests {
             let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
             let text_domain = TextDomain::from_plan(&plan);
             let mut extractor = Extractor::new(&model, &text_domain);
-            let table = SymTable {
-                rows: vec![SymRow {
-                    present: Bool::from_bool(true),
-                    cols: vec![SymCol {
-                        qualifier: Some(TableName::new("t")),
-                        name: ColumnName::new("a"),
-                        ty: SqlType::Int,
-                        val: SymVal::null_of_type(SqlType::Int),
-                    }],
-                }],
-            };
-
-            let missing =
-                extractor.table(&table, "t", vec![ColumnName::new("a"), ColumnName::new("b")]);
-            assert_eq!(
-                missing.err(),
-                Some(SolverError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("b"))))
+            let table = sym_table(
+                vec![col_meta(Some("t"), "a", SqlType::Int)],
+                vec![sym_row(true, vec![SymVal::null_of_type(SqlType::Int)])],
             );
 
-            let renamed = extractor.table(&table, "t", vec![ColumnName::new("z")]);
-            assert_eq!(
-                renamed.err(),
-                Some(SolverError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("z"))))
-            );
+            assert_invariant_err(&extractor.table(
+                &table,
+                "t",
+                vec![ColumnName::new("a"), ColumnName::new("b")],
+            ));
+            assert_invariant_err(&extractor.table(&table, "t", vec![ColumnName::new("z")]));
 
             let matching = extractor
                 .table(&table, "t", vec![ColumnName::new("a")])
@@ -178,25 +179,13 @@ mod tests {
             let plan = RelationalExpression::Scan { table: TableName::new("orders"), alias: None };
             let text_domain = TextDomain::from_plan(&plan);
             let mut extractor = Extractor::new(&model, &text_domain);
-            let table = SymTable {
-                rows: vec![SymRow {
-                    present: Bool::from_bool(true),
-                    cols: vec![
-                        SymCol {
-                            qualifier: Some(TableName::new("orders")),
-                            name: ColumnName::new("id"),
-                            ty: SqlType::Int,
-                            val: SymVal::Int(SymInt::non_null(Int::from_i64(10))),
-                        },
-                        SymCol {
-                            qualifier: Some(TableName::new("customers")),
-                            name: ColumnName::new("id"),
-                            ty: SqlType::Int,
-                            val: SymVal::Int(SymInt::non_null(Int::from_i64(20))),
-                        },
-                    ],
-                }],
-            };
+            let table = sym_table(
+                vec![
+                    col_meta(Some("orders"), "id", SqlType::Int),
+                    col_meta(Some("customers"), "id", SqlType::Int),
+                ],
+                vec![sym_row(true, vec![int_val(Some(10)), int_val(Some(20))])],
+            );
 
             let columns = vec![ColumnName::new("id"), ColumnName::new("id")];
             let extracted = extractor
