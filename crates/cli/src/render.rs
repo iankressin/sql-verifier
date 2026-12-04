@@ -164,6 +164,9 @@ fn format_cell(value: &CellValue) -> String {
         CellValue::Int(v) => v.to_string(),
         CellValue::Bool(v) => v.to_string(),
         CellValue::Text(s) => format!("{s:?}"),
+        CellValue::Date(date) => date.to_string(),
+        CellValue::Timestamp(timestamp) => timestamp.to_string(),
+        CellValue::TimestampTz(timestamp) => timestamp.display_utc().to_string(),
     }
 }
 
@@ -179,8 +182,8 @@ mod tests {
     use miette::Diagnostic;
     use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
-        CellValue, ColumnName, Counterexample, Law, LawResult, Row, TableInstance, TableName,
-        VerificationBound, VerificationOutcome,
+        CellValue, CivilDate, CivilTime, ColumnName, Counterexample, Date, Law, LawResult, Row,
+        TableInstance, TableName, Timestamp, VerificationBound, VerificationOutcome,
     };
     use sqlws_solver::SolverError;
 
@@ -244,6 +247,35 @@ mod tests {
         assert_eq!(format_cell(&CellValue::Bool(false)), "false");
         assert_eq!(format_cell(&CellValue::Text(String::from("alice"))), "\"alice\"");
         assert_eq!(format_cell(&CellValue::Text(String::from("<NULL>"))), "\"<NULL>\"");
+    }
+
+    fn civil_timestamp(year: i32, month: u8, day: u8, time: CivilTime) -> Timestamp {
+        Timestamp::from_civil(CivilDate::new(year, month, day), time).expect("valid timestamp")
+    }
+
+    #[test]
+    fn formats_temporal_cells_in_postgres_iso_style() {
+        let date = Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date");
+        let midnight = civil_timestamp(2026, 11, 1, CivilTime::default());
+        let half_second = CivilTime { hour: 0, minute: 0, second: 0, microsecond: 500_000 };
+        let fractional = civil_timestamp(2026, 11, 1, half_second);
+        assert_eq!(format_cell(&CellValue::Date(date)), "2026-11-01");
+        assert_eq!(format_cell(&CellValue::Timestamp(midnight)), "2026-11-01 00:00:00");
+        assert_eq!(format_cell(&CellValue::TimestampTz(midnight)), "2026-11-01 00:00:00+00");
+        assert_eq!(format_cell(&CellValue::TimestampTz(fractional)), "2026-11-01 00:00:00.5+00");
+    }
+
+    #[test]
+    fn formats_bc_and_infinite_temporal_cells() {
+        let bc_date = Date::from_civil(CivilDate::new(0, 1, 1)).expect("year 0 is 1 BC");
+        let bc_timestamp = civil_timestamp(-4713, 11, 24, CivilTime::default());
+        assert_eq!(format_cell(&CellValue::Date(bc_date)), "0001-01-01 BC");
+        assert_eq!(format_cell(&CellValue::Timestamp(bc_timestamp)), "4714-11-24 00:00:00 BC");
+        assert_eq!(format_cell(&CellValue::TimestampTz(bc_timestamp)), "4714-11-24 00:00:00+00 BC");
+        assert_eq!(format_cell(&CellValue::Date(Date::INFINITY)), "infinity");
+        assert_eq!(format_cell(&CellValue::Date(Date::NEG_INFINITY)), "-infinity");
+        assert_eq!(format_cell(&CellValue::Timestamp(Timestamp::INFINITY)), "infinity");
+        assert_eq!(format_cell(&CellValue::TimestampTz(Timestamp::NEG_INFINITY)), "-infinity");
     }
 
     #[test]
