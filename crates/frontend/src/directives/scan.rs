@@ -21,8 +21,8 @@ pub(super) fn next_segment(sql: &str, start: usize) -> Option<(Segment<'_>, usiz
         'e' | 'E' if rest.as_bytes().get(1) == Some(&b'\'') => {
             (Segment::Code, escape_quoted_end(sql, start + 2))
         }
-        ch if ch.is_alphabetic() || ch == '_' => (Segment::Code, ident_end(sql, next_pos)),
         ch if ch.is_whitespace() => (Segment::Blank, next_pos),
+        ch if is_ident_start(ch) => (Segment::Code, ident_end(sql, next_pos)),
         _ => (Segment::Code, next_pos),
     })
 }
@@ -94,8 +94,19 @@ pub(super) fn closing_quote(quoted: &str, quote: char) -> Option<usize> {
     }
 }
 
-// PostgreSQL E'...' strings escape quotes via both \' and '', and \\ escapes backslash.
-fn escape_quoted_end(sql: &str, body_start: usize) -> usize {
+// PostgreSQL E'...' strings escape quotes via \' and '', escape backslashes via \\,
+// and continue in escape mode across newline-separated '...' fragments.
+fn escape_quoted_end(sql: &str, mut body_start: usize) -> usize {
+    loop {
+        let end = escape_fragment_end(sql, body_start);
+        match next_escape_continuation(sql, end) {
+            Some(next_body_start) => body_start = next_body_start,
+            None => return end,
+        }
+    }
+}
+
+fn escape_fragment_end(sql: &str, body_start: usize) -> usize {
     let mut cursor = body_start;
     while let Some(ch) = sql.get(cursor..).and_then(|rest| rest.chars().next()) {
         cursor += ch.len_utf8();
@@ -118,7 +129,41 @@ fn escape_quoted_end(sql: &str, body_start: usize) -> usize {
     sql.len()
 }
 
-// PostgreSQL dollar-quoted strings use $tag$...$tag$ where tag is empty or [A-Za-z_][A-Za-z0-9_]*.
+fn next_escape_continuation(sql: &str, mut cursor: usize) -> Option<usize> {
+    let mut saw_newline = false;
+    while let Some(rest) = sql.get(cursor..) {
+        if rest.starts_with("--") {
+            let next_pos = plain_line_comment_end(sql, cursor)?;
+            saw_newline |= sql.get(cursor..next_pos).is_some_and(|slice| slice.ends_with('\n'));
+            cursor = next_pos;
+            continue;
+        }
+        let ch = rest.chars().next()?;
+        if ch == '\'' {
+            return saw_newline.then_some(cursor + 1);
+        }
+        if !ch.is_whitespace() {
+            return None;
+        }
+        saw_newline |= matches!(ch, '\n' | '\r');
+        cursor += ch.len_utf8();
+    }
+    None
+}
+
+fn plain_line_comment_end(sql: &str, start: usize) -> Option<usize> {
+    let (segment, next_pos) = line_comment(sql, start + 2);
+    match segment {
+        Segment::LineDirective(text, _) if super::is_known_directive(text) => None,
+        Segment::Blank
+        | Segment::LineDirective(_, _)
+        | Segment::Code
+        | Segment::BlockComment(_, _) => Some(next_pos),
+    }
+}
+
+// PostgreSQL dollar-quoted strings use $tag$...$tag$ where tag is empty or starts with
+// ASCII [A-Za-z_]/non-ASCII bytes and continues with ASCII [A-Za-z0-9_]/non-ASCII bytes.
 fn dollar_quoted_end(sql: &str, start: usize) -> Option<usize> {
     let rest = sql.get(start..)?;
     let after_open = rest.strip_prefix('$')?;
@@ -142,14 +187,20 @@ fn is_valid_dollar_tag(tag: &str) -> bool {
     let Some(first) = chars.next() else {
         return true;
     };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    is_ident_start(first) && chars.all(is_dollar_tag_continue)
+}
+
+fn is_ident_start(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || ch == '_' || !ch.is_ascii()
+}
+
+fn is_dollar_tag_continue(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || !ch.is_ascii()
 }
 
 fn ident_end(sql: &str, start: usize) -> usize {
     let rest = sql.get(start..).unwrap_or_default();
-    let len = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
-        .unwrap_or(rest.len());
+    let len =
+        rest.find(|ch: char| !(is_dollar_tag_continue(ch) || ch == '$')).unwrap_or(rest.len());
     start + len
 }

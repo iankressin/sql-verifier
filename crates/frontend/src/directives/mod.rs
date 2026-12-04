@@ -36,16 +36,14 @@ pub fn parse_sql_directives(sql: &str) -> Result<QueryDirectives, FrontendError>
             (Segment::Code, _) => region = Region::Body,
             (Segment::LineDirective(text, span), Region::Header) => directives.add(text, span)?,
             (Segment::LineDirective(text, span), Region::Body) => {
-                if matches!(parse_directive_head(text), Some(DirectiveHead::Known(_, _))) {
+                if is_known_directive(text) {
                     return Err(FrontendError::DirectiveAfterSql { span });
                 }
             }
             (Segment::BlockComment(text, span), _) => {
                 let is_directive = match region {
                     Region::Header => text.starts_with('@'),
-                    Region::Body => {
-                        matches!(parse_directive_head(text), Some(DirectiveHead::Known(_, _)))
-                    }
+                    Region::Body => is_known_directive(text),
                 };
                 if is_directive {
                     return Err(FrontendError::UnsupportedDirectiveStyle { span });
@@ -73,6 +71,10 @@ enum DirectiveHead<'a> {
     Known(DirectiveKind, &'a str),
     Unknown(&'a str),
     MissingName,
+}
+
+fn is_known_directive(text: &str) -> bool {
+    matches!(parse_directive_head(text), Some(DirectiveHead::Known(_, _)))
 }
 
 fn parse_directive_head(text: &str) -> Option<DirectiveHead<'_>> {

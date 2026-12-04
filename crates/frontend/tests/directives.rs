@@ -217,8 +217,16 @@ fn handles_postgresql_escape_and_dollar_quoted_strings_without_false_directives(
     let cases = [
         "SELECT E'it\\'s -- @law unique(id)' FROM orders",
         "SELECT e'it''s \\' -- @bound 4' FROM orders",
+        "SELECT E'foo'\n'it\\'s -- @law unique(id)' FROM orders",
+        "SELECT E'foo'\r\n'it\\'s -- @law unique(id)' FROM orders",
+        "SELECT E'foo'\n'bar\\'baz'\n'qux\\' -- @bound 4' FROM orders",
+        "SELECT E'foo'\n-- plain comment\n'it\\'s -- @law unique(id)' FROM orders",
+        "SELECT E'foo' -- plain comment\n'it\\'s -- @law unique(id)' FROM orders",
+        "SELECT E'foo'\n-- @note plain body comment\n'it\\'s -- @law unique(id)' FROM orders",
         "SELECT $$ -- @law unique(id) $$ FROM orders",
         "SELECT $tag$ -- @law unique(id) $other$ -- @bound 2 $tag$ FROM orders",
+        "SELECT $é$ -- @law unique(id) $é$ FROM orders",
+        "SELECT $tág_1$ -- @bound 2 $tág_1$ FROM orders",
         "SELECT E FROM orders",
     ];
     for sql in cases {
@@ -230,10 +238,16 @@ fn handles_postgresql_escape_and_dollar_quoted_strings_without_false_directives(
 
     let trailing_directives = [
         ("SELECT E'trailing \\\\' -- @law unique(id)\nFROM orders", "@law unique(id)"),
+        ("SELECT E'foo'\n-- @law unique(id)\n'bar' FROM orders", "@law unique(id)"),
+        ("SELECT E'foo'\n-- @bound 4\n'bar' FROM orders", "@bound 4"),
+        ("SELECT E'foo' 'it\\' -- @law unique(id)\n' FROM orders", "@law unique(id)"),
         ("SELECT $$body$$ -- @law unique(id)\nFROM orders", "@law unique(id)"),
+        ("SELECT $é$body$é$ -- @law unique(id)", "@law unique(id)"),
         ("SELECT id FROM orders WHERE id = $1 AND amount = $2 -- @bound 3", "@bound 3"),
         ("SELECT fooE'it\\' -- @law unique(id)\nFROM orders", "@law unique(id)"),
         ("SELECT a$b$ FROM orders -- @law unique(id)", "@law unique(id)"),
+        ("SELECT café$tag$ FROM orders -- @law unique(id)", "@law unique(id)"),
+        ("SELECT é$tag$ FROM orders -- @law unique(id)", "@law unique(id)"),
     ];
     for (sql, expected_slice) in trailing_directives {
         let err = parse_sql_directives(sql).expect_err("directive after literal should fail");
@@ -242,6 +256,17 @@ fn handles_postgresql_escape_and_dollar_quoted_strings_without_false_directives(
         };
         assert_eq!(span_slice(sql, span.offset, span.len), Some(expected_slice));
     }
+
+    let block_between_fragments = "SELECT E'foo'\n/* @law unique(id) */\n'bar' FROM orders";
+    let err = parse_sql_directives(block_between_fragments)
+        .expect_err("block directive between escape fragments should fail");
+    let FrontendError::UnsupportedDirectiveStyle { span } = err else {
+        panic!("expected UnsupportedDirectiveStyle, got {err:?}");
+    };
+    assert_eq!(
+        span_slice(block_between_fragments, span.offset, span.len),
+        Some("/* @law unique(id) */")
+    );
 }
 
 #[test]
