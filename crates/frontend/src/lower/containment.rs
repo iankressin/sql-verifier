@@ -1,0 +1,258 @@
+use sqlparser::ast::{
+    Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList, FunctionArguments, Spanned,
+    Value, ValueWithSpan,
+};
+use sqlparser::tokenizer::Span;
+use sqlws_ir::{Literal, ScalarExpression};
+
+use super::cast::{ConstantOperand, TypedConstant, range_type_named, range_type_of};
+use super::compare::{literal_type, single_quoted, single_quoted_value, static_type};
+use super::expr::{ExprCx, unwrap_nested};
+use super::range::{
+    BoundFlags, ConstRange, RangeBound, RangeBuildError, RangeError, RangeText, RangeType,
+    containment, make_range, parse_range_text,
+};
+use super::temporal::TemporalValue;
+use super::{Lowerer, Result};
+use crate::error::FrontendError;
+use crate::span::TextSpan;
+
+#[derive(Clone, Copy, Debug)]
+enum RangeSource<'e> {
+    Constructor(&'e Function),
+    Literal(TypedConstant<'e>),
+}
+
+impl Lowerer<'_> {
+    pub(super) fn lower_containment(
+        &self,
+        element: &Expr,
+        range: &Expr,
+        span: Span,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        let Some((range_type, source)) = self.range_source(range)? else {
+            let construct = "`<@`/`@>` without a constant daterange, tsrange or tstzrange";
+            return Err(self.unsupported_or(construct, range.span(), span));
+        };
+        if self.range_source(element)?.is_some() {
+            return Err(self.unsupported("range-to-range containment", span));
+        }
+        let element = self.lower_range_element(element, range_type, cx)?;
+        let range = match source {
+            RangeSource::Constructor(func) => self.constructed_range(range_type, func, cx)?,
+            RangeSource::Literal(constant) => self.literal_range(range_type, constant)?,
+        };
+        Ok(containment(element, range, range_type.temporal_subtype()))
+    }
+
+    fn range_source<'e>(&self, expr: &'e Expr) -> Result<Option<(RangeType, RangeSource<'e>)>> {
+        let expr = unwrap_nested(expr);
+        if let Expr::Function(func) = expr
+            && let Some(range_type) = range_type_named(&func.name)
+        {
+            return Ok(Some((range_type, RangeSource::Constructor(func))));
+        }
+        let Some(constant) = self.typed_constant(expr)? else {
+            return Ok(None);
+        };
+        Ok(range_type_of(constant.data_type).map(|ty| (ty, RangeSource::Literal(constant))))
+    }
+
+    fn lower_range_element(
+        &self,
+        element: &Expr,
+        range_type: RangeType,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        // PostgreSQL resolves an unknown-typed literal beside a range as a range (range <@ range),
+        // never as an element, so it fails unless it is a valid range literal.
+        if let Some((text, span)) = single_quoted(unwrap_nested(element)) {
+            self.range_from_text(range_type, text, span)?;
+            return Err(self.unsupported("range-to-range containment", span));
+        }
+        let lowered = self.lower_expr(element, cx)?;
+        match static_type(cx.scope, &lowered) {
+            Some(actual) if actual != range_type.subtype() => {
+                let source = RangeError::ElementType { range: range_type, element: actual };
+                Err(self.range_error(source, element.span()))
+            }
+            Some(_) | None => Ok(lowered),
+        }
+    }
+
+    fn literal_range(
+        &self,
+        range_type: RangeType,
+        constant: TypedConstant<'_>,
+    ) -> Result<ConstRange> {
+        let text = match constant.operand {
+            ConstantOperand::Text(value) => {
+                single_quoted_value(value).map(|text| (text, value.span))
+            }
+            ConstantOperand::Expr(operand) => single_quoted(unwrap_nested(operand)),
+        };
+        let Some((text, span)) = text else {
+            let construct = format!("{range_type} value that is not a string literal");
+            return Err(self.unsupported(construct, constant.span));
+        };
+        self.range_from_text(range_type, text, span)
+    }
+
+    // PostgreSQL's range_in: parse the range syntax, then read each bound with the subtype's input
+    // function under the session settings.
+    fn range_from_text(&self, range_type: RangeType, text: &str, span: Span) -> Result<ConstRange> {
+        let parsed = parse_range_text(text).map_err(|detail| {
+            self.range_error(RangeError::Malformed { input: text.to_owned(), detail }, span)
+        })?;
+        let RangeText::Bounds { lower, upper, flags } = parsed else {
+            return Ok(ConstRange::Empty);
+        };
+        let bound = |text: Option<String>, inclusive: bool| {
+            text.map(|text| {
+                let value = self.parse_temporal(range_type.temporal_subtype(), &text, span)?;
+                Ok(RangeBound { value, inclusive })
+            })
+            .transpose()
+        };
+        let lower = bound(lower, flags.lower_inclusive)?;
+        let upper = bound(upper, flags.upper_inclusive)?;
+        build_range(range_type, [lower, upper], self.span(span))
+    }
+
+    fn constructed_range(
+        &self,
+        range_type: RangeType,
+        func: &Function,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ConstRange> {
+        let span = self.call_span(func);
+        let (lower, upper, flags) = match self.range_constructor_args(func)?.as_slice() {
+            [lower, upper] => (*lower, *upper, None),
+            [lower, upper, flags] => (*lower, *upper, Some(*flags)),
+            args => {
+                let construct = format!("{range_type} constructor with {} arguments", args.len());
+                return Err(FrontendError::UnsupportedConstruct { construct, span });
+            }
+        };
+        let lower = self.range_bound_arg(lower, range_type, cx)?;
+        let upper = self.range_bound_arg(upper, range_type, cx)?;
+        let flags = flags.map(|flags| self.range_flags(flags)).transpose()?;
+        let flags = flags.unwrap_or(BoundFlags::DEFAULT);
+        let lower = lower.map(|value| RangeBound { value, inclusive: flags.lower_inclusive });
+        let upper = upper.map(|value| RangeBound { value, inclusive: flags.upper_inclusive });
+        build_range(range_type, [lower, upper], span)
+    }
+
+    // A NULL constructor bound leaves that side unbounded; a bound of a narrower temporal type is
+    // implicitly cast to the range subtype, as PostgreSQL resolves the constructor call.
+    fn range_bound_arg(
+        &self,
+        arg: &Expr,
+        range_type: RangeType,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<Option<TemporalValue>> {
+        let arg = unwrap_nested(arg);
+        let subtype = range_type.temporal_subtype();
+        if let Some((text, span)) = single_quoted(arg) {
+            return self.parse_temporal(subtype, text, span).map(Some);
+        }
+        let non_constant = || self.unsupported("non-constant range bound", arg.span());
+        if self.column_ref(arg)?.is_some() {
+            return Err(non_constant());
+        }
+        let ScalarExpression::Literal(literal) = self.lower_expr(arg, cx)? else {
+            return Err(non_constant());
+        };
+        if literal == Literal::Null {
+            return Ok(None);
+        }
+        let value = TemporalValue::from_literal(&literal)
+            .filter(|value| value.ty() == subtype || value.ty().is_narrower_than(subtype));
+        let Some(value) = value else {
+            let bound = literal_type(&literal).unwrap_or(range_type.subtype());
+            return Err(
+                self.range_error(RangeError::BoundType { range: range_type, bound }, arg.span())
+            );
+        };
+        value
+            .cast(subtype, self.session)
+            .map(Some)
+            .map_err(|err| self.temporal_error(err, arg.span()))
+    }
+
+    fn range_flags(&self, arg: &Expr) -> Result<BoundFlags> {
+        let arg = unwrap_nested(arg);
+        if let Some((text, span)) = single_quoted(arg) {
+            return BoundFlags::parse(text).map_err(|source| self.range_error(source, span));
+        }
+        if let Expr::Value(ValueWithSpan { value: Value::Null, span }) = arg {
+            return Err(self.range_error(RangeError::NullBoundFlags, *span));
+        }
+        Err(self.unsupported("range bound flags that are not a string literal", arg.span()))
+    }
+
+    fn range_constructor_args<'f>(&self, func: &'f Function) -> Result<Vec<&'f Expr>> {
+        let Function {
+            name: _,
+            uses_odbc_syntax,
+            parameters,
+            args,
+            within_group,
+            filter,
+            null_treatment,
+            over,
+        } = func;
+        let span = func.span();
+        let has_parameters = match parameters {
+            FunctionArguments::None => false,
+            FunctionArguments::Subquery(_) | FunctionArguments::List(_) => true,
+        };
+        let clauses = [
+            ((*uses_odbc_syntax).then_some(span), "ODBC function syntax"),
+            (over.is_some().then_some(span), "window function (OVER)"),
+            (filter.is_some().then_some(span), "FILTER clause"),
+            ((!within_group.is_empty()).then_some(span), "WITHIN GROUP clause"),
+            (null_treatment.is_some().then_some(span), "IGNORE/RESPECT NULLS clause"),
+            (has_parameters.then_some(span), "parametric function"),
+        ];
+        self.reject_clauses(span, clauses)?;
+        let FunctionArguments::List(FunctionArgumentList { duplicate_treatment, args, clauses }) =
+            args
+        else {
+            return Err(self.unsupported("range constructor without an argument list", span));
+        };
+        let modifiers = [
+            (duplicate_treatment.is_some().then_some(span), "DISTINCT/ALL in a range constructor"),
+            ((!clauses.is_empty()).then_some(span), "clause inside a range constructor"),
+        ];
+        self.reject_clauses(span, modifiers)?;
+        args.iter().map(|arg| self.positional_arg(arg)).collect()
+    }
+
+    fn positional_arg<'f>(&self, arg: &'f FunctionArg) -> Result<&'f Expr> {
+        match arg {
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Ok(expr),
+            FunctionArg::Unnamed(
+                FunctionArgExpr::QualifiedWildcard(_)
+                | FunctionArgExpr::Wildcard
+                | FunctionArgExpr::WildcardWithOptions(_),
+            )
+            | FunctionArg::Named { .. }
+            | FunctionArg::ExprNamed { .. } => {
+                Err(self.unsupported("named or wildcard range constructor argument", arg.span()))
+            }
+        }
+    }
+}
+
+fn build_range(
+    range_type: RangeType,
+    [lower, upper]: [Option<RangeBound>; 2],
+    span: Option<TextSpan>,
+) -> Result<ConstRange> {
+    make_range(range_type, lower, upper).map_err(|err| match err {
+        RangeBuildError::Range(source) => FrontendError::InvalidRange { source, span },
+        RangeBuildError::Temporal(source) => FrontendError::InvalidTemporalLiteral { source, span },
+    })
+}

@@ -1,11 +1,15 @@
-use sqlparser::ast::{CastKind, DataType, Expr, Spanned, TimezoneInfo, TypedString, ValueWithSpan};
+use sqlparser::ast::{
+    CastKind, DataType, Expr, ObjectName, ObjectNamePart, Spanned, TimezoneInfo, TypedString,
+    ValueWithSpan,
+};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, ScalarExpression};
 
 use super::compare::{literal_type, single_quoted, single_quoted_value};
 use super::expr::{ExprCx, unwrap_nested};
+use super::range::RangeType;
 use super::temporal::{TemporalType, TemporalValue, rounding_precision};
-use super::{Lowerer, Result};
+use super::{Lowerer, Result, normalize_ident};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypedConstant<'e> {
@@ -58,6 +62,9 @@ impl Lowerer<'_> {
         let Some(constant) = self.typed_constant(expr)? else {
             return Err(self.unsupported("unsupported expression", expr.span()));
         };
+        if range_type_of(constant.data_type).is_some() {
+            return Err(self.unsupported("range value outside `<@`/`@>`", constant.span));
+        }
         let target = self.temporal_target(constant.data_type, constant.span)?;
         match constant.operand {
             ConstantOperand::Text(value) => {
@@ -150,6 +157,23 @@ impl Lowerer<'_> {
         });
         converted.map_err(|source| self.temporal_error(source, span))
     }
+}
+
+pub(super) fn range_type_of(data_type: &DataType) -> Option<RangeType> {
+    let DataType::Custom(name, modifiers) = data_type else {
+        return None;
+    };
+    if !modifiers.is_empty() {
+        return None;
+    }
+    range_type_named(name)
+}
+
+pub(super) fn range_type_named(name: &ObjectName) -> Option<RangeType> {
+    let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
+        return None;
+    };
+    RangeType::from_name(&normalize_ident(ident))
 }
 
 const fn timestamp_type(time_zone: TimezoneInfo) -> TemporalType {
