@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::fmt::Debug;
+use std::ops::RangeBounds;
 use std::process::Command;
 
 use sqlws::ExitStatus;
@@ -13,6 +15,22 @@ const BAD_LAW_COLUMN_QUERY_PATH: &str = "tests/fixtures/bad_law_column.sql";
 const NO_LAWS_QUERY_PATH: &str = "tests/fixtures/no_laws.sql";
 const UNSUPPORTED_CTE_QUERY_PATH: &str = "tests/fixtures/unsupported_cte.sql";
 const CTE_QUERY_PATH: &str = "tests/fixtures/cte_paid_orders.sql";
+
+const TEMPORAL_SCHEMA_PATH: &str = "tests/fixtures/schema_temporal.toml";
+const TEMPORAL_NO_KEY_SCHEMA_PATH: &str = "tests/fixtures/schema_temporal_no_key.toml";
+const EVENTS_SCHEMA_PATH: &str = "tests/fixtures/schema_events.toml";
+const EVENTS_DMY_SCHEMA_PATH: &str = "tests/fixtures/schema_events_dmy.toml";
+const EVENTS_KOLKATA_SCHEMA_PATH: &str = "tests/fixtures/schema_events_kolkata.toml";
+const EVENTS_SAO_PAULO_SCHEMA_PATH: &str = "tests/fixtures/schema_events_sao_paulo.toml";
+const BTC_WEEK_QUERY_PATH: &str = "tests/fixtures/temporal_btc_week.sql";
+const EVENTS_WEEK_QUERY_PATH: &str = "tests/fixtures/temporal_events_week.sql";
+const SESSION_DATE_ORDER_QUERY_PATH: &str = "tests/fixtures/session_date_order.sql";
+const SESSION_TIME_ZONE_QUERY_PATH: &str = "tests/fixtures/session_time_zone.sql";
+const INVALID_TIMESTAMP_QUERY_PATH: &str = "tests/fixtures/temporal_invalid_timestamp.sql";
+const INVERTED_RANGE_QUERY_PATH: &str = "tests/fixtures/temporal_inverted_range.sql";
+const NAMED_ZONE_LITERAL_QUERY_PATH: &str = "tests/fixtures/temporal_named_zone_literal.sql";
+const NOW_QUERY_PATH: &str = "tests/fixtures/temporal_now.sql";
+const MIXED_COLUMN_TYPES_QUERY_PATH: &str = "tests/fixtures/temporal_mixed_column_types.sql";
 
 struct CliRun {
     status: ExitStatus,
@@ -36,6 +54,82 @@ fn assert_all_outcomes_have_variant(file: &serde_json::Value, variant: &str) {
         results.iter().all(|entry| entry["outcome"].get(variant).is_some()),
         "expected every result to have outcome `{variant}`, got: {results:?}",
     );
+}
+
+fn run_check(schema: &str, format: &str, query: &str) -> CliRun {
+    run_cli(&["sqlws", "check", "--schema", schema, "--format", format, query])
+}
+
+fn run_check_json(schema: &str, query: &str) -> (ExitStatus, serde_json::Value) {
+    let run = run_check(schema, "json", query);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    let report = serde_json::from_str(&run.stdout).expect("stdout should be valid JSON");
+    (run.status, report)
+}
+
+fn law_results(report: &serde_json::Value) -> &[serde_json::Value] {
+    report["files"][0]["results"].as_array().expect("results should be a JSON array")
+}
+
+fn outcome_names(report: &serde_json::Value) -> Vec<&str> {
+    law_results(report)
+        .iter()
+        .map(|result| {
+            let outcome = result["outcome"].as_object().expect("outcome should be a JSON object");
+            outcome.keys().next().expect("outcome should name its variant").as_str()
+        })
+        .collect()
+}
+
+fn violated_output_column(
+    result: &serde_json::Value,
+    column: &str,
+    cell_type: &str,
+) -> Vec<String> {
+    let output = &result["outcome"]["Violated"]["output"];
+    let columns = output["columns"].as_array().expect("output columns should be a JSON array");
+    let index = columns
+        .iter()
+        .position(|name| name == column)
+        .unwrap_or_else(|| panic!("output should have column `{column}`, got: {columns:?}"));
+    let rows = output["rows"].as_array().expect("output rows should be a JSON array");
+    assert!(!rows.is_empty(), "a violated law should have output rows");
+    rows.iter()
+        .map(|row| {
+            let cell = &row["cells"][index];
+            let value = cell[cell_type].as_str();
+            value.unwrap_or_else(|| panic!("`{column}` should hold {cell_type}, got: {cell}"))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn utc_wall_clocks(timestamptz_values: &[String]) -> Vec<String> {
+    timestamptz_values
+        .iter()
+        .map(|value| {
+            let wall_clock = value.strip_suffix("+00");
+            wall_clock.unwrap_or_else(|| panic!("`{value}` should render in UTC as `...+00`"))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn assert_iso_values_within(values: &[String], range: &(impl RangeBounds<&'static str> + Debug)) {
+    for value in values {
+        assert!(!value.ends_with(" BC"), "`{value}` should be an AD value");
+        assert!(range.contains(&value.as_str()), "`{value}` should lie in {range:?}");
+    }
+}
+
+fn check_error_stderr(schema: &str, query: &str, message: &str) -> String {
+    let run = run_cli(&["sqlws", "check", "--schema", schema, query]);
+
+    assert_eq!(run.status, ExitStatus::Error);
+    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
+    assert!(run.stderr.contains(message), "expected `{message}` in stderr, got: {}", run.stderr);
+    assert!(run.stderr.contains(query), "expected `{query}` in stderr, got: {}", run.stderr);
+    run.stderr
 }
 
 fn run_binary(args: &[&str]) -> (Option<i32>, String, String) {
@@ -282,4 +376,182 @@ fn zero_bound_cli_flag_fails_with_exit_2() {
     assert!(early_run.stderr.contains("bound must be at least 1"));
     assert!(!early_run.stderr.contains(missing_schema));
     assert!(!early_run.stderr.contains(PASSING_QUERY_PATH));
+}
+
+#[test]
+fn btc_week_query_proves_laws_given_token_open_time_key() {
+    let run = run_check(TEMPORAL_SCHEMA_PATH, "text", BTC_WEEK_QUERY_PATH);
+
+    assert_eq!(run.status, ExitStatus::Pass);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    assert!(run.stdout.contains("PASS  unique(open_time)  [proven up to 3 rows/table]"));
+    assert!(run.stdout.contains("PASS  not_null(open_time)  [proven up to 3 rows/table]"));
+    assert!(!run.stdout.contains("FAIL"));
+}
+
+#[test]
+fn btc_week_query_without_key_violates_unique_open_time_text() {
+    let run = run_check(TEMPORAL_NO_KEY_SCHEMA_PATH, "text", BTC_WEEK_QUERY_PATH);
+
+    assert_eq!(run.status, ExitStatus::Violated);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    assert!(run.stdout.contains("FAIL  unique(open_time)"));
+    assert!(run.stdout.contains("PASS  not_null(open_time)  [proven up to 3 rows/table]"));
+    assert!(run.stdout.contains("Input table: int_binance_token_prices"));
+
+    insta::assert_snapshot!("temporal_btc_week_violated_text", run.stdout);
+}
+
+#[test]
+fn btc_week_query_without_key_json_counterexample_lies_in_filter_range() {
+    let run = run_check(TEMPORAL_NO_KEY_SCHEMA_PATH, "json", BTC_WEEK_QUERY_PATH);
+
+    assert_eq!(run.status, ExitStatus::Violated);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    let report: serde_json::Value =
+        serde_json::from_str(&run.stdout).expect("stdout should be valid JSON");
+    assert_eq!(outcome_names(&report), ["Violated", "ProvenUpToBound"]);
+    let [unique_open_time, _] = law_results(&report) else {
+        panic!("expected two law results, got: {report}");
+    };
+    let tokens = violated_output_column(unique_open_time, "token", "Text");
+    assert!(tokens.iter().all(|token| token == "BTC"), "tokens should be BTC, got: {tokens:?}");
+    let open_times =
+        utc_wall_clocks(&violated_output_column(unique_open_time, "open_time", "TimestampTz"));
+    assert_iso_values_within(&open_times, &("2026-11-01 00:00:00".."2026-11-08 00:00:00"));
+
+    insta::assert_snapshot!("temporal_btc_week_violated_json", run.stdout);
+}
+
+#[test]
+fn btc_week_query_exit_codes_from_compiled_binary() {
+    let (pass_code, pass_stdout, _) =
+        run_binary(&["check", "--schema", TEMPORAL_SCHEMA_PATH, BTC_WEEK_QUERY_PATH]);
+    assert_eq!(pass_code, Some(0), "stdout: {pass_stdout}");
+
+    let (fail_code, fail_stdout, _) =
+        run_binary(&["check", "--schema", TEMPORAL_NO_KEY_SCHEMA_PATH, BTC_WEEK_QUERY_PATH]);
+    assert_eq!(fail_code, Some(1), "stdout: {fail_stdout}");
+
+    let (error_code, _, error_stderr) =
+        run_binary(&["check", "--schema", TEMPORAL_SCHEMA_PATH, INVERTED_RANGE_QUERY_PATH]);
+    assert_eq!(error_code, Some(2), "stderr: {error_stderr}");
+}
+
+#[test]
+fn date_and_timestamp_columns_with_between_casts_and_range_literal() {
+    let run = run_check(EVENTS_SCHEMA_PATH, "text", EVENTS_WEEK_QUERY_PATH);
+    assert_eq!(run.status, ExitStatus::Violated);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    insta::assert_snapshot!("temporal_events_week_text", run.stdout);
+
+    let (status, report) = run_check_json(EVENTS_SCHEMA_PATH, EVENTS_WEEK_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated", "ProvenUpToBound"]);
+    let [unique_event_day, _] = law_results(&report) else {
+        panic!("expected two law results, got: {report}");
+    };
+    let event_days = violated_output_column(unique_event_day, "event_day", "Date");
+    assert_iso_values_within(&event_days, &("2026-11-01"..="2026-11-07"));
+    let logged_ats = violated_output_column(unique_event_day, "logged_at", "Timestamp");
+    assert_iso_values_within(&logged_ats, &("2026-11-01 08:00:00".."2026-11-02 00:00:00"));
+    let seen_ats =
+        utc_wall_clocks(&violated_output_column(unique_event_day, "seen_at", "TimestampTz"));
+    assert_iso_values_within(&seen_ats, &("2026-11-01 00:00:00".."2026-11-08 00:00:00"));
+}
+
+#[test]
+fn session_date_order_decides_numeric_date_literals() {
+    let (default_status, default_report) =
+        run_check_json(EVENTS_SCHEMA_PATH, SESSION_DATE_ORDER_QUERY_PATH);
+    assert_eq!(default_status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&default_report), ["ProvenUpToBound"]);
+
+    let (dmy_status, dmy_report) =
+        run_check_json(EVENTS_DMY_SCHEMA_PATH, SESSION_DATE_ORDER_QUERY_PATH);
+    assert_eq!(dmy_status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&dmy_report), ["Violated"]);
+    let [unique_event_day] = law_results(&dmy_report) else {
+        panic!("expected one law result, got: {dmy_report}");
+    };
+    let event_days = violated_output_column(unique_event_day, "event_day", "Date");
+    assert_iso_values_within(&event_days, &("2026-02-03"..="2026-03-02"));
+}
+
+#[test]
+fn session_time_zone_shifts_date_to_timestamptz_coercion() {
+    let (utc_status, utc_report) = run_check_json(EVENTS_SCHEMA_PATH, SESSION_TIME_ZONE_QUERY_PATH);
+    assert_eq!(utc_status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&utc_report), ["ProvenUpToBound"]);
+
+    let (kolkata_status, kolkata_report) =
+        run_check_json(EVENTS_KOLKATA_SCHEMA_PATH, SESSION_TIME_ZONE_QUERY_PATH);
+    assert_eq!(kolkata_status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&kolkata_report), ["Violated"]);
+    let [unique_event_day] = law_results(&kolkata_report) else {
+        panic!("expected one law result, got: {kolkata_report}");
+    };
+    let seen_ats =
+        utc_wall_clocks(&violated_output_column(unique_event_day, "seen_at", "TimestampTz"));
+    assert_iso_values_within(&seen_ats, &("2026-10-31 18:30:00".."2026-11-01 00:00:00"));
+}
+
+#[test]
+fn session_named_time_zone_fails_only_where_a_literal_needs_it() {
+    let (date_status, _) =
+        run_check_json(EVENTS_SAO_PAULO_SCHEMA_PATH, SESSION_DATE_ORDER_QUERY_PATH);
+    assert_eq!(date_status, ExitStatus::Pass);
+
+    let stderr = check_error_stderr(
+        EVENTS_SAO_PAULO_SCHEMA_PATH,
+        SESSION_TIME_ZONE_QUERY_PATH,
+        "time zone \"America/Sao_Paulo\" needs a time-zone database",
+    );
+    insta::assert_snapshot!("session_named_time_zone_stderr", stderr);
+}
+
+#[test]
+fn invalid_timestamp_literal_reports_span_on_literal() {
+    let stderr = check_error_stderr(
+        EVENTS_SCHEMA_PATH,
+        INVALID_TIMESTAMP_QUERY_PATH,
+        "date/time field value out of range: \"2026-02-30 08:00\"",
+    );
+    insta::assert_snapshot!("temporal_invalid_timestamp_stderr", stderr);
+}
+
+#[test]
+fn inverted_tstzrange_bounds_report_span_on_range() {
+    let stderr = check_error_stderr(
+        TEMPORAL_SCHEMA_PATH,
+        INVERTED_RANGE_QUERY_PATH,
+        "range lower bound must be less than or equal to range upper bound",
+    );
+    insta::assert_snapshot!("temporal_inverted_range_stderr", stderr);
+}
+
+#[test]
+fn named_time_zone_literal_reports_missing_time_zone_database() {
+    let stderr = check_error_stderr(
+        TEMPORAL_SCHEMA_PATH,
+        NAMED_ZONE_LITERAL_QUERY_PATH,
+        "time zone \"america/sao_paulo\" needs a time-zone database",
+    );
+    insta::assert_snapshot!("temporal_named_zone_literal_stderr", stderr);
+}
+
+#[test]
+fn now_function_is_rejected_with_span() {
+    let stderr = check_error_stderr(TEMPORAL_SCHEMA_PATH, NOW_QUERY_PATH, "function `now`");
+    insta::assert_snapshot!("temporal_now_stderr", stderr);
+}
+
+#[test]
+fn timestamp_and_timestamptz_columns_do_not_compare() {
+    let stderr = check_error_stderr(
+        EVENTS_SCHEMA_PATH,
+        MIXED_COLUMN_TYPES_QUERY_PATH,
+        "type mismatch in ordering comparison: expected TIMESTAMP, found TIMESTAMPTZ",
+    );
+    insta::assert_snapshot!("temporal_mixed_column_types_stderr", stderr);
 }
