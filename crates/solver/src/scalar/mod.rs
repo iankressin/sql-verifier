@@ -17,12 +17,7 @@ pub(crate) fn infer_expr_type(
             })?;
             Ok(Some(meta.ty))
         }
-        ScalarExpression::Literal(lit) => Ok(match lit {
-            Literal::Null => None,
-            Literal::Int(_) => Some(SqlType::Int),
-            Literal::Bool(_) => Some(SqlType::Bool),
-            Literal::Text(_) => Some(SqlType::Text),
-        }),
+        ScalarExpression::Literal(lit) => Ok(literal_type(lit)),
         ScalarExpression::Unary { op, .. } => Ok(Some(match op {
             UnaryOp::IsNull | UnaryOp::IsNotNull | UnaryOp::Not => SqlType::Bool,
             UnaryOp::Neg => SqlType::Int,
@@ -38,6 +33,18 @@ pub(crate) fn infer_expr_type(
             | BinaryOp::Gte => SqlType::Bool,
             BinaryOp::Add | BinaryOp::Sub => SqlType::Int,
         })),
+    }
+}
+
+const fn literal_type(lit: &Literal) -> Option<SqlType> {
+    match lit {
+        Literal::Null => None,
+        Literal::Int(_) => Some(SqlType::Int),
+        Literal::Bool(_) => Some(SqlType::Bool),
+        Literal::Text(_) => Some(SqlType::Text),
+        Literal::Date(_) => Some(SqlType::Date),
+        Literal::Timestamp(_) => Some(SqlType::Timestamp),
+        Literal::TimestampTz(_) => Some(SqlType::TimestampTz),
     }
 }
 
@@ -94,7 +101,16 @@ fn eval_literal(lit: &Literal, text_domain: &TextDomain) -> Result<Option<SymVal
             })?;
             Some(SymVal::Text(SymInt::non_null(Int::from_i64(id))))
         }
+        Literal::Date(date) => Some(SymVal::Date(int_literal(date.days().into()))),
+        Literal::Timestamp(timestamp) => Some(SymVal::Timestamp(int_literal(timestamp.micros()))),
+        Literal::TimestampTz(timestamp) => {
+            Some(SymVal::TimestampTz(int_literal(timestamp.micros())))
+        }
     })
+}
+
+fn int_literal(value: i64) -> SymInt {
+    SymInt::non_null(Int::from_i64(value))
 }
 
 fn eval_unary(op: UnaryOp, val: Option<SymVal>) -> Result<Option<SymVal>> {
@@ -127,13 +143,32 @@ fn eval_binary(op: BinaryOp, l: Option<&SymVal>, r: Option<&SymVal>) -> Result<O
         BinaryOp::Or => SymVal::Bool(coerce_bool(l)?.kleene_or(&coerce_bool(r)?)),
         BinaryOp::Eq => SymVal::Bool(eval_eq(l, r)?),
         BinaryOp::Neq => SymVal::Bool(eval_eq(l, r)?.kleene_not()),
-        BinaryOp::Lt => SymVal::Bool(eval_int_binary(l, r, SymBool::null, |a, b| a.lt(b))?),
-        BinaryOp::Lte => SymVal::Bool(eval_int_binary(l, r, SymBool::null, |a, b| a.le(b))?),
-        BinaryOp::Gt => SymVal::Bool(eval_int_binary(l, r, SymBool::null, |a, b| a.gt(b))?),
-        BinaryOp::Gte => SymVal::Bool(eval_int_binary(l, r, SymBool::null, |a, b| a.ge(b))?),
-        BinaryOp::Add => SymVal::Int(eval_int_binary(l, r, SymInt::null, |a, b| a + b)?),
-        BinaryOp::Sub => SymVal::Int(eval_int_binary(l, r, SymInt::null, |a, b| a - b)?),
+        BinaryOp::Lt => SymVal::Bool(eval_ordering(l, r, |a, b| a.lt(b))?),
+        BinaryOp::Lte => SymVal::Bool(eval_ordering(l, r, |a, b| a.le(b))?),
+        BinaryOp::Gt => SymVal::Bool(eval_ordering(l, r, |a, b| a.gt(b))?),
+        BinaryOp::Gte => SymVal::Bool(eval_ordering(l, r, |a, b| a.ge(b))?),
+        BinaryOp::Add => SymVal::Int(eval_arithmetic(l, r, |a, b| a + b)?),
+        BinaryOp::Sub => SymVal::Int(eval_arithmetic(l, r, |a, b| a - b)?),
     }))
+}
+
+fn eval_ordering(
+    left: Option<&SymVal>,
+    right: Option<&SymVal>,
+    op: impl FnOnce(&Int, &Int) -> Bool,
+) -> Result<SymBool> {
+    if let (Some(left), Some(right)) = (left, right) {
+        left.require_same_type(right)?;
+    }
+    eval_int_binary(left, right, SymVal::as_orderable, SymBool::null, op)
+}
+
+fn eval_arithmetic(
+    left: Option<&SymVal>,
+    right: Option<&SymVal>,
+    op: impl FnOnce(&Int, &Int) -> Int,
+) -> Result<SymInt> {
+    eval_int_binary(left, right, SymVal::as_int, SymInt::null, op)
 }
 
 fn eval_eq(left: Option<&SymVal>, right: Option<&SymVal>) -> Result<SymBool> {
@@ -147,11 +182,12 @@ fn eval_eq(left: Option<&SymVal>, right: Option<&SymVal>) -> Result<SymBool> {
 fn eval_int_binary<T>(
     left: Option<&SymVal>,
     right: Option<&SymVal>,
+    operand: fn(&SymVal) -> Result<&SymInt>,
     null: fn() -> Nullable<T>,
     op: impl FnOnce(&Int, &Int) -> T,
 ) -> Result<Nullable<T>> {
-    let left_int = left.map(SymVal::as_int).transpose()?;
-    let right_int = right.map(SymVal::as_int).transpose()?;
+    let left_int = left.map(operand).transpose()?;
+    let right_int = right.map(operand).transpose()?;
     let (Some(left_int), Some(right_int)) = (left_int, right_int) else {
         return Ok(null());
     };

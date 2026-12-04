@@ -1,10 +1,21 @@
-use sqlws_ir::{ColumnName, ColumnRef, SqlType, TableName};
+use sqlws_ir::{ColumnName, ColumnRef, Date, SqlType, TableName, Timestamp};
 use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver, with_z3_config};
 
 use crate::test_support::{
-    assert_invariant_err, col_meta, eval_z3_bool, eval_z3_int, mk_bool, mk_int, sym_row, sym_table,
+    assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, eval_z3_bool,
+    eval_z3_int, int_val, mk_bool, mk_int, sym_row, sym_table, text_val, timestamp_val,
+    timestamptz_val,
 };
+
+const ALL_TYPES: [SqlType; 6] = [
+    SqlType::Int,
+    SqlType::Bool,
+    SqlType::Text,
+    SqlType::Date,
+    SqlType::Timestamp,
+    SqlType::TimestampTz,
+];
 
 use super::{SymBool, SymInt, SymVal};
 
@@ -60,21 +71,20 @@ fn assert_sym_bool(actual: &SymBool, expected: TriBool) {
 }
 
 fn assert_null_of_type(ty: SqlType) {
-    match SymVal::null_of_type(ty) {
-        SymVal::Int(sym) => {
-            assert_eq!(ty, SqlType::Int);
+    let null = SymVal::null_of_type(ty);
+    assert_eq!(null.sql_type(), ty);
+    match null {
+        SymVal::Int(sym)
+        | SymVal::Text(sym)
+        | SymVal::Date(sym)
+        | SymVal::Timestamp(sym)
+        | SymVal::TimestampTz(sym) => {
             assert!(eval_z3_bool(&sym.is_null));
             assert_eq!(eval_z3_int(&sym.val), 0);
         }
         SymVal::Bool(sym) => {
-            assert_eq!(ty, SqlType::Bool);
             assert!(eval_z3_bool(&sym.is_null));
             assert!(!eval_z3_bool(&sym.val));
-        }
-        SymVal::Text(sym) => {
-            assert_eq!(ty, SqlType::Text);
-            assert!(eval_z3_bool(&sym.is_null));
-            assert_eq!(eval_z3_int(&sym.val), 0);
         }
     }
 }
@@ -82,9 +92,75 @@ fn assert_null_of_type(ty: SqlType) {
 #[test]
 fn null_of_type_encodes_typed_nulls_with_dummy_values() {
     with_z3_config(&Config::new(), || {
-        assert_null_of_type(SqlType::Int);
-        assert_null_of_type(SqlType::Bool);
-        assert_null_of_type(SqlType::Text);
+        for ty in ALL_TYPES {
+            assert_null_of_type(ty);
+        }
+    });
+}
+
+#[test]
+fn orderable_accessor_agrees_with_sql_type_and_int_accessor_stays_int_only() {
+    with_z3_config(&Config::new(), || {
+        for ty in ALL_TYPES {
+            let null = SymVal::null_of_type(ty);
+            assert_eq!(null.as_orderable().is_ok(), ty.is_orderable(), "{ty}");
+            assert_eq!(null.as_int().is_ok(), ty == SqlType::Int, "{ty}");
+            assert_eq!(null.as_bool().is_ok(), ty == SqlType::Bool, "{ty}");
+        }
+    });
+}
+
+#[test]
+fn temporal_equality_handles_nulls_infinities_and_type_mismatches() {
+    with_z3_config(&Config::new(), || {
+        let day = civil_date(2026, 11, 1);
+        let noon = civil_timestamp(2026, 11, 1, 12);
+        let same_typed = [
+            (
+                date_val(Some(day)),
+                date_val(Some(day)),
+                date_val(Some(Date::INFINITY)),
+                date_val(None),
+            ),
+            (
+                timestamp_val(Some(noon)),
+                timestamp_val(Some(noon)),
+                timestamp_val(Some(Timestamp::NEG_INFINITY)),
+                timestamp_val(None),
+            ),
+            (
+                timestamptz_val(Some(Timestamp::INFINITY)),
+                timestamptz_val(Some(Timestamp::INFINITY)),
+                timestamptz_val(Some(Timestamp::NEG_INFINITY)),
+                timestamptz_val(None),
+            ),
+        ];
+        for (value, equal, different, null) in &same_typed {
+            assert!(eval_z3_bool(&value.eq_non_null(equal).expect("same type")));
+            assert!(!eval_z3_bool(&value.eq_non_null(different).expect("same type")));
+            assert!(!eval_z3_bool(&value.eq_non_null(null).expect("same type")));
+            assert!(eval_z3_bool(&null.is_not_distinct_from(null).expect("same type")));
+            assert!(!eval_z3_bool(&value.is_not_distinct_from(null).expect("same type")));
+            assert!(eval_z3_bool(&value.sql_eq(null).expect("same type").is_null));
+        }
+
+        let epoch_date = date_val(Some(civil_date(2000, 1, 1)));
+        let epoch_timestamp = timestamp_val(Some(civil_timestamp(2000, 1, 1, 0)));
+        let epoch_instant = timestamptz_val(Some(civil_timestamp(2000, 1, 1, 0)));
+        let zero_int = int_val(Some(0));
+        let zero_text = text_val(Some(0));
+        for (lhs, rhs) in [
+            (&epoch_date, &epoch_timestamp),
+            (&epoch_timestamp, &epoch_instant),
+            (&epoch_instant, &epoch_date),
+            (&epoch_date, &zero_int),
+            (&zero_text, &epoch_timestamp),
+        ] {
+            assert_invariant_err(&lhs.is_not_distinct_from(rhs));
+            assert_invariant_err(&lhs.eq_non_null(rhs));
+            assert_invariant_err(&rhs.sql_eq(lhs));
+            assert_invariant_err(&lhs.require_same_type(rhs));
+        }
     });
 }
 
