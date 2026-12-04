@@ -70,7 +70,7 @@ pub(super) fn fraction_micros(point_and_digits: &str) -> Option<i64> {
     integral_f64_to_i64((fraction * micros_per_second).round_ties_even())
 }
 
-/// Converts a double that already holds an integral value without a lossy `as` cast.
+/// The integer a double holds once it has been rounded or truncated to a whole number.
 pub(super) fn integral_f64_to_i64(value: f64) -> Option<i64> {
     format!("{value:.0}").parse().ok()
 }
