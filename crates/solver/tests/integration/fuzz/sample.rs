@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    Axiom, CellValue, ColumnDef, ColumnName, Row, SqlType, TableInstance, TableName, TableSchema,
-    VerificationSpec,
+    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Row, SqlType, TableInstance, TableName,
+    TableSchema, VerificationSpec,
 };
 
 const INT_DOMAIN: [i128; 5] = [-2, -1, 0, 1, 2];
@@ -10,6 +10,8 @@ const BOOL_DOMAIN: [bool; 2] = [false, true];
 const TEXT_DOMAIN: [&str; 3] = ["a", "b", "s0"];
 const NULL_DENOMINATOR: u64 = 4;
 const ATTEMPTS_PER_TARGET: usize = 10;
+
+type ForeignKeys = BTreeMap<TableName, BTreeMap<ColumnName, BTreeSet<ForeignKeyTarget>>>;
 
 struct SplitMix64 {
     state: u64,
@@ -69,7 +71,7 @@ struct SamplingPlan {
     bound: usize,
     table_order: Vec<TableName>,
     not_null_columns: BTreeMap<TableName, BTreeSet<ColumnName>>,
-    foreign_keys: BTreeMap<TableName, BTreeMap<ColumnName, BTreeSet<ForeignKeyTarget>>>,
+    foreign_keys: ForeignKeys,
 }
 
 impl SamplingPlan {
@@ -89,93 +91,6 @@ impl SamplingPlan {
     }
 }
 
-struct DependencyGraph {
-    dependents: BTreeMap<TableName, BTreeSet<TableName>>,
-    in_degree: BTreeMap<TableName, usize>,
-}
-
-impl DependencyGraph {
-    fn new(spec: &VerificationSpec) -> Self {
-        let mut dependents = BTreeMap::new();
-        let mut in_degree = BTreeMap::new();
-        for table in spec.catalog.tables.keys() {
-            dependents.insert(table.clone(), BTreeSet::new());
-            in_degree.insert(table.clone(), 0);
-        }
-        let mut graph = Self { dependents, in_degree };
-        for axiom in &spec.axioms {
-            graph.add_axiom_edge(axiom, spec);
-        }
-        graph
-    }
-
-    fn add_axiom_edge(&mut self, axiom: &Axiom, spec: &VerificationSpec) {
-        match axiom {
-            Axiom::ForeignKey { child_table, parent_table, child_column: _, parent_column: _ } => {
-                if child_table == parent_table {
-                    return;
-                }
-                if !spec.catalog.tables.contains_key(child_table)
-                    || !spec.catalog.tables.contains_key(parent_table)
-                {
-                    return;
-                }
-                let inserted = self
-                    .dependents
-                    .entry(parent_table.clone())
-                    .or_default()
-                    .insert(child_table.clone());
-                if inserted && let Some(degree) = self.in_degree.get_mut(child_table) {
-                    *degree = degree.saturating_add(1);
-                }
-            }
-            Axiom::Unique { .. } | Axiom::NotNull { .. } => {}
-        }
-    }
-
-    fn initial_ready(&self) -> BTreeSet<TableName> {
-        self.in_degree
-            .iter()
-            .filter(|(_, degree)| **degree == 0)
-            .map(|(table, _)| table.clone())
-            .collect()
-    }
-
-    fn next_table(
-        &self,
-        ready: &mut BTreeSet<TableName>,
-        placed: &BTreeSet<TableName>,
-    ) -> Option<TableName> {
-        if let Some(table) = ready.pop_first() {
-            return Some(table);
-        }
-        self.in_degree.keys().find(|table| !placed.contains(*table)).cloned()
-    }
-
-    fn release_dependents(
-        &mut self,
-        parent: &TableName,
-        placed: &BTreeSet<TableName>,
-        ready: &mut BTreeSet<TableName>,
-    ) {
-        let Some(children) = self.dependents.get(parent) else {
-            return;
-        };
-        for child in children {
-            if placed.contains(child) {
-                continue;
-            }
-            let Some(degree) = self.in_degree.get_mut(child) else {
-                continue;
-            };
-            *degree = degree.saturating_sub(1);
-            if *degree == 0 {
-                ready.insert(child.clone());
-            }
-        }
-    }
-}
-
 enum ColumnSource {
     AlwaysNull,
     ForeignKeyPool { values: Vec<CellValue>, nullable: bool },
@@ -183,11 +98,12 @@ enum ColumnSource {
 }
 
 #[must_use]
-pub fn sample_valid_datasets(
+pub(crate) fn sample_valid_datasets(
     spec: &VerificationSpec,
     bound: usize,
     seed: u64,
     target_count: usize,
+    is_valid: impl Fn(&BTreeMap<TableName, TableInstance>) -> bool,
 ) -> Vec<BTreeMap<TableName, TableInstance>> {
     if target_count == 0 {
         return Vec::new();
@@ -196,7 +112,8 @@ pub fn sample_valid_datasets(
     let mut accepted_set = BTreeSet::new();
 
     let empty = empty_dataset(spec);
-    if crate::oracle::check_schema_and_axioms(spec, &empty).is_ok() {
+    let empty_included = is_valid(&empty);
+    if empty_included {
         accepted_set.insert(empty.clone());
         accepted.push(empty);
     }
@@ -216,10 +133,13 @@ pub fn sample_valid_datasets(
         if accepted_set.contains(&candidate) {
             continue;
         }
-        if crate::oracle::check_schema_and_axioms(spec, &candidate).is_ok() {
+        if is_valid(&candidate) {
             accepted_set.insert(candidate.clone());
             accepted.push(candidate);
         }
+    }
+    if let Some(rest) = accepted.get_mut(usize::from(empty_included)..) {
+        rest.sort();
     }
     accepted
 }
@@ -242,10 +162,8 @@ fn schema_column_names(schema: &TableSchema) -> Vec<ColumnName> {
 }
 
 fn build_sampling_plan(spec: &VerificationSpec, bound: usize) -> SamplingPlan {
-    let table_order = topological_table_order(spec);
     let mut not_null_columns: BTreeMap<TableName, BTreeSet<ColumnName>> = BTreeMap::new();
-    let mut foreign_keys: BTreeMap<TableName, BTreeMap<ColumnName, BTreeSet<ForeignKeyTarget>>> =
-        BTreeMap::new();
+    let mut foreign_keys: ForeignKeys = BTreeMap::new();
 
     for axiom in &spec.axioms {
         match axiom {
@@ -271,21 +189,37 @@ fn build_sampling_plan(spec: &VerificationSpec, bound: usize) -> SamplingPlan {
         }
     }
 
+    let table_order = topological_table_order(&spec.catalog, &foreign_keys);
     SamplingPlan { bound, table_order, not_null_columns, foreign_keys }
 }
 
-fn topological_table_order(spec: &VerificationSpec) -> Vec<TableName> {
-    let mut graph = DependencyGraph::new(spec);
-    let mut ready = graph.initial_ready();
-    let mut placed = BTreeSet::new();
-    let mut ordered = Vec::with_capacity(spec.catalog.tables.len());
-
-    while let Some(table) = graph.next_table(&mut ready, &placed) {
-        if !placed.insert(table.clone()) {
+fn topological_table_order(catalog: &Catalog, foreign_keys: &ForeignKeys) -> Vec<TableName> {
+    let mut parents_of: BTreeMap<TableName, BTreeSet<TableName>> =
+        catalog.tables.keys().map(|table| (table.clone(), BTreeSet::new())).collect();
+    for (child, cols) in foreign_keys {
+        let Some(parents) = parents_of.get_mut(child) else {
             continue;
+        };
+        let valid_parents = cols
+            .values()
+            .flatten()
+            .filter(|target| catalog.tables.contains_key(&target.parent_table))
+            .map(|target| target.parent_table.clone());
+        parents.extend(valid_parents);
+    }
+    let mut ordered = Vec::with_capacity(parents_of.len());
+    while !parents_of.is_empty() {
+        let next = parents_of
+            .iter()
+            .find(|(_, parents)| parents.is_empty())
+            .or_else(|| parents_of.iter().next())
+            .map(|(table, _)| table.clone());
+        let Some(table) = next else { break };
+        parents_of.remove(&table);
+        for parents in parents_of.values_mut() {
+            parents.remove(&table);
         }
-        ordered.push(table.clone());
-        graph.release_dependents(&table, &placed, &mut ready);
+        ordered.push(table);
     }
     ordered
 }

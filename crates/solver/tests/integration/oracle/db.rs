@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use duckdb::types::{Decimal, Value};
@@ -8,9 +7,14 @@ use sqlws_ir::{
 };
 
 use super::error::OracleError;
+use super::eval::{NullabilityPolicy, validate_input_tables};
 
-pub struct DuckDbSession {
-    inner: RefCell<SessionState>,
+type TableDdlShape = Vec<(ColumnName, SqlType)>;
+
+pub(crate) struct DuckDbSession {
+    conn: Connection,
+    active_shapes: BTreeMap<TableName, TableDdlShape>,
+    loaded_rows: BTreeMap<TableName, Vec<Row>>,
 }
 
 impl std::fmt::Debug for DuckDbSession {
@@ -19,58 +23,48 @@ impl std::fmt::Debug for DuckDbSession {
     }
 }
 
-type TableDdlShape = Vec<(ColumnName, SqlType)>;
-
-struct SessionState {
-    conn: Connection,
-    active_shapes: BTreeMap<TableName, TableDdlShape>,
-    loaded_rows: BTreeMap<TableName, Vec<Row>>,
-}
-
 struct PreparedTable<'conn> {
     name: TableName,
-    schema: TableSchema,
     delete_stmt: Statement<'conn>,
     insert_stmt: Statement<'conn>,
 }
 
+struct StagedTableLoad<'a> {
+    table_idx: usize,
+    desired_rows: &'a [Row],
+    encoded_rows: Vec<Vec<Value>>,
+}
+
 impl DuckDbSession {
-    /// Opens a reusable single-threaded in-memory `DuckDB` session for batch dataset evaluation.
-    ///
-    /// # Errors
-    /// Returns [`OracleError`] if `DuckDB` fails to initialize the in-memory database.
-    pub fn open() -> Result<Self, OracleError> {
+    pub(crate) fn open() -> Result<Self, OracleError> {
         let config = Config::default().threads(1)?.with("preserve_insertion_order", "false")?;
         let conn = Connection::open_in_memory_with_flags(config)?;
         conn.execute_batch("PRAGMA disable_optimizer; PRAGMA disable_progress_bar;")?;
-        Ok(Self {
-            inner: RefCell::new(SessionState {
-                conn,
-                active_shapes: BTreeMap::new(),
-                loaded_rows: BTreeMap::new(),
-            }),
+        Ok(Self { conn, active_shapes: BTreeMap::new(), loaded_rows: BTreeMap::new() })
+    }
+
+    pub(crate) fn execute_one(
+        &mut self,
+        sql: &str,
+        catalog: &Catalog,
+        inputs: &BTreeMap<TableName, TableInstance>,
+    ) -> Result<TableInstance, OracleError> {
+        let mut results = self.execute_batch(sql, catalog, std::slice::from_ref(inputs))?;
+        results.pop().ok_or_else(|| {
+            OracleError::DuckDb(String::from("single-dataset execution returned no result"))
         })
     }
 
-    /// Executes `sql` against each dataset in `datasets`, reusing catalog DDL and prepared
-    /// statements across the batch.
-    ///
-    /// # Errors
-    /// Returns [`OracleError`] if `DuckDB` setup, input validation, query execution, or value
-    /// decoding fails on any dataset in `datasets`.
-    pub fn execute_batch(
-        &self,
+    pub(crate) fn execute_batch(
+        &mut self,
         sql: &str,
         catalog: &Catalog,
         datasets: &[BTreeMap<TableName, TableInstance>],
     ) -> Result<Vec<TableInstance>, OracleError> {
-        let mut state = self.inner.borrow_mut();
-        state.prepare_catalog(catalog)?;
-        state.run_prepared_batch(sql, catalog, datasets)
+        self.prepare_catalog(catalog)?;
+        self.run_prepared_batch(sql, catalog, datasets)
     }
-}
 
-impl SessionState {
     fn prepare_catalog(&mut self, catalog: &Catalog) -> Result<(), OracleError> {
         let desired_shapes = catalog_ddl_shapes(catalog);
         if self.active_shapes == desired_shapes {
@@ -108,32 +102,26 @@ impl SessionState {
     ) -> Result<Vec<TableInstance>, OracleError> {
         let mut tables = prepare_tables(&self.conn, catalog)?;
         let mut query_stmt = self.conn.prepare(sql)?;
-        let order = dataset_execution_order(datasets);
-        let mut outputs = vec![TableInstance::default(); datasets.len()];
-        for idx in order {
-            let Some(dataset) = datasets.get(idx) else {
-                continue;
-            };
-            validate_input_tables(catalog, dataset)?;
+        let mut outputs = Vec::with_capacity(datasets.len());
+        for dataset in datasets {
+            validate_input_tables(catalog, dataset, NullabilityPolicy::AllowNulls)?;
             load_dataset_into_tables(&mut tables, &mut self.loaded_rows, dataset)?;
-            let actual = execute_prepared_query(&mut query_stmt)?;
-            if let Some(slot) = outputs.get_mut(idx) {
-                *slot = actual;
-            }
+            outputs.push(execute_prepared_query(&mut query_stmt)?);
         }
         Ok(outputs)
     }
 }
 
-fn dataset_execution_order(datasets: &[BTreeMap<TableName, TableInstance>]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..datasets.len()).collect();
-    if order.len() <= 2 {
-        return order;
-    }
-    if let Some(rest) = order.get_mut(1..) {
-        rest.sort_by(|left, right| datasets.get(*left).cmp(&datasets.get(*right)));
-    }
-    order
+pub(crate) fn execute_in_duckdb(
+    sql: &str,
+    catalog: &Catalog,
+    inputs: &BTreeMap<TableName, TableInstance>,
+) -> Result<TableInstance, OracleError> {
+    DuckDbSession::open()?.execute_one(sql, catalog, inputs)
+}
+
+pub(crate) fn quote_ident(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
 fn catalog_ddl_shapes(catalog: &Catalog) -> BTreeMap<TableName, TableDdlShape> {
@@ -157,7 +145,6 @@ fn prepare_tables<'conn>(
         let insert_sql = build_insert_sql(table_name, schema);
         prepared.push(PreparedTable {
             name: table_name.clone(),
-            schema: schema.clone(),
             delete_stmt: conn.prepare(&delete_sql)?,
             insert_stmt: conn.prepare(&insert_sql)?,
         });
@@ -170,61 +157,43 @@ fn load_dataset_into_tables(
     loaded_rows: &mut BTreeMap<TableName, Vec<Row>>,
     inputs: &BTreeMap<TableName, TableInstance>,
 ) -> Result<(), OracleError> {
-    for table in tables {
-        let desired_rows: &[Row] =
-            inputs.get(&table.name).map_or(&[], |instance| instance.rows.as_slice());
-        if loaded_rows.get(&table.name).is_some_and(|rows| rows.as_slice() == desired_rows) {
+    let staged = stage_table_loads(tables, loaded_rows, inputs);
+    for load in staged {
+        let Some(table) = tables.get_mut(load.table_idx) else {
             continue;
-        }
+        };
         let needs_delete =
             loaded_rows.remove(&table.name).is_none_or(|previous| !previous.is_empty());
         if needs_delete {
             table.delete_stmt.execute([])?;
         }
-        for (row_index, row) in desired_rows.iter().enumerate() {
-            let params = row_to_params(&table.name, &table.schema, row, row_index)?;
+        for params in load.encoded_rows {
             table.insert_stmt.execute(params_from_iter(params))?;
         }
-        loaded_rows.insert(table.name.clone(), desired_rows.to_vec());
+        loaded_rows.insert(table.name.clone(), load.desired_rows.to_vec());
     }
     Ok(())
 }
 
-/// Executes `sql` against an in-memory `DuckDB` database populated from `catalog` and `inputs`.
-///
-/// # Errors
-/// Returns [`OracleError`] if an input table is absent from `catalog`, a row does not match
-/// its table schema, `DuckDB` rejects a statement, or a result cell has an unsupported type.
-pub fn execute_in_duckdb(
-    sql: &str,
-    catalog: &Catalog,
-    inputs: &BTreeMap<TableName, TableInstance>,
-) -> Result<TableInstance, OracleError> {
-    validate_input_tables(catalog, inputs)?;
-    let conn = Connection::open_in_memory()?;
-    create_catalog_tables(&conn, catalog)?;
-    populate_input_tables(&conn, catalog, inputs)?;
-    run_query(&conn, sql)
-}
-
-fn validate_input_tables(
-    catalog: &Catalog,
-    inputs: &BTreeMap<TableName, TableInstance>,
-) -> Result<(), OracleError> {
-    for (table_name, instance) in inputs {
-        let Some(schema) = catalog.table(table_name) else {
-            return Err(OracleError::UnknownInputTable(table_name.clone()));
-        };
-        let expected: Vec<ColumnName> = schema.columns.iter().map(|col| col.name.clone()).collect();
-        if instance.columns != expected {
-            return Err(OracleError::ColumnMismatch {
-                table: table_name.clone(),
-                expected,
-                actual: instance.columns.clone(),
-            });
+fn stage_table_loads<'a>(
+    tables: &[PreparedTable<'_>],
+    loaded_rows: &BTreeMap<TableName, Vec<Row>>,
+    inputs: &'a BTreeMap<TableName, TableInstance>,
+) -> Vec<StagedTableLoad<'a>> {
+    let mut staged = Vec::new();
+    for (table_idx, table) in tables.iter().enumerate() {
+        let desired_rows: &[Row] =
+            inputs.get(&table.name).map_or(&[], |instance| instance.rows.as_slice());
+        if loaded_rows.get(&table.name).is_some_and(|rows| rows.as_slice() == desired_rows) {
+            continue;
         }
+        let encoded_rows = desired_rows
+            .iter()
+            .map(|row| row.cells.iter().map(cell_to_duckdb_value).collect())
+            .collect();
+        staged.push(StagedTableLoad { table_idx, desired_rows, encoded_rows });
     }
-    Ok(())
+    staged
 }
 
 fn create_catalog_tables(conn: &Connection, catalog: &Catalog) -> Result<(), OracleError> {
@@ -252,38 +221,6 @@ fn build_unconstrained_create_table_ddl(table_name: &TableName, schema: &TableSc
     format!("CREATE TABLE {quoted_table} ({columns});")
 }
 
-fn populate_input_tables(
-    conn: &Connection,
-    catalog: &Catalog,
-    inputs: &BTreeMap<TableName, TableInstance>,
-) -> Result<(), OracleError> {
-    for (table_name, instance) in inputs {
-        let Some(schema) = catalog.table(table_name) else {
-            return Err(OracleError::UnknownInputTable(table_name.clone()));
-        };
-        insert_table_rows(conn, table_name, schema, instance)?;
-    }
-    Ok(())
-}
-
-fn insert_table_rows(
-    conn: &Connection,
-    table_name: &TableName,
-    schema: &TableSchema,
-    instance: &TableInstance,
-) -> Result<(), OracleError> {
-    if instance.rows.is_empty() {
-        return Ok(());
-    }
-    let insert_sql = build_insert_sql(table_name, schema);
-    let mut stmt = conn.prepare(&insert_sql)?;
-    for (row_index, row) in instance.rows.iter().enumerate() {
-        let params = row_to_params(table_name, schema, row, row_index)?;
-        stmt.execute(params_from_iter(params))?;
-    }
-    Ok(())
-}
-
 fn build_insert_sql(table_name: &TableName, schema: &TableSchema) -> String {
     let column_list = schema
         .columns
@@ -294,35 +231,6 @@ fn build_insert_sql(table_name: &TableName, schema: &TableSchema) -> String {
     let placeholders = vec!["?"; schema.columns.len()].join(", ");
     let quoted_table = quote_ident(table_name.as_str());
     format!("INSERT INTO {quoted_table} ({column_list}) VALUES ({placeholders})")
-}
-
-fn row_to_params(
-    table_name: &TableName,
-    schema: &TableSchema,
-    row: &Row,
-    row_index: usize,
-) -> Result<Vec<Value>, OracleError> {
-    if row.cells.len() != schema.columns.len() {
-        return Err(OracleError::RowShapeMismatch { table: table_name.clone(), row_index });
-    }
-    let mut params = Vec::with_capacity(schema.columns.len());
-    for (column, cell) in schema.columns.iter().zip(&row.cells) {
-        if !cell.matches_type(column.ty) {
-            return Err(OracleError::CellTypeMismatch {
-                table: table_name.clone(),
-                column: column.name.clone(),
-                expected: column.ty,
-                actual: cell.clone(),
-            });
-        }
-        params.push(cell_to_duckdb_value(cell));
-    }
-    Ok(params)
-}
-
-fn run_query(conn: &Connection, sql: &str) -> Result<TableInstance, OracleError> {
-    let mut stmt = conn.prepare(sql)?;
-    execute_prepared_query(&mut stmt)
 }
 
 fn execute_prepared_query(stmt: &mut Statement<'_>) -> Result<TableInstance, OracleError> {
@@ -426,8 +334,4 @@ fn sql_type_name(ty: SqlType) -> &'static str {
         SqlType::Bool => "BOOLEAN",
         SqlType::Text => "VARCHAR",
     }
-}
-
-fn quote_ident(ident: &str) -> String {
-    format!("\"{}\"", ident.replace('"', "\"\""))
 }

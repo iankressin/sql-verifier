@@ -1,0 +1,16 @@
+#![cfg(test)]
+
+#[path = "integration/aggregations.rs"]
+mod aggregations;
+#[path = "integration/core_solver.rs"]
+mod core_solver;
+#[path = "integration/fuzz/mod.rs"]
+mod fuzz;
+#[path = "integration/fuzz_oracle.rs"]
+mod fuzz_oracle;
+#[path = "integration/oracle/mod.rs"]
+mod oracle;
+#[path = "integration/oracle_tests/mod.rs"]
+mod oracle_tests;
+#[path = "integration/support/mod.rs"]
+mod support;

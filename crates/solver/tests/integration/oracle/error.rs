@@ -1,7 +1,7 @@
 use sqlws_ir::{Axiom, CellValue, ColumnName, Law, SqlType, TableInstance, TableName};
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
-pub enum OracleError {
+pub(crate) enum OracleError {
     #[error("duckdb error: {0}")]
     DuckDb(String),
 
