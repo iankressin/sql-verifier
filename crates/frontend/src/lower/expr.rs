@@ -55,6 +55,12 @@ impl Lowerer<'_> {
             Expr::IsNull(inner) => Ok(unary(UnaryOp::IsNull, self.lower_expr(inner, cx)?)),
             Expr::IsNotNull(inner) => Ok(unary(UnaryOp::IsNotNull, self.lower_expr(inner, cx)?)),
             Expr::UnaryOp { op, expr: inner } => self.lower_unary_expr(*op, inner, span, cx),
+            Expr::BinaryOp { left, op: BinaryOperator::ArrowAt, right } => {
+                self.lower_containment(left, right, span, cx)
+            }
+            Expr::BinaryOp { left, op: BinaryOperator::AtArrow, right } => {
+                self.lower_containment(right, left, span, cx)
+            }
             Expr::BinaryOp { left, op, right } => {
                 self.lower_binary_expr(op, [left, right], span, cx)
             }

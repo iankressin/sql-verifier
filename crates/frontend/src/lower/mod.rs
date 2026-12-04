@@ -1,13 +1,15 @@
 mod aggregate;
 mod cast;
 mod compare;
+mod containment;
 mod expr;
 mod from;
+mod range;
 mod temporal;
 
 use sqlparser::ast::{
-    Distinct, Expr, GroupByExpr, Ident, ObjectName, ObjectNamePart, Query, Select, SelectFlavor,
-    SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Spanned, Statement,
+    Distinct, Expr, Function, GroupByExpr, Ident, ObjectName, ObjectNamePart, Query, Select,
+    SelectFlavor, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Spanned, Statement,
     WildcardAdditionalOptions,
 };
 use sqlparser::dialect::PostgreSqlDialect;
@@ -26,6 +28,8 @@ use self::aggregate::SelectAggregates;
 use self::expr::unwrap_nested;
 use self::from::TableScope;
 
+pub use self::range::{MalformedRangeDetail, RangeError, RangeType};
+
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,8 +43,8 @@ pub struct LoweredQuery {
 ///
 /// # Errors
 /// Returns [`FrontendError`] if the SQL fails to parse, is not exactly one supported `SELECT`
-/// statement, omits a required column alias, contains an invalid date/time literal, or fails IR
-/// plan validation.
+/// statement, omits a required column alias, contains an invalid date/time literal or range, or
+/// fails IR plan validation.
 pub fn parse_and_lower_sql(
     sql: &str,
     catalog: &Catalog,
@@ -97,6 +101,19 @@ impl Lowerer<'_> {
 
     pub(super) fn temporal_error(&self, source: TemporalError, span: Span) -> FrontendError {
         FrontendError::InvalidTemporalLiteral { source, span: self.span(span) }
+    }
+
+    pub(super) fn range_error(&self, source: RangeError, span: Span) -> FrontendError {
+        FrontendError::InvalidRange { source, span: self.span(span) }
+    }
+
+    pub(super) fn call_span(&self, func: &Function) -> Option<TextSpan> {
+        let span = self.span(func.span())?;
+        let rest = self.sql.get(span.offset + span.len..)?;
+        let after_space = rest.trim_start();
+        let closing_len =
+            if after_space.starts_with(')') { rest.len() - after_space.len() + 1 } else { 0 };
+        Some(TextSpan { offset: span.offset, len: span.len + closing_len })
     }
 
     pub(super) fn static_scope(&self, plan: &RelationalExpression) -> OutputSchema {
