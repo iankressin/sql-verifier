@@ -84,7 +84,14 @@ fn prepare_query(
 fn verify_all(prepared: Vec<PreparedFile>) -> Result<Vec<FileReport>, CliError> {
     let worker_count =
         prepared.len().min(thread::available_parallelism().map_or(1, NonZeroUsize::get));
-    if worker_count <= 1 {
+    verify_with_workers(prepared, worker_count)
+}
+
+fn verify_with_workers(
+    prepared: Vec<PreparedFile>,
+    worker_count: usize,
+) -> Result<Vec<FileReport>, CliError> {
+    if prepared.len() <= 1 {
         return prepared.into_iter().map(verify_query).collect();
     }
 
@@ -92,9 +99,10 @@ fn verify_all(prepared: Vec<PreparedFile>) -> Result<Vec<FileReport>, CliError> 
     let results = Mutex::new(BTreeMap::new());
 
     thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| run_worker(&queue, &results));
+        for _ in 0..worker_count.saturating_sub(1) {
+            let _ = thread::Builder::new().spawn_scoped(scope, || run_worker(&queue, &results));
         }
+        run_worker(&queue, &results);
     });
 
     results.into_inner().unwrap_or_else(PoisonError::into_inner).into_values().collect()
@@ -131,8 +139,19 @@ fn display_path(path: &Path, is_windows: bool) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{CliError, SourceKind, check, display_path};
+    use sqlws_ir::VerificationOutcome;
+
+    use super::{
+        CliError, SourceKind, check, display_path, prepare_query, read_source, verify_with_workers,
+    };
     use crate::{CheckArgs, ExitStatus, OutputFormat};
+
+    fn outcome_status(outcome: &VerificationOutcome) -> ExitStatus {
+        match outcome {
+            VerificationOutcome::ProvenUpToBound { .. } => ExitStatus::Pass,
+            VerificationOutcome::Violated(_) => ExitStatus::Violated,
+        }
+    }
 
     #[test]
     fn display_path_normalizes_windows_backslashes_to_forward_slashes() {
@@ -194,5 +213,42 @@ mod tests {
             ]
         );
         assert_eq!(report.exit_status(), ExitStatus::Violated);
+    }
+
+    #[test]
+    fn verify_with_single_worker_drains_multiple_files_on_calling_thread_in_order() {
+        let schema = read_source(Path::new("tests/fixtures/schema.toml"), SourceKind::Schema)
+            .expect("fixture schema should load");
+        let spec =
+            sqlws_frontend::parse_schema_toml(&schema.text).expect("fixture schema should parse");
+        let paths = [
+            "tests/fixtures/failing_left_join_fanout.sql",
+            "tests/fixtures/passing_order_totals.sql",
+            "tests/fixtures/bound_override.sql",
+        ];
+        let prepared: Vec<_> = paths
+            .iter()
+            .map(|path| prepare_query(Path::new(path), &spec, None).expect("query should prepare"))
+            .collect();
+
+        let files = verify_with_workers(prepared, 1)
+            .expect("calling-thread fallback should verify all files");
+        let ordered_queries: Vec<&str> = files.iter().map(|file| file.query.as_str()).collect();
+        assert_eq!(ordered_queries, paths);
+        assert_eq!(files[0].bound.get(), 3);
+        assert_eq!(files[1].bound.get(), 3);
+        assert_eq!(files[2].bound.get(), 4);
+        assert_eq!(
+            files[0].results.iter().map(|law| outcome_status(&law.outcome)).collect::<Vec<_>>(),
+            vec![ExitStatus::Violated, ExitStatus::Violated],
+        );
+        assert_eq!(
+            files[1].results.iter().map(|law| outcome_status(&law.outcome)).collect::<Vec<_>>(),
+            vec![ExitStatus::Pass, ExitStatus::Pass],
+        );
+        assert_eq!(
+            files[2].results.iter().map(|law| outcome_status(&law.outcome)).collect::<Vec<_>>(),
+            vec![ExitStatus::Pass, ExitStatus::Pass],
+        );
     }
 }
