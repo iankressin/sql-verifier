@@ -235,7 +235,7 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 
 ### Schema & Axioms (`schema.toml`)
 
-Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), and `max_bound` (optional, default `3`). Columns support `int`, `bool`, and `text`, with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Table and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case names in SQL.
+Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional, see [Dates & Times](#dates--times)). Columns support `int`, `bool`, `text`, `date`, `timestamp`, and `timestamptz`, with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Table and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case names in SQL.
 
 | Axiom `kind` | Required fields | Behavior |
 | :--- | :--- | :--- |
@@ -249,11 +249,77 @@ Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) an
 
 | Supported | Explicitly Rejected (Exit 2) |
 | :--- | :--- |
-| Single `SELECT` statement with `FROM` | `WITH` (CTEs), `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT` |
+| Single `SELECT` statement with `FROM` | `WITH` (CTEs), `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, schema-qualified table names (`public.orders`) |
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON` (including chained and self-joins with aliases) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `JOIN USING`, `NATURAL JOIN`, subqueries in `FROM` |
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*`, expressions with `AS alias` | `ORDER BY`, `LIMIT`/`OFFSET`, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
 | `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, non-aggregate functions |
-| `=`, `!=`/`<>`, `<`, `<=`, `>`, `>=`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL` | `*`, `/`, `IN`, `BETWEEN`, `LIKE`, `CASE`, `CAST`, `COALESCE`, scalar subqueries, float/decimal literals |
+| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `date`, `timestamp`, `timestamptz` | `*`, `/`, `IN`, `LIKE`, `CASE`, `COALESCE`, scalar subqueries, float/decimal literals, ordering on `text` or `bool` |
+| `x [NOT] BETWEEN a AND b` | |
+| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)` | Casts to non-temporal types, casts of a column to another type, `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
+| `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators |
+
+### Dates & Times
+
+`date`, `timestamp`, and `timestamptz` columns follow PostgreSQL 16 semantics. A typical time-window query verifies once its table name is unqualified:
+
+```sql
+-- @law unique(open_time)
+-- @law not_null(open_time)
+SELECT token, open_time, close_time, open, high, low, close
+FROM int_binance_token_prices
+WHERE token = 'BTC'
+  AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')
+```
+
+With a `unique` axiom on `(token, open_time)` both laws pass. Without it, `unique(open_time)` fails with two `BTC` rows that both open at `2026-11-01 00:00:00+00`.
+
+**Value domain.** Values use PostgreSQL's storage representation, so every input cell ranges over exactly the values PostgreSQL can store:
+
+| Type | Stored as | Finite range | Special values |
+| :--- | :--- | :--- | :--- |
+| `date` | Days since 2000-01-01 | `4714-11-24 BC` to `5874897-12-31` | `-infinity`, `infinity` |
+| `timestamp` | Microseconds since 2000-01-01 00:00:00, wall clock | `4714-11-24 00:00:00 BC` to `294276-12-31 23:59:59.999999` | `-infinity`, `infinity` |
+| `timestamptz` | Microseconds since 2000-01-01 00:00:00 UTC, an instant | Same as `timestamp`, read in UTC | `-infinity`, `infinity` |
+
+Calendar math is proleptic Gregorian, as in PostgreSQL. Column precision is not modelled: declare a `timestamp(3)` column as `timestamp`, and it ranges over every microsecond, which only widens the set of databases a proof covers.
+
+**Session settings (`[session]`).** PostgreSQL reads some literals through the session's `TimeZone` and `DateStyle`. sqlws reads them through an optional `[session]` table in `schema.toml`:
+
+```toml
+[session]
+time_zone = "UTC"   # default
+date_order = "MDY"  # default
+```
+
+| Key | Default | Accepted values | Affects |
+| :--- | :--- | :--- | :--- |
+| `time_zone` | `"UTC"` | `UTC` and its aliases (`GMT`, `Z`, `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset such as `"+05:30"` or `"-08"` (positive is east of UTC), or a zone name | `timestamptz` literals without an explicit zone, and implicit conversions between `timestamptz` and `date`/`timestamp` |
+| `date_order` | `"MDY"` | `"MDY"`, `"DMY"`, `"YMD"` | Field order of ambiguous numeric dates such as `03/02/2026` |
+
+Offsets use the ISO 8601 sign. PostgreSQL reads `SET TimeZone = '+05:30'` as a POSIX zone 5:30 *west* of UTC; write that session as `time_zone = "-05:30"`. Zone names such as `America/Sao_Paulo` are accepted but resolved lazily: a query that never needs the zone verifies normally, while a literal that does need it exits `2` until a time-zone database is approved as a dependency. Zone names inside literals (`'2026-11-01 00:00 America/Sao_Paulo'`) are rejected the same way. Session-dependent literals are resolved statically, so a proof holds for the configured session only.
+
+**Literals and casts.** Every PostgreSQL date/time input form for the three types is accepted, with the result PostgreSQL 16 gives under the configured session: ISO 8601 (`2026-11-01`, `2026-11-01T10:00:00.5Z`, `20261101T100000`), a date with a zone and no time (`2026-11-01+00`), month names (`November 1, 2026`, `1-Nov-2026`), `date_order`-dependent numeric dates (`11/01/2026`), day of year (`2026.305`), Julian days (`J2461346`), `AM`/`PM`, `BC`/`AD`, `24:00:00`, numeric offsets (`-8`, `-08:00`, `+05:30:15`), `Z`/`UTC`/`GMT`, fixed-offset abbreviations from PostgreSQL's `Default` set (`EST`, `PDT`, `CET`, ...), and `epoch`, `infinity`, `-infinity`. Clock-dependent inputs (`now`, `today`, `tomorrow`, `yesterday`) exit `2`.
+
+Write literals as typed literals (`DATE '…'`, `TIMESTAMP '…'`, `TIMESTAMP(3) '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH TIME ZONE '…'`, `TIMESTAMP WITHOUT TIME ZONE '…'`) or as casts of string literals (`'…'::date`, `CAST('…' AS timestamptz)`). A literal can also be cast from one temporal type to another (`DATE '2026-11-01'::timestamp`), `NULL::date` is accepted, and a precision `p` rounds the literal as PostgreSQL does. Casting a column to its own type is a no-op; casting it to any other type exits `2`.
+
+**Comparisons and coercion.** Both operands of a comparison must have the same type, with PostgreSQL's literal resolution on top:
+
+* An untyped string literal takes the type of the temporal operand it is compared with, so `seen_at >= '2026-11-01'` reads the literal as `timestamptz`.
+* A literal of another temporal type compared with a column follows PostgreSQL's implicit casts `date` → `timestamp` → `timestamptz`, through the session `time_zone`. sqlws folds the conversion into the literal, or rewrites the comparison when PostgreSQL would convert the column (`date_col < TIMESTAMP '2026-11-01 12:00'` becomes `date_col <= DATE '2026-11-01'`).
+* Two columns of different types, such as a `timestamp` and a `timestamptz`, are a type error.
+
+**`BETWEEN` and ranges.** `x [NOT] BETWEEN a AND b` lowers to `x >= a AND x <= b`, wrapped in `NOT` when negated. `elem <@ range` and `range @> elem` lower to comparisons when the range is a constant: a `daterange`/`tsrange`/`tstzrange(lo, hi[, '[)' | '[]' | '(]' | '()'])` call or a range literal with an explicit cast (`'[2026-11-01,2026-11-08)'::tstzrange`, `'empty'::daterange`):
+
+```text
+open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')
+  →  open_time >= TIMESTAMPTZ '2026-11-01 00:00:00+00' AND open_time < TIMESTAMPTZ '2026-11-08 00:00:00+00'
+```
+
+A `NULL` or omitted bound is unbounded on that side, an empty range matches no row, and a `NULL` element never matches. A lower bound above the upper bound exits `2`, because PostgreSQL raises an error for it. Range bounds that reference columns are rejected.
+
+**Counterexample rendering.** Cells print in PostgreSQL's ISO output style: `2026-11-01` (`date`), `2026-11-01 08:00:00` (`timestamp`), `2026-11-01 00:00:00.5+00` (`timestamptz`, always in UTC whatever the session `time_zone`), `0001-12-31 BC`, `infinity`, `-infinity`. JSON output tags each cell with its type: `{"Date": "2026-11-01"}`, `{"Timestamp": "2026-11-01 08:00:00"}`, `{"TimestampTz": "2026-11-01 00:00:00+00"}`.
+
+**Not supported.** Intervals and date/time arithmetic (`event_day + 1`, `INTERVAL '1 day'`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `date_trunc`/`EXTRACT`, `time`/`timetz`, casts of columns to other types, range-typed columns and range-to-range operators, named time zones (until a time-zone database is approved), schema-qualified table names (write `int_binance_token_prices`, not `public.int_binance_token_prices`), and `timestamp(p)` column precision. `NULL::date` in the `SELECT` list projects an untyped `NULL`, so that output column loses its temporal type.
 
 ---
 
@@ -297,6 +363,7 @@ Every base table gets `k` symbolic row slots, and each slot has a boolean `prese
 
 * `INT` maps to an unbounded mathematical Z3 `Int` (linear integer arithmetic).
 * `BOOL` maps to a Z3 `Bool`.
+* `DATE`, `TIMESTAMP`, and `TIMESTAMPTZ` map to Z3 `Int`s counting days or microseconds since 2000-01-01. Each input cell is constrained to PostgreSQL's finite range or one of the two infinity sentinels, so every counterexample value can be stored in PostgreSQL.
 * `TEXT` maps to an integer ID backed by a `TextDomain`. Distinct text literals in the query receive fixed IDs `0..n-1`; any other integer ID represents an unknown string distinct from all literals and decodes to fresh names (`s0`, `s1`, ...) during counterexample extraction. This models text equality without invoking Z3's string theory.
 
 **Tables and bag semantics.** Each base table allocates `k` symbolic row slots `SymRow { present, cols }` with prefix-packing symmetry breaking (`present[i+1] => present[i]`) to prune redundant permutations of empty slots. Two active slots can hold identical column values, preserving SQL multiset (bag) semantics until an explicit `DISTINCT` runs.
@@ -338,11 +405,13 @@ Aggregate functions over a member mask `m_i`:
 
 Every `FAIL` is a concrete witness extracted from a Z3 model that satisfies your schema and axioms while violating the law. Within the smallest failing bound, Z3 returns the first satisfying model without further minimizing integer magnitudes or total row count.
 
-A `PASS [proven up to N rows/table]` result rules out every valid database with `0..=N` rows per base table (including empty tables, `NULL`s, duplicate rows, and negative integers). It does not prove properties that only fail once a table exceeds `N` rows.
+A `PASS [proven up to N rows/table]` result rules out every valid database with `0..=N` rows per base table (including empty tables, `NULL`s, duplicate rows, negative integers, and infinite dates and timestamps). It does not prove properties that only fail once a table exceeds `N` rows.
 
 Two modeling boundaries apply to the SMT encoding: `INT` values are unbounded mathematical integers (64-bit integer overflow is not modeled), and `TEXT` models equality only (no collation, ordering, or string length).
 
-To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sqlws`). Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
+Temporal values are exact within PostgreSQL's range, with three boundaries: literals that depend on the session are resolved against `[session]`, so a proof holds for that `time_zone` and `date_order` only; `timestamp(p)` column precision is not modelled; and the unsupported constructs listed under [Dates & Times](#dates--times) exit `2` instead of being approximated.
+
+To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sqlws`), mapping `date`, `timestamp`, and `timestamptz` columns to DuckDB's own types. Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
 
 ---
 
