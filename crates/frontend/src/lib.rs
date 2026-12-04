@@ -3,14 +3,16 @@
 //!
 //! This crate never talks to the solver.
 
-pub mod directives;
-pub mod error;
-pub mod lower;
-pub mod schema;
-pub mod span;
+mod directives;
+mod error;
+mod lower;
+mod prepare;
+mod schema;
+mod span;
 
 pub use directives::{QueryDirectives, SpannedLaw, parse_sql_directives};
-pub use error::{ErrorSource, FrontendError};
-pub use lower::{LoweredQuery, PreparedQuery, parse_and_lower_sql, prepare_query};
+pub use error::FrontendError;
+pub use lower::{LoweredQuery, parse_and_lower_sql};
+pub use prepare::{PreparedQuery, prepare_query};
 pub use schema::{SchemaSpec, parse_schema_toml};
 pub use span::TextSpan;

@@ -1,11 +1,15 @@
+use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use miette::{GraphicalReportHandler, GraphicalTheme};
-use sqlws_frontend::{ErrorSource, FrontendError, PreparedQuery, SchemaSpec};
-use sqlws_ir::{LawResult, VerificationOutcome};
+use miette::{
+    Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, Report as MietteReport,
+    SourceSpan,
+};
+use sqlws_frontend::{FrontendError, PreparedQuery, SchemaSpec};
+use sqlws_ir::{LawResult, VerificationBound, VerificationOutcome};
 
 use crate::CheckArgs;
 use crate::render::{FileReport, Report};
@@ -36,15 +40,26 @@ struct PreparedFile {
 }
 
 pub(crate) fn check(args: &CheckArgs, out: &mut dyn Write) -> Result<ExitCode, String> {
+    let cli_bound = parse_cli_bound(args.bound)?;
     let schema = read_source(&args.schema, SourceKind::Schema)?;
     let spec = sqlws_frontend::parse_schema_toml(&schema.text)
         .map_err(|err| render_frontend_error(err, &schema))?;
-    let prepare = |path: &PathBuf| prepare_query(path, &schema, &spec, args.bound);
+    let prepare = |path: &PathBuf| prepare_query(path, &spec, cli_bound);
     let prepared: Vec<_> = args.queries.iter().map(prepare).collect::<Result<_, _>>()?;
     let reports: Vec<_> = prepared.into_iter().map(verify_query).collect::<Result<_, _>>()?;
     let report = Report { schema: &schema.display_path, files: &reports };
     report.write(args.format, out).map_err(|err| format!("failed to write output: {err}"))?;
     Ok(compute_exit_code(&reports))
+}
+
+fn parse_cli_bound(bound: Option<usize>) -> Result<Option<VerificationBound>, String> {
+    bound
+        .map(|value| {
+            VerificationBound::new(value).ok_or_else(|| {
+                format!("invalid verification bound {value}: bound must be at least 1")
+            })
+        })
+        .transpose()
 }
 
 fn read_source(path: &Path, kind: SourceKind) -> Result<SourceFile, String> {
@@ -56,18 +71,12 @@ fn read_source(path: &Path, kind: SourceKind) -> Result<SourceFile, String> {
 
 fn prepare_query(
     path: &Path,
-    schema: &SourceFile,
     spec: &SchemaSpec,
-    bound: Option<usize>,
+    bound: Option<VerificationBound>,
 ) -> Result<PreparedFile, String> {
     let query = read_source(path, SourceKind::Query)?;
-    let prepared = sqlws_frontend::prepare_query(&query.text, spec, bound).map_err(|err| {
-        let source = match err.error_source() {
-            ErrorSource::Schema => schema,
-            ErrorSource::Query => &query,
-        };
-        render_frontend_error(err, source)
-    })?;
+    let prepared = sqlws_frontend::prepare_query(&query.text, spec, bound)
+        .map_err(|err| render_frontend_error(err, &query))?;
     Ok(PreparedFile { query: query.display_path, prepared })
 }
 
@@ -77,12 +86,36 @@ fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileRe
     Ok(FileReport { query, bound: prepared.spec.max_bound, results })
 }
 
+#[derive(Debug, Diagnostic)]
+struct FrontendDiagnostic(
+    FrontendError,
+    #[source_code] NamedSource<String>,
+    #[label] Option<SourceSpan>,
+);
+
+impl fmt::Display for FrontendDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for FrontendDiagnostic {}
+
+fn frontend_report(err: FrontendError, source: &SourceFile) -> MietteReport {
+    let span = err.span().map(|span| SourceSpan::from((span.offset, span.len)));
+    MietteReport::new(FrontendDiagnostic(
+        err,
+        NamedSource::new(source.display_path.clone(), source.text.clone()),
+        span,
+    ))
+}
+
 fn render_frontend_error(err: FrontendError, source: &SourceFile) -> String {
     let source_line = match err.span() {
         Some(_) => String::new(),
         None => format!("source: {}\n", source.display_path),
     };
-    let report = err.into_miette_report(source.display_path.clone(), source.text.clone());
+    let report = frontend_report(err, source);
     let handler =
         GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor()).with_width(100);
     let mut rendered = String::new();
@@ -118,7 +151,9 @@ mod tests {
         VerificationOutcome,
     };
 
-    use super::{SourceFile, compute_exit_code, display_path, render_frontend_error};
+    use super::{
+        SourceFile, compute_exit_code, display_path, frontend_report, render_frontend_error,
+    };
     use crate::render::FileReport;
     use crate::{CheckArgs, Cli, OutputFormat, run, write_failure};
 
@@ -283,5 +318,34 @@ mod tests {
         assert_exit_code(code, 2);
         let stderr = String::from_utf8(err_out).expect("stderr should be valid UTF-8");
         assert!(stderr.contains("failed to write output"));
+    }
+
+    #[test]
+    fn frontend_report_attaches_label_only_when_span_is_present_without_duplicate_cause() {
+        let sql = "-- @bogus\nSELECT 1";
+        let span = TextSpan { offset: 3, len: 6 };
+        let err = FrontendError::UnknownDirective { name: String::from("bogus"), span };
+        let source =
+            SourceFile { display_path: String::from("query.sql"), text: String::from(sql) };
+        let report = frontend_report(err, &source);
+        assert_eq!(report.to_string(), "unknown directive `@bogus`");
+        assert!(report.source_code().is_some());
+        let labels: Vec<_> =
+            report.labels().expect("spanned report should expose labels").collect();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].offset(), span.offset);
+        assert_eq!(labels[0].len(), span.len);
+
+        let mut rendered = String::new();
+        miette::NarratableReportHandler::new()
+            .render_report(&mut rendered, report.as_ref())
+            .expect("narratable handler should render spanned report");
+        assert!(rendered.contains("Begin snippet for query.sql"));
+        assert!(!rendered.contains("Caused by:"), "unexpected duplicate cause:\n{rendered}");
+
+        let unspanned_source =
+            SourceFile { display_path: String::from("empty.sql"), text: String::new() };
+        let unspanned = frontend_report(FrontendError::EmptyQuery, &unspanned_source);
+        assert_eq!(unspanned.labels().map_or(0, Iterator::count), 0);
     }
 }

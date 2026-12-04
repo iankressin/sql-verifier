@@ -253,4 +253,5 @@ fn zero_bound_cli_flag_fails_with_exit_2() {
     assert_exit_code(run.exit_code, ExitCode::from(2));
     assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
     assert!(run.stderr.contains("bound must be at least 1"));
+    assert!(!run.stderr.contains(PASSING_QUERY_PATH));
 }

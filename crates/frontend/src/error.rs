@@ -1,13 +1,6 @@
-use miette::{NamedSource, Report};
 use sqlws_ir::{IrError, TableName};
 
 use crate::span::TextSpan;
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ErrorSource {
-    Schema,
-    Query,
-}
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum FrontendError {
@@ -20,11 +13,8 @@ pub enum FrontendError {
     #[error("duplicate table name `{0}`")]
     DuplicateTableName(TableName),
 
-    #[error("{0}")]
-    SchemaIr(#[source] IrError),
-
     #[error("invalid verification bound {max_bound}: bound must be at least 1")]
-    InvalidBound { max_bound: usize, r#source: ErrorSource, span: Option<TextSpan> },
+    InvalidBound { max_bound: usize, span: Option<TextSpan> },
 
     #[error("unknown directive `@{name}`")]
     UnknownDirective { name: String, span: TextSpan },
@@ -45,7 +35,7 @@ pub enum FrontendError {
     NoLawsDeclared,
 
     #[error("SQL parse error: {message}")]
-    SqlParse { message: String, span: Option<TextSpan> },
+    SqlParse { message: String },
 
     #[error("query contains no SQL statement")]
     EmptyQuery,
@@ -63,7 +53,7 @@ pub enum FrontendError {
     InvalidIntegerLiteral { raw: String, span: Option<TextSpan> },
 
     #[error("{source}")]
-    SpannedIr {
+    Ir {
         #[source]
         source: IrError,
         span: Option<TextSpan>,
@@ -72,40 +62,15 @@ pub enum FrontendError {
 
 impl FrontendError {
     #[must_use]
-    pub fn error_source(&self) -> ErrorSource {
-        match self {
-            Self::TomlParse { .. }
-            | Self::EmptyCatalog
-            | Self::DuplicateTableName(_)
-            | Self::SchemaIr(_) => ErrorSource::Schema,
-            Self::InvalidBound { source, .. } => *source,
-            Self::UnknownDirective { .. }
-            | Self::InvalidDirectiveSyntax { .. }
-            | Self::UnsupportedDirectiveStyle { .. }
-            | Self::DirectiveAfterSql { .. }
-            | Self::DuplicateBoundDirective { .. }
-            | Self::NoLawsDeclared
-            | Self::SqlParse { .. }
-            | Self::EmptyQuery
-            | Self::MultipleStatements { .. }
-            | Self::UnsupportedConstruct { .. }
-            | Self::MissingAlias { .. }
-            | Self::InvalidIntegerLiteral { .. }
-            | Self::SpannedIr { .. } => ErrorSource::Query,
-        }
-    }
-
-    #[must_use]
     pub fn span(&self) -> Option<TextSpan> {
         match self {
             Self::TomlParse { span, .. }
             | Self::InvalidBound { span, .. }
-            | Self::SqlParse { span, .. }
             | Self::MultipleStatements { span, .. }
             | Self::UnsupportedConstruct { span, .. }
             | Self::MissingAlias { span, .. }
             | Self::InvalidIntegerLiteral { span, .. }
-            | Self::SpannedIr { span, .. } => *span,
+            | Self::Ir { span, .. } => *span,
             Self::UnknownDirective { span, .. }
             | Self::InvalidDirectiveSyntax { span, .. }
             | Self::UnsupportedDirectiveStyle { span }
@@ -113,118 +78,56 @@ impl FrontendError {
             | Self::DuplicateBoundDirective { span } => Some(*span),
             Self::EmptyCatalog
             | Self::DuplicateTableName(_)
-            | Self::SchemaIr(_)
             | Self::NoLawsDeclared
+            | Self::SqlParse { .. }
             | Self::EmptyQuery => None,
         }
     }
-
-    #[must_use]
-    pub fn into_miette_report(
-        self,
-        source_name: impl Into<String>,
-        source_text: impl Into<String>,
-    ) -> Report {
-        let span = self.span().map(Into::into);
-        let source_name: String = source_name.into();
-        let source_text: String = source_text.into();
-        Report::new(FrontendDiagnostic(self, NamedSource::new(source_name, source_text), span))
-    }
 }
-
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
-#[error("{0}")]
-struct FrontendDiagnostic(
-    FrontendError,
-    #[source_code] NamedSource<String>,
-    #[label] Option<miette::SourceSpan>,
-);
 
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
 
-    use miette::NarratableReportHandler;
     use sqlws_ir::{IrError, TableName};
 
-    use super::{ErrorSource, FrontendError};
+    use super::FrontendError;
     use crate::span::TextSpan;
 
     #[test]
-    fn invalid_bound_exposes_source_field_without_std_error_source() {
-        let schema_err =
-            FrontendError::InvalidBound { max_bound: 0, source: ErrorSource::Schema, span: None };
-        assert_eq!(schema_err.error_source(), ErrorSource::Schema);
+    fn invalid_bound_reports_optional_span_without_std_error_source() {
+        let schema_err = FrontendError::InvalidBound { max_bound: 0, span: None };
         assert_eq!(schema_err.span(), None);
         assert!(schema_err.source().is_none());
 
         let span = TextSpan { offset: 3, len: 8 };
-        let query_err = FrontendError::InvalidBound {
-            max_bound: 0,
-            source: ErrorSource::Query,
-            span: Some(span),
-        };
-        assert_eq!(query_err.error_source(), ErrorSource::Query);
+        let query_err = FrontendError::InvalidBound { max_bound: 0, span: Some(span) };
         assert_eq!(query_err.span(), Some(span));
         assert!(query_err.source().is_none());
     }
 
     #[test]
-    fn ir_variants_chain_std_error_source() {
-        let schema_ir = FrontendError::SchemaIr(IrError::EmptyUniqueColumns);
-        assert_eq!(schema_ir.error_source(), ErrorSource::Schema);
-        assert_eq!(schema_ir.span(), None);
-        assert!(schema_ir.source().is_some());
+    fn ir_variant_chains_std_error_source_with_optional_span() {
+        let unspanned = FrontendError::Ir { source: IrError::EmptyUniqueColumns, span: None };
+        assert_eq!(unspanned.span(), None);
+        assert!(unspanned.source().is_some());
 
         let span = TextSpan { offset: 7, len: 5 };
-        let spanned_ir = FrontendError::SpannedIr {
+        let spanned = FrontendError::Ir {
             source: IrError::UnknownTable(TableName::new("ghost")),
             span: Some(span),
         };
-        assert_eq!(spanned_ir.error_source(), ErrorSource::Query);
-        assert_eq!(spanned_ir.span(), Some(span));
-        assert!(spanned_ir.source().is_some());
+        assert_eq!(spanned.span(), Some(span));
+        assert!(spanned.source().is_some());
     }
 
     #[test]
-    fn error_source_and_span_cover_directive_and_query_variants() {
+    fn span_covers_directive_sql_parse_and_unspanned_variants() {
         let span = TextSpan { offset: 0, len: 10 };
         let directive_err = FrontendError::UnknownDirective { name: String::from("foo"), span };
-        assert_eq!(directive_err.error_source(), ErrorSource::Query);
         assert_eq!(directive_err.span(), Some(span));
 
-        let unspanned = FrontendError::NoLawsDeclared;
-        assert_eq!(unspanned.error_source(), ErrorSource::Query);
-        assert_eq!(unspanned.span(), None);
-    }
-
-    #[test]
-    fn into_miette_report_attaches_label_only_when_span_is_present() {
-        let sql = "-- @bogus\nSELECT 1";
-        let span = TextSpan { offset: 3, len: 6 };
-        let spanned = FrontendError::UnknownDirective { name: String::from("bogus"), span };
-        let report = spanned.into_miette_report("query.sql", sql);
-        assert_eq!(report.to_string(), "unknown directive `@bogus`");
-        assert!(report.source_code().is_some());
-        let labels: Vec<_> =
-            report.labels().expect("spanned report should expose labels").collect();
-        assert_eq!(labels.len(), 1);
-        assert_eq!(labels[0].offset(), span.offset);
-        assert_eq!(labels[0].len(), span.len);
-
-        let mut rendered = String::new();
-        NarratableReportHandler::new()
-            .render_report(&mut rendered, &*report)
-            .expect("narratable handler should render spanned report");
-        assert!(rendered.contains("Begin snippet for query.sql"));
-        assert!(!rendered.contains("Caused by:"), "unexpected duplicate cause:\n{rendered}");
-
-        let unspanned_report = FrontendError::EmptyQuery.into_miette_report("empty.sql", "");
-        assert_eq!(unspanned_report.labels().map_or(0, Iterator::count), 0);
-        let mut unspanned_rendered = String::new();
-        NarratableReportHandler::new()
-            .render_report(&mut unspanned_rendered, &*unspanned_report)
-            .expect("narratable handler should render unspanned report");
-        assert!(!unspanned_rendered.contains("Begin snippet"));
+        assert_eq!(FrontendError::NoLawsDeclared.span(), None);
+        assert_eq!(FrontendError::SqlParse { message: String::from("syntax error") }.span(), None);
     }
 }
