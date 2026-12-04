@@ -3,11 +3,13 @@
 
 pub mod oracle;
 
-use oracle::verify_counterexample;
+use std::collections::BTreeMap;
+
+use oracle::{assert_bag_eq, execute_in_duckdb, verify_counterexample};
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
     ColumnRef, Counterexample, JoinKind, Law, LawResult, Literal, ProjectionItem,
-    RelationalExpression, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
+    RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
     VerificationBound, VerificationOutcome, VerificationSpec,
 };
 use sqlws_solver::{dump_smt2, verify};
@@ -49,6 +51,14 @@ const CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL: &str = concat!(
     "FROM orders o ",
     "LEFT JOIN payments p ON o.order_id = p.order_id ",
     "GROUP BY o.order_id",
+);
+
+const GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL: &str = concat!(
+    "SELECT o.id AS order_id, c.id AS customer_id, ",
+    "COUNT(*) AS row_count, SUM(o.amount) AS total_amount ",
+    "FROM orders o ",
+    "LEFT JOIN customers c ON o.customer_id = c.id ",
+    "GROUP BY o.id, c.id",
 );
 
 fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
@@ -697,6 +707,154 @@ fn chained_left_join_group_by_sum_catches_double_counting() {
     assert_eq!(cx.inputs[&TableName::new("payments")].rows.len(), 2);
     verify_counterexample(CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL, &spec, &law, &cx)
         .expect("DuckDB oracle must validate chained LEFT JOIN + GROUP BY SUM counterexample");
+}
+
+fn shared_id_orders_customers_catalog() -> Catalog {
+    catalog(vec![
+        table_schema(
+            "orders",
+            vec![
+                not_null_col("id", SqlType::Int),
+                null_col("customer_id", SqlType::Int),
+                not_null_col("amount", SqlType::Int),
+            ],
+        ),
+        table_schema("customers", vec![not_null_col("id", SqlType::Int)]),
+    ])
+}
+
+fn group_by_qualified_shared_bare_name_plan() -> RelationalExpression {
+    let joined = RelationalExpression::Join {
+        kind: JoinKind::Left,
+        left: Box::new(scan("orders", Some("o"))),
+        right: Box::new(scan("customers", Some("c"))),
+        on: bin(BinaryOp::Eq, qcol("o", "customer_id"), qcol("c", "id")),
+    };
+    let aggregated = RelationalExpression::Aggregate {
+        input: Box::new(joined),
+        group_by: vec![qref("o", "id"), qref("c", "id")],
+        aggregates: vec![
+            agg_item(AggOp::CountStar, "row_count"),
+            agg_item(AggOp::Sum(qref("o", "amount")), "total_amount"),
+        ],
+    };
+    RelationalExpression::Project {
+        input: Box::new(aggregated),
+        items: vec![
+            proj_item(qcol("o", "id"), "order_id"),
+            proj_item(qcol("c", "id"), "customer_id"),
+            proj_item(ucol("row_count"), "row_count"),
+            proj_item(ucol("total_amount"), "total_amount"),
+        ],
+    }
+}
+
+fn table_instance(columns: &[&str], rows: Vec<Vec<CellValue>>) -> TableInstance {
+    TableInstance {
+        columns: columns.iter().copied().map(ColumnName::new).collect(),
+        rows: rows.into_iter().map(|cells| Row { cells }).collect(),
+    }
+}
+
+#[test]
+fn group_by_qualified_shared_bare_name_proves_laws_and_validates_null_key_counterexample() {
+    let cat = shared_id_orders_customers_catalog();
+    let plan = group_by_qualified_shared_bare_name_plan();
+    let axioms = vec![unique_axiom("customers", &["id"], false)];
+
+    let unique_keys = unique_law(&["order_id", "customer_id"], false);
+    let unique_spec = VerificationSpec {
+        catalog: cat.clone(),
+        axioms: axioms.clone(),
+        laws: vec![unique_keys.clone()],
+        max_bound: bound(3),
+    };
+    assert_single_proven(
+        verify(&plan, &unique_spec).expect("verification must succeed"),
+        &unique_keys,
+        3,
+    );
+
+    let preserves_sum = preserves_sum_law("orders", "amount", "total_amount");
+    let sum_spec = VerificationSpec {
+        catalog: cat.clone(),
+        axioms: axioms.clone(),
+        laws: vec![preserves_sum.clone()],
+        max_bound: bound(3),
+    };
+    assert_single_proven(
+        verify(&plan, &sum_spec).expect("verification must succeed"),
+        &preserves_sum,
+        3,
+    );
+
+    let not_null_customer = not_null_law("customer_id");
+    let not_null_spec = VerificationSpec {
+        catalog: cat,
+        axioms,
+        laws: vec![not_null_customer.clone()],
+        max_bound: bound(3),
+    };
+    let cx = unwrap_single_violated(
+        verify(&plan, &not_null_spec).expect("verification must succeed"),
+        &not_null_customer,
+    );
+    let customer_col = cx
+        .output
+        .column_index(&ColumnName::new("customer_id"))
+        .expect("output must contain customer_id");
+    assert!(cx.output.rows.iter().any(|row| row.cells.get(customer_col) == Some(&CellValue::Null)));
+    verify_counterexample(
+        GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL,
+        &not_null_spec,
+        &not_null_customer,
+        &cx,
+    )
+    .expect("DuckDB oracle must validate qualified GROUP BY NULL-key counterexample");
+}
+
+#[test]
+fn group_by_qualified_shared_bare_name_duckdb_handles_empty_duplicates_and_null_keys() {
+    let cat = shared_id_orders_customers_catalog();
+    let output_cols = &["order_id", "customer_id", "row_count", "total_amount"];
+
+    let empty_inputs = BTreeMap::from([
+        (TableName::new("orders"), table_instance(&["id", "customer_id", "amount"], Vec::new())),
+        (TableName::new("customers"), table_instance(&["id"], Vec::new())),
+    ]);
+    let empty_actual =
+        execute_in_duckdb(GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL, &cat, &empty_inputs)
+            .expect("DuckDB must execute empty-input query");
+    assert_bag_eq(&table_instance(output_cols, Vec::new()), &empty_actual)
+        .expect("empty input must produce empty grouped output");
+
+    let populated_inputs = BTreeMap::from([
+        (
+            TableName::new("orders"),
+            table_instance(
+                &["id", "customer_id", "amount"],
+                vec![
+                    vec![CellValue::Int(1), CellValue::Int(10), CellValue::Int(25)],
+                    vec![CellValue::Int(1), CellValue::Int(10), CellValue::Int(25)],
+                    vec![CellValue::Int(2), CellValue::Null, CellValue::Int(7)],
+                    vec![CellValue::Int(2), CellValue::Int(99), CellValue::Int(3)],
+                ],
+            ),
+        ),
+        (TableName::new("customers"), table_instance(&["id"], vec![vec![CellValue::Int(10)]])),
+    ]);
+    let expected = table_instance(
+        output_cols,
+        vec![
+            vec![CellValue::Int(1), CellValue::Int(10), CellValue::Int(2), CellValue::Int(50)],
+            vec![CellValue::Int(2), CellValue::Null, CellValue::Int(2), CellValue::Int(10)],
+        ],
+    );
+    let actual =
+        execute_in_duckdb(GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL, &cat, &populated_inputs)
+            .expect("DuckDB must execute grouped shared-bare-name query");
+    assert_bag_eq(&expected, &actual)
+        .expect("duplicate matched and unmatched NULL-key rows must collapse into single groups");
 }
 
 #[test]

@@ -5,7 +5,10 @@ use sqlws_frontend::{
     SpannedLaw, TextSpan, parse_and_lower_sql, parse_schema_toml, parse_sql_directives,
     prepare_query,
 };
-use sqlws_ir::{ColumnName, IrError, Law, OutputColumn, SqlType, TableName};
+use sqlws_ir::{
+    AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, Law, OutputColumn,
+    ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName,
+};
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
 max_bound = 3
@@ -632,6 +635,78 @@ fn rejects_unknown_table_in_qualified_wildcard() {
     let text_span = span.expect("expected non-empty span for unknown table wildcard");
     assert!(text_span.len > 0);
     assert_span_in_bounds(sql, text_span);
+}
+
+const SHARED_ID_SCHEMA_TOML: &str = r#"
+[[tables]]
+name = "orders"
+columns = [
+  { name = "id", type = "int", nullable = false },
+  { name = "customer_id", type = "int", nullable = true },
+  { name = "amount", type = "int", nullable = false },
+]
+
+[[tables]]
+name = "customers"
+columns = [
+  { name = "id", type = "int", nullable = false },
+]
+"#;
+
+#[test]
+fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
+    let schema = parse_schema_toml(SHARED_ID_SCHEMA_TOML).expect("shared-id schema should parse");
+    let sql = "SELECT o.id AS order_id, c.id AS customer_id, \
+               COUNT(*) AS row_count, SUM(o.amount) AS total_amount \
+               FROM orders o \
+               LEFT JOIN customers c ON o.customer_id = c.id \
+               GROUP BY o.id, c.id";
+    let lowered = parse_and_lower_sql(sql, &schema.catalog).expect("query should parse and lower");
+
+    let qref = |t: &str, c: &str| ColumnRef::qualified(TableName::new(t), ColumnName::new(c));
+    let uref = |c: &str| ColumnRef::unqualified(ColumnName::new(c));
+    let item = |col_ref: ColumnRef, alias: &str| ProjectionItem {
+        expr: ScalarExpression::Column(col_ref),
+        alias: ColumnName::new(alias),
+    };
+
+    let RelationalExpression::Project { input, items } = &lowered.plan else {
+        panic!("expected Project root, got {:?}", lowered.plan);
+    };
+    let RelationalExpression::Aggregate { input: agg_input, group_by, aggregates } = input.as_ref()
+    else {
+        panic!("expected Aggregate under Project, got {input:?}");
+    };
+    assert!(matches!(agg_input.as_ref(), RelationalExpression::Join { kind: JoinKind::Left, .. }));
+    assert_eq!(group_by, &[qref("o", "id"), qref("c", "id")]);
+    assert_eq!(
+        aggregates,
+        &[
+            AggregateExpression { op: AggOp::CountStar, alias: ColumnName::new("row_count") },
+            AggregateExpression {
+                op: AggOp::Sum(qref("o", "amount")),
+                alias: ColumnName::new("total_amount"),
+            },
+        ]
+    );
+    assert_eq!(
+        items,
+        &[
+            item(qref("o", "id"), "order_id"),
+            item(qref("c", "id"), "customer_id"),
+            item(uref("row_count"), "row_count"),
+            item(uref("total_amount"), "total_amount"),
+        ]
+    );
+    assert_eq!(
+        schema_summary(&lowered.output_schema.columns),
+        vec![
+            ("order_id", SqlType::Int, false),
+            ("customer_id", SqlType::Int, true),
+            ("row_count", SqlType::Int, false),
+            ("total_amount", SqlType::Int, true),
+        ]
+    );
 }
 
 #[test]
