@@ -1,12 +1,16 @@
+use std::fmt;
 use std::io::{self, Write};
 
 use comfy_table::{Table, presets};
+use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan};
 use serde::{Deserialize, Serialize};
+use sqlws_frontend::FrontendError;
 use sqlws_ir::{
     CellValue, ColumnName, LawResult, Row, TableInstance, VerificationBound, VerificationOutcome,
 };
 
-use crate::OutputFormat;
+use crate::runner::{CliError, SourceFile};
+use crate::{ExitStatus, OutputFormat};
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FileReport {
@@ -16,19 +20,88 @@ pub(crate) struct FileReport {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct Report<'a> {
-    pub(crate) schema: &'a str,
-    pub(crate) files: &'a [FileReport],
+pub(crate) struct Report {
+    pub(crate) schema: String,
+    pub(crate) files: Vec<FileReport>,
 }
 
-impl Report<'_> {
+impl Report {
+    pub(crate) fn exit_status(&self) -> ExitStatus {
+        self.files
+            .iter()
+            .flat_map(|file| &file.results)
+            .map(|result| match result.outcome {
+                VerificationOutcome::ProvenUpToBound { .. } => ExitStatus::Pass,
+                VerificationOutcome::Violated(_) => ExitStatus::Violated,
+            })
+            .max()
+            .unwrap_or(ExitStatus::Pass)
+    }
+
     pub(crate) fn write(&self, format: OutputFormat, out: &mut dyn Write) -> io::Result<()> {
         match format {
-            OutputFormat::Text => write_text_report(self.files, out),
+            OutputFormat::Text => write_text_report(&self.files, out),
             OutputFormat::Json => {
                 serde_json::to_writer_pretty(&mut *out, self)?;
                 writeln!(out)
             }
+        }
+    }
+}
+
+pub(crate) fn write_error(err: &CliError, err_out: &mut dyn Write) {
+    match err {
+        CliError::ReadSource { kind, path, source } => {
+            let _ = writeln!(err_out, "failed to read {} `{path}`: {source}", kind.label());
+        }
+        CliError::Frontend { error, source } => write_frontend_error(error, source, err_out),
+        CliError::Solver { query, source } => {
+            let _ = writeln!(err_out, "solver error for `{query}`: {source}");
+        }
+        CliError::WriteOutput(source) => {
+            let _ = writeln!(err_out, "failed to write output: {source}");
+        }
+    }
+}
+
+#[derive(Debug, Diagnostic)]
+struct FrontendDiagnostic(
+    FrontendError,
+    #[source_code] NamedSource<String>,
+    #[label] Option<SourceSpan>,
+);
+
+impl fmt::Display for FrontendDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for FrontendDiagnostic {}
+
+fn frontend_diagnostic(error: &FrontendError, source: &SourceFile) -> FrontendDiagnostic {
+    let span = error.span().map(|span| SourceSpan::from((span.offset, span.len)));
+    FrontendDiagnostic(
+        error.clone(),
+        NamedSource::new(source.display_path.clone(), source.text.clone()),
+        span,
+    )
+}
+
+fn write_frontend_error(error: &FrontendError, source: &SourceFile, err_out: &mut dyn Write) {
+    if error.span().is_none() {
+        let _ = writeln!(err_out, "source: {}", source.display_path);
+    }
+    let diagnostic = frontend_diagnostic(error, source);
+    let handler =
+        GraphicalReportHandler::new_themed(GraphicalTheme::unicode_nocolor()).with_width(100);
+    let mut rendered = String::new();
+    match handler.render_report(&mut rendered, &diagnostic) {
+        Ok(()) => {
+            let _ = write!(err_out, "{rendered}");
+        }
+        Err(_) => {
+            let _ = writeln!(err_out, "{diagnostic}");
         }
     }
 }
@@ -101,14 +174,21 @@ fn row_word(count: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::io;
 
+    use miette::Diagnostic;
+    use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
         CellValue, ColumnName, Counterexample, Law, LawResult, Row, TableInstance, TableName,
         VerificationBound, VerificationOutcome,
     };
+    use sqlws_solver::SolverError;
 
-    use super::{FileReport, Report, format_cell, write_text_report};
-    use crate::OutputFormat;
+    use super::{
+        FileReport, Report, format_cell, frontend_diagnostic, write_error, write_text_report,
+    };
+    use crate::runner::{CliError, SourceFile, SourceKind};
+    use crate::{ExitStatus, OutputFormat};
 
     fn bound(value: usize) -> VerificationBound {
         VerificationBound::new(value).expect("test bound must be non-zero")
@@ -128,10 +208,32 @@ mod tests {
         String::from_utf8(buf).unwrap()
     }
 
-    fn render_json(schema: &str, files: &[FileReport]) -> String {
+    fn render_json(schema: &str, files: Vec<FileReport>) -> String {
         let mut buf = Vec::new();
-        Report { schema, files }.write(OutputFormat::Json, &mut buf).unwrap();
+        Report { schema: String::from(schema), files }.write(OutputFormat::Json, &mut buf).unwrap();
         String::from_utf8(buf).unwrap()
+    }
+
+    fn sample_law() -> Law {
+        Law::NotNull { column: ColumnName::new("id") }
+    }
+
+    fn report_with_outcomes(outcomes: Vec<VerificationOutcome>) -> FileReport {
+        let results =
+            outcomes.into_iter().map(|outcome| LawResult { law: sample_law(), outcome }).collect();
+        FileReport { query: String::from("queries/sample.sql"), bound: bound(2), results }
+    }
+
+    struct FailingWriter;
+
+    impl io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -335,7 +437,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
 
     #[test]
     fn renders_empty_files_pretty_json_with_trailing_newline() {
-        let output = render_json("schema.toml", &[]);
+        let output = render_json("schema.toml", Vec::new());
         assert!(output.ends_with('\n'));
         assert!(!output.ends_with("\n\n"));
 
@@ -353,22 +455,15 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         let mut inputs = BTreeMap::new();
         inputs.insert(
             TableName::new("orders"),
-            TableInstance {
-                columns: vec![
-                    ColumnName::new("id"),
-                    ColumnName::new("flag"),
-                    ColumnName::new("label"),
-                    ColumnName::new("empty"),
-                ],
-                rows: vec![Row {
-                    cells: vec![
-                        CellValue::Int(1),
-                        CellValue::Bool(true),
-                        CellValue::Text(String::from("x")),
-                        CellValue::Null,
-                    ],
-                }],
-            },
+            make_table(
+                &["id", "flag", "label", "empty"],
+                vec![make_row(vec![
+                    CellValue::Int(1),
+                    CellValue::Bool(true),
+                    CellValue::Text(String::from("x")),
+                    CellValue::Null,
+                ])],
+            ),
         );
 
         Counterexample { inputs, output: TableInstance::default() }
@@ -408,7 +503,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
             },
         ];
 
-        let output = render_json("db/schema.toml", &files);
+        let output = render_json("db/schema.toml", files);
         assert!(output.ends_with('\n'));
         assert!(output.contains("\n  \"schema\": \"db/schema.toml\","));
 
@@ -453,5 +548,171 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         let decoded: FileReport = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, report);
         assert!(serde_json::from_str::<VerificationBound>("0").is_err());
+    }
+
+    #[test]
+    fn exit_status_for_empty_and_all_proven_returns_pass() {
+        let empty = Report { schema: String::from("schema.toml"), files: Vec::new() };
+        assert_eq!(empty.exit_status(), ExitStatus::Pass);
+
+        let proven = Report {
+            schema: String::from("schema.toml"),
+            files: vec![report_with_outcomes(vec![
+                VerificationOutcome::ProvenUpToBound { bound: bound(2) },
+                VerificationOutcome::ProvenUpToBound { bound: bound(3) },
+            ])],
+        };
+        assert_eq!(proven.exit_status(), ExitStatus::Pass);
+    }
+
+    #[test]
+    fn exit_status_for_violated_returns_violated() {
+        let violated = Report {
+            schema: String::from("schema.toml"),
+            files: vec![report_with_outcomes(vec![
+                VerificationOutcome::ProvenUpToBound { bound: bound(2) },
+                VerificationOutcome::Violated(sample_counterexample()),
+            ])],
+        };
+        assert_eq!(violated.exit_status(), ExitStatus::Violated);
+
+        let multi_file = Report {
+            schema: String::from("schema.toml"),
+            files: vec![
+                report_with_outcomes(vec![VerificationOutcome::Violated(sample_counterexample())]),
+                report_with_outcomes(vec![VerificationOutcome::ProvenUpToBound {
+                    bound: bound(2),
+                }]),
+            ],
+        };
+        assert_eq!(multi_file.exit_status(), ExitStatus::Violated);
+    }
+
+    #[test]
+    fn report_write_failure_is_reported_via_write_error_without_io_or_solver() {
+        let report = Report {
+            schema: String::from("schema.toml"),
+            files: vec![report_with_outcomes(vec![VerificationOutcome::ProvenUpToBound {
+                bound: bound(2),
+            }])],
+        };
+        let mut out = FailingWriter;
+        let write_err = report.write(OutputFormat::Text, &mut out).unwrap_err();
+        let mut err_out = Vec::new();
+        write_error(&CliError::WriteOutput(write_err), &mut err_out);
+        let stderr = String::from_utf8(err_out).unwrap();
+        assert_eq!(stderr, "failed to write output: broken pipe\n");
+    }
+
+    #[test]
+    fn write_error_formats_read_source_and_solver_errors() {
+        let read_err = CliError::ReadSource {
+            kind: SourceKind::Schema,
+            path: String::from("missing.toml"),
+            source: io::Error::new(io::ErrorKind::NotFound, "not found"),
+        };
+        let mut buf = Vec::new();
+        write_error(&read_err, &mut buf);
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "failed to read schema `missing.toml`: not found\n"
+        );
+
+        let solver_err = CliError::Solver {
+            query: String::from("queries/a.sql"),
+            source: SolverError::ModelMissing,
+        };
+        let mut solver_buf = Vec::new();
+        write_error(&solver_err, &mut solver_buf);
+        let solver_text = String::from_utf8(solver_buf).unwrap();
+        assert!(solver_text.starts_with("solver error for `queries/a.sql`: "));
+        assert!(solver_text.ends_with('\n'));
+    }
+
+    #[test]
+    fn write_miette_report_is_deterministic_without_ansi_escapes() {
+        let sql = "-- @bogus\nSELECT 1;";
+        let err = CliError::Frontend {
+            error: FrontendError::UnknownDirective {
+                name: String::from("bogus"),
+                span: TextSpan { offset: 3, len: 6 },
+            },
+            source: SourceFile {
+                display_path: String::from("queries/bad.sql"),
+                text: String::from(sql),
+            },
+        };
+
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        write_error(&err, &mut first);
+        write_error(&err, &mut second);
+
+        assert_eq!(first, second);
+        let rendered = String::from_utf8(first).expect("miette output should be valid UTF-8");
+        assert!(!rendered.contains('\x1b'));
+        assert!(rendered.contains("unknown directive `@bogus`"));
+        assert!(rendered.contains("queries/bad.sql"));
+        assert!(rendered.ends_with('\n'));
+        assert!(!rendered.ends_with("\n\n"));
+
+        let unspanned = CliError::Frontend {
+            error: FrontendError::EmptyQuery,
+            source: SourceFile {
+                display_path: String::from("queries/empty.sql"),
+                text: String::new(),
+            },
+        };
+        let mut unspanned_buf = Vec::new();
+        write_error(&unspanned, &mut unspanned_buf);
+        let unspanned_rendered =
+            String::from_utf8(unspanned_buf).expect("miette output should be valid UTF-8");
+        assert!(!unspanned_rendered.contains('\x1b'));
+        assert!(unspanned_rendered.contains("query contains no SQL statement"));
+        assert!(unspanned_rendered.contains("source: queries/empty.sql"));
+        assert!(unspanned_rendered.ends_with('\n'));
+        assert!(!unspanned_rendered.ends_with("\n\n"));
+
+        let schema_err = CliError::Frontend {
+            error: FrontendError::EmptyCatalog,
+            source: SourceFile {
+                display_path: String::from("schemas/empty.toml"),
+                text: String::new(),
+            },
+        };
+        let mut schema_buf = Vec::new();
+        write_error(&schema_err, &mut schema_buf);
+        let schema_rendered = String::from_utf8(schema_buf).expect("stderr should be valid UTF-8");
+        assert!(schema_rendered.contains("source: schemas/empty.toml"));
+    }
+
+    #[test]
+    fn frontend_diagnostic_attaches_label_only_when_span_is_present_without_duplicate_cause() {
+        let sql = "-- @bogus\nSELECT 1";
+        let span = TextSpan { offset: 3, len: 6 };
+        let err = FrontendError::UnknownDirective { name: String::from("bogus"), span };
+        let source =
+            SourceFile { display_path: String::from("query.sql"), text: String::from(sql) };
+        let diag = frontend_diagnostic(&err, &source);
+        assert_eq!(diag.to_string(), "unknown directive `@bogus`");
+        assert!(diag.source_code().is_some());
+        let labels: Vec<_> =
+            diag.labels().expect("spanned diagnostic should expose labels").collect();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].offset(), span.offset);
+        assert_eq!(labels[0].len(), span.len);
+
+        let mut rendered = String::new();
+        miette::NarratableReportHandler::new()
+            .render_report(&mut rendered, &diag)
+            .expect("narratable handler should render spanned diagnostic");
+        assert!(rendered.contains("Begin snippet for query.sql"));
+        assert!(!rendered.contains("Caused by:"), "unexpected duplicate cause:\n{rendered}");
+
+        let unspanned_source =
+            SourceFile { display_path: String::from("empty.sql"), text: String::new() };
+        let unspanned_err = FrontendError::EmptyQuery;
+        let unspanned = frontend_diagnostic(&unspanned_err, &unspanned_source);
+        assert_eq!(unspanned.labels().map_or(0, Iterator::count), 0);
     }
 }
