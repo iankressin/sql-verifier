@@ -407,3 +407,35 @@ fn render_sql_preserves_filtered_join_operand_aliases() {
         table_rows(&["a_id", "b_id"], vec![row([CellValue::Int(2), CellValue::Int(10)])]);
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
 }
+
+#[test]
+fn render_sql_skips_scan_aliases_when_allocating_subquery_aliases() {
+    let cat = catalog(vec![
+        table_schema("t0", vec![not_null_col("x", SqlType::Int)]),
+        table_schema("t1", vec![not_null_col("y", SqlType::Int)]),
+    ]);
+    let right_sub = RelationalExpression::Project {
+        input: Box::new(scan("t1", None)),
+        items: vec![proj_item(qcol("t1", "y"), "ry")],
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Join {
+            kind: JoinKind::Inner,
+            left: Box::new(scan("t0", Some("__sub0"))),
+            right: Box::new(right_sub),
+            on: bin(BinaryOp::Eq, qcol("__sub0", "x"), ucol("ry")),
+        }),
+        items: vec![proj_item(qcol("__sub0", "x"), "lx"), proj_item(ucol("ry"), "ry")],
+    };
+    validate_plan(&cat, &plan).expect("join with __sub0 scan alias must validate");
+    let sql = render_sql(&plan);
+    assert!(sql.contains(r#""t0" AS "__sub0""#), "expected scan alias __sub0 in `{sql}`");
+    assert!(sql.contains(r#"AS "__sub1""#), "expected generated subquery alias __sub1 in `{sql}`");
+    assert_eq!(sql.matches(r#"AS "__sub0""#).count(), 1, "expected __sub0 only once in `{sql}`");
+    let input_tables = inputs([
+        ("t0", table_rows(&["x"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
+        ("t1", table_rows(&["y"], vec![row([CellValue::Int(2)]), row([CellValue::Int(3)])])),
+    ]);
+    let expected = table_rows(&["lx", "ry"], vec![row([CellValue::Int(2), CellValue::Int(2)])]);
+    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+}

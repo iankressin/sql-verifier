@@ -65,6 +65,11 @@ impl DuckDbSession {
         self.run_prepared_batch(sql, catalog, datasets)
     }
 
+    pub(crate) fn query_current(&mut self, sql: &str) -> Result<TableInstance, OracleError> {
+        let mut stmt = self.conn.prepare(sql)?;
+        execute_prepared_query(&mut stmt)
+    }
+
     fn prepare_catalog(&mut self, catalog: &Catalog) -> Result<(), OracleError> {
         let desired_shapes = catalog_ddl_shapes(catalog);
         if self.active_shapes == desired_shapes {
