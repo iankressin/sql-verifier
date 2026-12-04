@@ -11,7 +11,7 @@ pub enum Literal {
     Text(String),
     Date(Date),
     Timestamp(Timestamp),
-    TimestampTz(Timestamp),
+    TimestampTz(#[serde(with = "crate::temporal::utc_text")] Timestamp),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

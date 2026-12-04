@@ -1,6 +1,7 @@
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Unexpected};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub const MICROS_PER_SECOND: i64 = 1_000_000;
 pub const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SECOND;
@@ -29,13 +30,13 @@ pub struct CivilTime {
 
 /// A `PostgreSQL` `date`: days since 2000-01-01 in the proleptic Gregorian calendar, with
 /// `i32::MIN` and `i32::MAX` standing for `-infinity` and `infinity`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Date(i32);
 
 /// A `PostgreSQL` `timestamp` or `timestamptz`: microseconds since 2000-01-01 00:00:00 (wall clock
 /// for `timestamp`, UTC for `timestamptz`), with `i64::MIN` and `i64::MAX` standing for
 /// `-infinity` and `infinity`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Timestamp(i64);
 
 #[derive(Copy, Clone, Debug)]
@@ -347,8 +348,151 @@ impl fmt::Display for TimestampTzDisplay {
     }
 }
 
+fn parse_civil_date(text: &str) -> Option<CivilDate> {
+    let mut parts = text.rsplitn(3, '-');
+    let day = parts.next()?.parse().ok()?;
+    let month = parts.next()?.parse().ok()?;
+    let year = parts.next()?.parse().ok()?;
+    Some(CivilDate { year, month, day })
+}
+
+fn parse_civil_time(text: &str) -> Option<CivilTime> {
+    let (clock, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let mut fields = clock.splitn(3, ':').map(str::parse::<u8>);
+    let (hour, minute, second) = (fields.next()?.ok()?, fields.next()?.ok()?, fields.next()?.ok()?);
+    let microsecond =
+        if fraction.is_empty() { 0 } else { format!("{fraction:0<6}").parse().ok()? };
+    Some(CivilTime { hour, minute, second, microsecond })
+}
+
+fn split_era(text: &str) -> (&str, i32) {
+    match text.strip_suffix(" BC") {
+        Some(common_era_text) => (common_era_text, -1),
+        None => (text, 1),
+    }
+}
+
+fn to_astronomical(date: CivilDate, era_sign: i32) -> Option<CivilDate> {
+    let year = if era_sign < 0 { 1_i32.checked_sub(date.year)? } else { date.year };
+    Some(CivilDate { year, ..date })
+}
+
+fn parse_date_output(text: &str) -> Option<Date> {
+    match text {
+        "-infinity" => Some(Date::NEG_INFINITY),
+        "infinity" => Some(Date::INFINITY),
+        _ => {
+            let (body, era_sign) = split_era(text);
+            Date::from_civil(to_astronomical(parse_civil_date(body)?, era_sign)?)
+        }
+    }
+}
+
+fn parse_timestamp_output(text: &str) -> Option<Timestamp> {
+    match text {
+        "-infinity" => Some(Timestamp::NEG_INFINITY),
+        "infinity" => Some(Timestamp::INFINITY),
+        _ => {
+            let (body, era_sign) = split_era(text);
+            let (date_text, time_text) = body.split_once(' ')?;
+            let date = to_astronomical(parse_civil_date(date_text)?, era_sign)?;
+            Timestamp::from_civil(date, parse_civil_time(time_text)?)
+        }
+    }
+}
+
+fn utc_output_to_naive(text: &str) -> Option<String> {
+    let (body, era_sign) = split_era(text);
+    let naive = body.strip_suffix("+00")?;
+    Some(if era_sign < 0 { format!("{naive} BC") } else { naive.to_owned() })
+}
+
+fn deserialize_canonical<'de, D, T>(
+    deserializer: D,
+    expected: &'static str,
+    parse: fn(&str) -> Option<T>,
+    render: fn(T) -> String,
+) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Copy,
+{
+    let text = String::deserialize(deserializer)?;
+    parse(&text)
+        .filter(|value| render(*value) == text)
+        .ok_or_else(|| de::Error::invalid_value(Unexpected::Str(&text), &expected))
+}
+
+impl Serialize for Date {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Date {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let expected = "a date in PostgreSQL ISO output format";
+        deserialize_canonical(deserializer, expected, parse_date_output, |date| date.to_string())
+    }
+}
+
+impl Serialize for Timestamp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Timestamp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let expected = "a timestamp in PostgreSQL ISO output format";
+        deserialize_canonical(deserializer, expected, parse_timestamp_output, |stamp| {
+            stamp.to_string()
+        })
+    }
+}
+
+/// Serde adapter writing a `timestamptz` in `PostgreSQL` ISO output format at UTC (`+00`).
+pub(crate) mod utc_text {
+    use serde::{Deserializer, Serializer};
+
+    use super::{Timestamp, deserialize_canonical, parse_timestamp_output, utc_output_to_naive};
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde `with` adapters must take the field by reference"
+    )]
+    pub(crate) fn serialize<S: Serializer>(
+        timestamp: &Timestamp,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&timestamp.display_utc())
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Timestamp, D::Error> {
+        let expected = "a timestamptz in PostgreSQL ISO output format at UTC";
+        deserialize_canonical(deserializer, expected, parse_utc_output, render_utc_output)
+    }
+
+    fn parse_utc_output(text: &str) -> Option<Timestamp> {
+        match text {
+            "-infinity" | "infinity" => parse_timestamp_output(text),
+            _ => parse_timestamp_output(&utc_output_to_naive(text)?),
+        }
+    }
+
+    fn render_utc_output(timestamp: Timestamp) -> String {
+        timestamp.display_utc().to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+    use serde::de::IntoDeserializer;
+    use serde::de::value::{Error, I32Deserializer, StrDeserializer};
+
     use super::{CivilDate, CivilTime, Date, MICROS_PER_DAY, Timestamp};
 
     fn date(year: i32, month: u8, day: u8) -> Date {
@@ -453,6 +597,48 @@ mod tests {
         );
         assert_eq!(Timestamp::INFINITY.round_to_precision(0), Some(Timestamp::INFINITY));
         assert_eq!(Timestamp::MAX.round_to_precision(0), None);
+    }
+
+    fn from_text<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
+        T::deserialize(StrDeserializer::<Error>::new(text))
+    }
+
+    #[test]
+    fn deserializes_exactly_the_postgres_iso_output_text() {
+        let dates = [Date::MIN, Date::MAX, Date::INFINITY, Date::NEG_INFINITY, date(0, 2, 29)];
+        for sample in dates {
+            assert_eq!(from_text::<Date>(&sample.to_string()), Ok(sample));
+        }
+        let stamps = [
+            Timestamp::MIN,
+            Timestamp::MAX,
+            Timestamp::NEG_INFINITY,
+            timestamp(0, 1, 1, hms(1, 2, 3, 450_000)),
+            timestamp(2026, 11, 1, hms(23, 59, 59, 1)),
+        ];
+        for sample in stamps {
+            assert_eq!(from_text::<Timestamp>(&sample.to_string()), Ok(sample));
+        }
+        for rejected in ["2026-11-1", "2026-02-30", "4714-11-23 BC", "0000-01-01", "+infinity"] {
+            assert!(from_text::<Date>(rejected).is_err(), "{rejected}");
+        }
+        let non_canonical =
+            ["2026-11-01 00:00:00.500", "2026-11-01T00:00:00", "294277-01-01 00:00:00"];
+        for rejected in non_canonical {
+            assert!(from_text::<Timestamp>(rejected).is_err(), "{rejected}");
+        }
+        assert!(Date::deserialize(12_i32.into_deserializer() as I32Deserializer<Error>).is_err());
+    }
+
+    #[test]
+    fn utc_text_adapter_requires_the_utc_suffix() {
+        let noon = timestamp(0, 1, 1, hms(12, 0, 0, 0));
+        let parse = |text| super::utc_text::deserialize(StrDeserializer::<Error>::new(text));
+        assert_eq!(parse("0001-01-01 12:00:00+00 BC"), Ok(noon));
+        assert_eq!(parse("infinity"), Ok(Timestamp::INFINITY));
+        assert!(parse("0001-01-01 12:00:00 BC").is_err());
+        assert!(parse("0001-01-01 12:00:00+0000").is_err());
+        assert_ne!(parse("0001-01-01 12:00:00+00"), Ok(noon));
     }
 
     #[test]

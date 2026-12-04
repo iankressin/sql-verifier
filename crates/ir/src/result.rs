@@ -15,7 +15,7 @@ pub enum CellValue {
     Text(String),
     Date(Date),
     Timestamp(Timestamp),
-    TimestampTz(Timestamp),
+    TimestampTz(#[serde(with = "crate::temporal::utc_text")] Timestamp),
 }
 
 impl CellValue {
