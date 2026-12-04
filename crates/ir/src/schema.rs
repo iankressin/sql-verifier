@@ -10,6 +10,19 @@ pub enum SqlType {
     Int,
     Bool,
     Text,
+    Date,
+    Timestamp,
+    TimestampTz,
+}
+
+impl SqlType {
+    #[must_use]
+    pub const fn is_orderable(self) -> bool {
+        match self {
+            Self::Int | Self::Date | Self::Timestamp | Self::TimestampTz => true,
+            Self::Bool | Self::Text => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

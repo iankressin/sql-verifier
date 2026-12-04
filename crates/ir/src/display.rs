@@ -18,7 +18,10 @@ macro_rules! display_keywords {
     };
 }
 
-display_keywords!(SqlType { Int => "INT", Bool => "BOOL", Text => "TEXT" });
+display_keywords!(SqlType {
+    Int => "INT", Bool => "BOOL", Text => "TEXT",
+    Date => "DATE", Timestamp => "TIMESTAMP", TimestampTz => "TIMESTAMPTZ",
+});
 display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT" });
 display_keywords!(UnaryOp {
     Not => "NOT", Neg => "-", IsNull => "IS NULL", IsNotNull => "IS NOT NULL",
@@ -45,6 +48,9 @@ impl fmt::Display for Literal {
             Self::Bool(true) => f.write_str("TRUE"),
             Self::Bool(false) => f.write_str("FALSE"),
             Self::Text(text) => write_escaped_text(text, f),
+            Self::Date(date) => write!(f, "DATE '{date}'"),
+            Self::Timestamp(timestamp) => write!(f, "TIMESTAMP '{timestamp}'"),
+            Self::TimestampTz(timestamp) => write!(f, "TIMESTAMPTZ '{}'", timestamp.display_utc()),
         }
     }
 }
@@ -272,6 +278,7 @@ mod tests {
     use crate::names::{ColumnName, ColumnRef, TableName};
     use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
     use crate::schema::{Axiom, SqlType};
+    use crate::temporal::{CivilDate, CivilTime, Date, Timestamp};
 
     fn uref(column: &str) -> ColumnRef {
         ColumnRef::unqualified(ColumnName::new(column))
@@ -463,6 +470,24 @@ mod tests {
         assert_eq!(Literal::Text(String::from("hello")).to_string(), "'hello'");
         assert_eq!(Literal::Text(String::from("it's")).to_string(), "'it''s'");
         assert_eq!(Literal::Text(String::from("'a''b'")).to_string(), "'''a''''b'''");
+    }
+
+    #[test]
+    fn formats_temporal_types_and_literals_as_typed_postgres_literals() {
+        assert_eq!(SqlType::Date.to_string(), "DATE");
+        assert_eq!(SqlType::Timestamp.to_string(), "TIMESTAMP");
+        assert_eq!(SqlType::TimestampTz.to_string(), "TIMESTAMPTZ");
+        let date = Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date");
+        let noon = CivilTime { hour: 12, minute: 0, second: 0, microsecond: 250_000 };
+        let timestamp = Timestamp::from_civil(CivilDate::new(2026, 11, 1), noon).expect("valid");
+        assert_eq!(Literal::Date(date).to_string(), "DATE '2026-11-01'");
+        assert_eq!(Literal::Date(Date::NEG_INFINITY).to_string(), "DATE '-infinity'");
+        assert_eq!(Literal::Timestamp(timestamp).to_string(), "TIMESTAMP '2026-11-01 12:00:00.25'");
+        assert_eq!(
+            Literal::TimestampTz(timestamp).to_string(),
+            "TIMESTAMPTZ '2026-11-01 12:00:00.25+00'"
+        );
+        assert_eq!(Literal::TimestampTz(Timestamp::INFINITY).to_string(), "TIMESTAMPTZ 'infinity'");
     }
 
     #[test]
