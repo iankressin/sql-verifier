@@ -105,9 +105,6 @@ impl Lowerer<'_> {
     ) -> Result<(ScalarExpression, FromScope)> {
         let alias_name =
             self.check_using_alias(&left_scope, &right_table.scope_name, using.alias)?;
-        if using.cols.is_empty() {
-            return Err(self.unsupported("empty JOIN USING column list", using.span));
-        }
         let mut seen = BTreeSet::new();
         let mut merged = Vec::with_capacity(using.cols.len());
         let mut predicate: Option<ScalarExpression> = None;
@@ -231,7 +228,9 @@ impl Lowerer<'_> {
             JoinConstraint::Natural => {
                 Err(self.unsupported_or("NATURAL JOIN", constraint.span(), join_span))
             }
-            JoinConstraint::None => Err(self.unsupported("JOIN without ON clause", join_span)),
+            JoinConstraint::None => {
+                Err(self.unsupported("JOIN without ON or USING clause", join_span))
+            }
         }
     }
 

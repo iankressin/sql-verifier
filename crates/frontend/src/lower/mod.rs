@@ -50,8 +50,8 @@ pub struct LoweredQuery {
 ///
 /// # Errors
 /// Returns [`FrontendError`] if the SQL fails to parse, is not exactly one supported `SELECT`
-/// statement, omits a required column alias, contains an invalid date/time literal or range, or
-/// fails IR plan validation.
+/// statement, omits a required column alias, contains an invalid cast, date/time literal, range,
+/// or `JOIN USING` clause, or fails IR plan validation.
 pub fn parse_and_lower_sql(
     sql: &str,
     catalog: &Catalog,
