@@ -4,7 +4,7 @@ expression: run.stdout
 ---
 ==> tests/fixtures/temporal_events_week.sql (bound: 3)
 FAIL  unique(event_day)  [counterexample found: 2 input rows]
-  Input table: events (2 rows)
+  Input table: public.events (2 rows)
   ┌──────────┬────────────┬─────────────────────┬────────────────────────┐
   │ event_id ┆ event_day  ┆ logged_at           ┆ seen_at                │
   ╞══════════╪════════════╪═════════════════════╪════════════════════════╡

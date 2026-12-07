@@ -15,7 +15,7 @@ Project [order_id AS order_id, paid_cnt AS paid_cnt]
               Rename AS b
                 Project [order_id AS order_id]
                   Filter [amount > 100]
-                    Scan orders
-              Scan payments AS p
+                    Scan public.orders
+              Scan public.payments AS p
 
 [("order_id", Int, false), ("paid_cnt", Int, false)]

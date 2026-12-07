@@ -10,6 +10,6 @@ Project [payment_id AS payment_id]
     Project [payment_id AS payment_id]
       Rename AS r
         Project [payment_id AS payment_id]
-          Scan payments
+          Scan public.payments
 
 [("payment_id", Int, false)]

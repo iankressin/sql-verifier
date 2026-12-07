@@ -8,6 +8,6 @@ WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) SELECT * FRO
 Project [paid.order_id AS order_id, paid.paid_amount AS paid_amount]
   Rename AS paid
     Project [order_id AS order_id, amount AS paid_amount]
-      Scan payments
+      Scan public.payments
 
 [("order_id", Int, false), ("paid_amount", Int, false)]

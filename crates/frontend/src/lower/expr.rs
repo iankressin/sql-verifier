@@ -3,7 +3,7 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnRef, Literal, OutputSchema, ScalarExpression, TableName, UnaryOp,
+    BinaryOp, ColumnName, ColumnRef, Literal, OutputSchema, RelationName, ScalarExpression, UnaryOp,
 };
 
 use crate::error::FrontendError;
@@ -172,7 +172,7 @@ impl Lowerer<'_> {
         match idents {
             [column] => Ok(Some(ColumnRef::unqualified(ColumnName::new(normalize_ident(column))))),
             [table, column] => Ok(Some(ColumnRef::qualified(
-                TableName::new(normalize_ident(table)),
+                RelationName::new(normalize_ident(table)),
                 ColumnName::new(normalize_ident(column)),
             ))),
             _ => {

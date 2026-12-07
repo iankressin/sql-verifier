@@ -4,8 +4,8 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, SqlType, TableName, TableSchema, VerificationBound,
-    validate_axiom, validate_catalog,
+    Axiom, Catalog, ColumnDef, ColumnName, RelationName, SchemaName, SqlType, TableName,
+    TableSchema, VerificationBound, validate_axiom, validate_catalog,
 };
 
 use crate::error::FrontendError;
@@ -60,7 +60,7 @@ struct RawSchema {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawTable {
-    name: TableName,
+    name: RelationName,
     columns: Vec<RawColumn>,
 }
 
@@ -140,19 +140,19 @@ struct RawAxiom(Axiom);
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum RawAxiomSpec {
     Unique {
-        table: TableName,
+        table: RelationName,
         columns: Vec<ColumnName>,
         #[serde(default)]
         nulls_distinct: bool,
     },
     NotNull {
-        table: TableName,
+        table: RelationName,
         column: ColumnName,
     },
     ForeignKey {
-        child_table: TableName,
+        child_table: RelationName,
         child_column: ColumnName,
-        parent_table: TableName,
+        parent_table: RelationName,
         parent_column: ColumnName,
     },
 }
@@ -160,12 +160,21 @@ enum RawAxiomSpec {
 impl From<RawAxiomSpec> for Axiom {
     fn from(spec: RawAxiomSpec) -> Self {
         match spec {
-            RawAxiomSpec::Unique { table, columns, nulls_distinct } => {
-                Self::Unique { table, columns, nulls_distinct }
+            RawAxiomSpec::Unique { table, columns, nulls_distinct } => Self::Unique {
+                table: TableName::new(SchemaName::public(), table),
+                columns,
+                nulls_distinct,
+            },
+            RawAxiomSpec::NotNull { table, column } => {
+                Self::NotNull { table: TableName::new(SchemaName::public(), table), column }
             }
-            RawAxiomSpec::NotNull { table, column } => Self::NotNull { table, column },
             RawAxiomSpec::ForeignKey { child_table, child_column, parent_table, parent_column } => {
-                Self::ForeignKey { child_table, child_column, parent_table, parent_column }
+                Self::ForeignKey {
+                    child_table: TableName::new(SchemaName::public(), child_table),
+                    child_column,
+                    parent_table: TableName::new(SchemaName::public(), parent_table),
+                    parent_column,
+                }
             }
         }
     }
@@ -240,14 +249,15 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
 fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
     let mut tables = BTreeMap::new();
     for RawTable { name, columns } in raw_tables {
-        if tables.contains_key(&name) {
-            return Err(FrontendError::DuplicateTableName(name));
+        let table = TableName::new(SchemaName::public(), name);
+        if tables.contains_key(&table) {
+            return Err(FrontendError::DuplicateTableName(table));
         }
         let columns = columns
             .into_iter()
             .map(|RawColumn { name, ty, nullable }| ColumnDef { name, ty, nullable })
             .collect();
-        tables.insert(name, TableSchema { columns });
+        tables.insert(table, TableSchema { columns });
     }
     Ok(Catalog { tables })
 }

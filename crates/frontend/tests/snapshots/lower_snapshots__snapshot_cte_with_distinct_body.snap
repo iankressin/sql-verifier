@@ -7,10 +7,10 @@ WITH buyers AS (SELECT DISTINCT customer_id FROM orders) SELECT c.name FROM cust
 
 Project [c.name AS name]
   Join [INNER ON c.customer_id = b.customer_id]
-    Scan customers AS c
+    Scan public.customers AS c
     Rename AS b
       Distinct
         Project [customer_id AS customer_id]
-          Scan orders
+          Scan public.orders
 
 [("name", Text, false)]

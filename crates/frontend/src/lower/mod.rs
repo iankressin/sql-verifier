@@ -21,8 +21,8 @@ use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    Catalog, ColumnName, IrError, OutputSchema, ProjectionItem, RelationalExpression,
-    ScalarExpression, TableName, validate_plan,
+    Catalog, ColumnName, IrError, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
+    ScalarExpression, TableQualifier, validate_plan,
 };
 
 use crate::error::FrontendError;
@@ -76,7 +76,7 @@ pub(super) struct Lowerer<'a> {
     sql: &'a str,
     pub(super) catalog: &'a Catalog,
     session: &'a SessionSettings,
-    ctes: BTreeMap<TableName, LoweredQuery>,
+    ctes: BTreeMap<RelationName, LoweredQuery>,
 }
 
 impl Lowerer<'_> {
@@ -402,10 +402,11 @@ impl Lowerer<'_> {
             None => from_scope.visible(),
             Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => {
                 let ident = self.single_ident(name, "multi-part wildcard qualifier")?;
-                let qualifier = TableName::new(normalize_ident(ident));
+                let qualifier =
+                    TableQualifier::unqualified(RelationName::new(normalize_ident(ident)));
                 from_scope
                     .qualified(&qualifier)
-                    .ok_or_else(|| self.ir_error(IrError::UnknownTable(qualifier), name.span()))?
+                    .map_err(|source| self.ir_error(source, name.span()))?
             }
             Some(SelectItemQualifiedWildcardKind::Expr(expr)) => {
                 return Err(self.unsupported("expression wildcard", expr.span()));

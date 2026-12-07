@@ -4,7 +4,10 @@ use sqlws_frontend::{
     FrontendError, JoinSide, JoinUsingError, LoweredQuery, SessionSettings, TextSpan,
     parse_and_lower_sql, parse_schema_toml,
 };
-use sqlws_ir::{ColumnName, ColumnRef, IrError, OutputColumn, SqlType, TableName, TypeContext};
+use sqlws_ir::{
+    ColumnName, ColumnRef, IrError, OutputColumn, RelationName, SqlType, TableName, TableQualifier,
+    TypeContext,
+};
 
 const JOIN_SCHEMA_TOML: &str = r#"
 [[tables]]
@@ -199,10 +202,10 @@ fn assert_ir_err(schema_toml: &str, sql: &str, expected: &IrError) -> TextSpan {
 #[test]
 fn basic_single_column_inner_and_bare_join_using() {
     let expected_plan = [
-        "Project [a.x AS x, a.y AS y, a.z AS z, a.a_only AS a_only, d.d_only AS d_only]",
-        "  Join [INNER ON a.x = d.x]",
-        "    Scan a",
-        "    Scan d",
+        "Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only, public.d.d_only AS d_only]",
+        "  Join [INNER ON public.a.x = public.d.x]",
+        "    Scan public.a",
+        "    Scan public.d",
     ]
     .join("\n");
     let expected_schema = vec![
@@ -221,10 +224,10 @@ fn basic_single_column_inner_and_bare_join_using() {
 
     let unmerged = lower_ok("SELECT x, a_only, d_only FROM a INNER JOIN d USING (x)");
     let expected_unmerged = [
-        "Project [a.x AS x, a_only AS a_only, d_only AS d_only]",
-        "  Join [INNER ON a.x = d.x]",
-        "    Scan a",
-        "    Scan d",
+        "Project [public.a.x AS x, a_only AS a_only, d_only AS d_only]",
+        "  Join [INNER ON public.a.x = public.d.x]",
+        "    Scan public.a",
+        "    Scan public.d",
     ]
     .join("\n");
     assert_eq!(format!("{}", unmerged.plan), expected_unmerged);
@@ -233,10 +236,10 @@ fn basic_single_column_inner_and_bare_join_using() {
 #[test]
 fn basic_single_column_left_and_left_outer_join_using() {
     let expected_plan = [
-        "Project [a.x AS x, a.y AS y, a.z AS z, a.a_only AS a_only, d.d_only AS d_only]",
-        "  Join [LEFT ON a.x = d.x]",
-        "    Scan a",
-        "    Scan d",
+        "Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only, public.d.d_only AS d_only]",
+        "  Join [LEFT ON public.a.x = public.d.x]",
+        "    Scan public.a",
+        "    Scan public.d",
     ]
     .join("\n");
     let expected_schema = vec![
@@ -262,10 +265,10 @@ fn multi_column_using_preserves_using_order_and_left_nullability() {
     assert_eq!(
         format!("{}", xy_inner.plan),
         [
-            "Project [a.x AS x, a.y AS y, a.z AS z, a.a_only AS a_only, b.b_only AS b_only]",
-            "  Join [INNER ON (a.x = b.x) AND (a.y = b.y)]",
-            "    Scan a",
-            "    Scan b",
+            "Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only, public.b.b_only AS b_only]",
+            "  Join [INNER ON (public.a.x = public.b.x) AND (public.a.y = public.b.y)]",
+            "    Scan public.a",
+            "    Scan public.b",
         ]
         .join("\n")
     );
@@ -284,10 +287,10 @@ fn multi_column_using_preserves_using_order_and_left_nullability() {
     assert_eq!(
         format!("{}", yx_left.plan),
         [
-            "Project [a.y AS y, a.x AS x, a.z AS z, a.a_only AS a_only, b.b_only AS b_only]",
-            "  Join [LEFT ON (a.y = b.y) AND (a.x = b.x)]",
-            "    Scan a",
-            "    Scan b",
+            "Project [public.a.y AS y, public.a.x AS x, public.a.z AS z, public.a.a_only AS a_only, public.b.b_only AS b_only]",
+            "  Join [LEFT ON (public.a.y = public.b.y) AND (public.a.x = public.b.x)]",
+            "    Scan public.a",
+            "    Scan public.b",
         ]
         .join("\n")
     );
@@ -309,10 +312,10 @@ fn three_column_using_left_associates_on_conjunction() {
     assert_eq!(
         format!("{}", lowered.plan),
         [
-            "Project [a.x AS x, a.y AS y, a.z AS z, a.a_only AS a_only, k.k_only AS k_only]",
-            "  Join [INNER ON ((a.x = k.x) AND (a.y = k.y)) AND (a.z = k.z)]",
-            "    Scan a",
-            "    Scan k",
+            "Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only, public.k.k_only AS k_only]",
+            "  Join [INNER ON ((public.a.x = public.k.x) AND (public.a.y = public.k.y)) AND (public.a.z = public.k.z)]",
+            "    Scan public.a",
+            "    Scan public.k",
         ]
         .join("\n")
     );
@@ -334,10 +337,10 @@ fn qualified_and_unqualified_refs_and_anti_join_filters() {
     assert_eq!(
         format!("{}", cols.plan),
         [
-            "Project [a.x AS x, a.x AS ax, b.x AS bx]",
-            "  Join [LEFT ON a.x = b.x]",
-            "    Scan a",
-            "    Scan b",
+            "Project [public.a.x AS x, a.x AS ax, b.x AS bx]",
+            "  Join [LEFT ON public.a.x = public.b.x]",
+            "    Scan public.a",
+            "    Scan public.b",
         ]
         .join("\n")
     );
@@ -350,11 +353,11 @@ fn qualified_and_unqualified_refs_and_anti_join_filters() {
     assert_eq!(
         format!("{}", anti_join.plan),
         [
-            "Project [a.x AS x, a.a_only AS a_only]",
+            "Project [public.a.x AS x, a.a_only AS a_only]",
             "  Filter [b.x IS NULL]",
-            "    Join [LEFT ON a.x = b.x]",
-            "      Scan a",
-            "      Scan b",
+            "    Join [LEFT ON public.a.x = public.b.x]",
+            "      Scan public.a",
+            "      Scan public.b",
         ]
         .join("\n")
     );
@@ -363,11 +366,11 @@ fn qualified_and_unqualified_refs_and_anti_join_filters() {
     assert_eq!(
         format!("{}", left_null.plan),
         [
-            "Project [a.x AS x, a.a_only AS a_only]",
-            "  Filter [a.x IS NULL]",
-            "    Join [LEFT ON a.x = b.x]",
-            "      Scan a",
-            "      Scan b",
+            "Project [public.a.x AS x, a.a_only AS a_only]",
+            "  Filter [public.a.x IS NULL]",
+            "    Join [LEFT ON public.a.x = public.b.x]",
+            "      Scan public.a",
+            "      Scan public.b",
         ]
         .join("\n")
     );
@@ -379,10 +382,10 @@ fn table_qualified_wildcards_expand_original_schema_order() {
     assert_eq!(
         format!("{}", left_star.plan),
         [
-            "Project [a.x AS x, a.y AS y, a.z AS z, a.a_only AS a_only]",
-            "  Join [LEFT ON a.x = b.x]",
-            "    Scan a",
-            "    Scan b",
+            "Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only]",
+            "  Join [LEFT ON public.a.x = public.b.x]",
+            "    Scan public.a",
+            "    Scan public.b",
         ]
         .join("\n")
     );
@@ -400,10 +403,10 @@ fn table_qualified_wildcards_expand_original_schema_order() {
     assert_eq!(
         format!("{}", right_star.plan),
         [
-            "Project [b.x AS x, b.y AS y, b.b_only AS b_only]",
-            "  Join [LEFT ON a.x = b.x]",
-            "    Scan a",
-            "    Scan b",
+            "Project [public.b.x AS x, public.b.y AS y, public.b.b_only AS b_only]",
+            "  Join [LEFT ON public.a.x = public.b.x]",
+            "    Scan public.a",
+            "    Scan public.b",
         ]
         .join("\n")
     );
@@ -422,12 +425,12 @@ fn chained_using_same_column_binds_to_leftmost_merged_column() {
     assert_eq!(
         format!("{}", lowered.plan),
         [
-            "Project [a.x AS x, a.a_only AS a_only, b.b_only AS b_only, k.k_only AS k_only]",
-            "  Join [INNER ON a.x = k.x]",
-            "    Join [LEFT ON a.x = b.x]",
-            "      Scan a",
-            "      Scan b",
-            "    Scan k",
+            "Project [public.a.x AS x, a.a_only AS a_only, b.b_only AS b_only, k.k_only AS k_only]",
+            "  Join [INNER ON public.a.x = public.k.x]",
+            "    Join [LEFT ON public.a.x = public.b.x]",
+            "      Scan public.a",
+            "      Scan public.b",
+            "    Scan public.k",
         ]
         .join("\n")
     );
@@ -448,12 +451,12 @@ fn chained_using_different_columns_orders_star_recursively() {
     assert_eq!(
         format!("{}", lowered.plan),
         [
-            "Project [a.y AS y, a.z AS z, a.x AS x, a.a_only AS a_only, d.d_only AS d_only, c.c_only AS c_only]",
-            "  Join [INNER ON (a.y = c.y) AND (a.z = c.z)]",
-            "    Join [INNER ON a.x = d.x]",
-            "      Scan a",
-            "      Scan d",
-            "    Scan c",
+            "Project [public.a.y AS y, public.a.z AS z, public.a.x AS x, public.a.a_only AS a_only, public.d.d_only AS d_only, public.c.c_only AS c_only]",
+            "  Join [INNER ON (public.a.y = public.c.y) AND (public.a.z = public.c.z)]",
+            "    Join [INNER ON public.a.x = public.d.x]",
+            "      Scan public.a",
+            "      Scan public.d",
+            "    Scan public.c",
         ]
         .join("\n")
     );
@@ -477,12 +480,12 @@ fn mixed_on_then_using_resolves_column_from_right_side_of_earlier_join() {
     assert_eq!(
         format!("{}", lowered.plan),
         [
-            "Project [t2.val AS val, t1.id AS id, t1.t1_only AS t1_only, t2.a_id AS a_id, t3.t3_only AS t3_only]",
-            "  Join [LEFT ON t2.val = t3.val]",
+            "Project [public.t2.val AS val, public.t1.id AS id, public.t1.t1_only AS t1_only, public.t2.a_id AS a_id, public.t3.t3_only AS t3_only]",
+            "  Join [LEFT ON public.t2.val = public.t3.val]",
             "    Join [LEFT ON t1.id = t2.a_id]",
-            "      Scan t1",
-            "      Scan t2",
-            "    Scan t3",
+            "      Scan public.t1",
+            "      Scan public.t2",
+            "    Scan public.t3",
         ]
         .join("\n")
     );
@@ -505,11 +508,11 @@ fn using_then_on_resolves_when_unique_and_rejects_when_ambiguous() {
         format!("{}", resolved.plan),
         [
             "Project [a.x AS x, c.c_only AS c_only]",
-            "  Join [INNER ON a.x = c.y]",
-            "    Join [INNER ON a.x = d.x]",
-            "      Scan a",
-            "      Scan d",
-            "    Scan c",
+            "  Join [INNER ON public.a.x = c.y]",
+            "    Join [INNER ON public.a.x = public.d.x]",
+            "      Scan public.a",
+            "      Scan public.d",
+            "    Scan public.c",
         ]
         .join("\n")
     );
@@ -528,10 +531,10 @@ fn using_alias_exposes_merged_columns_without_duplicating_star() {
     assert_eq!(
         format!("{}", refs.plan),
         [
-            "Project [a.x AS jx, a.x AS ax, b.x AS bx, a.x AS x]",
-            "  Join [LEFT ON a.x = b.x]",
-            "    Scan a",
-            "    Scan b",
+            "Project [public.a.x AS jx, a.x AS ax, b.x AS bx, public.a.x AS x]",
+            "  Join [LEFT ON public.a.x = public.b.x]",
+            "    Scan public.a",
+            "    Scan public.b",
         ]
         .join("\n")
     );
@@ -549,10 +552,10 @@ fn using_alias_exposes_merged_columns_without_duplicating_star() {
     assert_eq!(
         format!("{}", alias_star.plan),
         [
-            "Project [a.y AS y, a.x AS x]",
-            "  Join [INNER ON (a.y = b.y) AND (a.x = b.x)]",
-            "    Scan a",
-            "    Scan b",
+            "Project [public.a.y AS y, public.a.x AS x]",
+            "  Join [INNER ON (public.a.y = public.b.y) AND (public.a.x = public.b.x)]",
+            "    Scan public.a",
+            "    Scan public.b",
         ]
         .join("\n")
     );
@@ -565,10 +568,10 @@ fn using_alias_exposes_merged_columns_without_duplicating_star() {
     assert_eq!(
         format!("{}", full_star.plan),
         [
-            "Project [a.x AS x, a.y AS y, a.z AS z, a.a_only AS a_only, b.b_only AS b_only]",
-            "  Join [INNER ON (a.x = b.x) AND (a.y = b.y)]",
-            "    Scan a",
-            "    Scan b",
+            "Project [public.a.x AS x, public.a.y AS y, public.a.z AS z, public.a.a_only AS a_only, public.b.b_only AS b_only]",
+            "  Join [INNER ON (public.a.x = public.b.x) AND (public.a.y = public.b.y)]",
+            "    Scan public.a",
+            "    Scan public.b",
         ]
         .join("\n")
     );
@@ -585,12 +588,12 @@ fn using_alias_works_in_where_group_by_aggregates_on_and_chained_using() {
     assert_eq!(
         format!("{}", agg.plan),
         [
-            "Project [a.x AS x, cnt AS cnt, total AS total]",
-            "  Aggregate [group_by: a.x; aggs: COUNT(a.x) AS cnt, SUM(a.x) AS total]",
-            "    Filter [a.x > 0]",
-            "      Join [LEFT ON a.x = b.x]",
-            "        Scan a",
-            "        Scan b",
+            "Project [public.a.x AS x, cnt AS cnt, total AS total]",
+            "  Aggregate [group_by: public.a.x; aggs: COUNT(public.a.x) AS cnt, SUM(public.a.x) AS total]",
+            "    Filter [public.a.x > 0]",
+            "      Join [LEFT ON public.a.x = public.b.x]",
+            "        Scan public.a",
+            "        Scan public.b",
         ]
         .join("\n")
     );
@@ -600,12 +603,12 @@ fn using_alias_works_in_where_group_by_aggregates_on_and_chained_using() {
     assert_eq!(
         format!("{}", on_clause.plan),
         [
-            "Project [a.x AS x, k.k_only AS k_only]",
-            "  Join [INNER ON a.x = k.x]",
-            "    Join [INNER ON a.x = d.x]",
-            "      Scan a",
-            "      Scan d",
-            "    Scan k",
+            "Project [public.a.x AS x, k.k_only AS k_only]",
+            "  Join [INNER ON public.a.x = k.x]",
+            "    Join [INNER ON public.a.x = public.d.x]",
+            "      Scan public.a",
+            "      Scan public.d",
+            "    Scan public.k",
         ]
         .join("\n")
     );
@@ -615,12 +618,12 @@ fn using_alias_works_in_where_group_by_aggregates_on_and_chained_using() {
     assert_eq!(
         format!("{}", chained_star.plan),
         [
-            "Project [a.x AS x]",
-            "  Join [INNER ON a.x = k.x]",
-            "    Join [LEFT ON a.x = b.x]",
-            "      Scan a",
-            "      Scan b",
-            "    Scan k",
+            "Project [public.a.x AS x]",
+            "  Join [INNER ON public.a.x = public.k.x]",
+            "    Join [LEFT ON public.a.x = public.b.x]",
+            "      Scan public.a",
+            "      Scan public.b",
+            "    Scan public.k",
         ]
         .join("\n")
     );
@@ -628,7 +631,7 @@ fn using_alias_works_in_where_group_by_aggregates_on_and_chained_using() {
 
 #[test]
 fn using_alias_rejects_non_using_columns_and_duplicate_table_scopes() {
-    let expected_col = ColumnRef::qualified(TableName::new("j"), ColumnName::new("a_only"));
+    let expected_col = ColumnRef::qualified(RelationName::new("j"), ColumnName::new("a_only"));
     let non_using_cases = [
         "SELECT j.a_only FROM a JOIN b USING (x) AS j",
         "SELECT j.x FROM a JOIN b USING (x) AS j WHERE j.a_only > 0",
@@ -653,7 +656,7 @@ fn using_alias_rejects_non_using_columns_and_duplicate_table_scopes() {
         let span = assert_ir_err(
             JOIN_SCHEMA_TOML,
             sql,
-            &IrError::DuplicateTableScope(TableName::new(alias)),
+            &IrError::DuplicateTableScope(TableQualifier::unqualified(RelationName::new(alias))),
         );
         assert_eq!(&sql[span.offset..span.offset + span.len], alias, "`{sql}`");
         let needle = format!("AS {alias}");
@@ -673,8 +676,8 @@ fn self_join_and_ctes_with_join_using() {
         [
             "Project [a.order_id AS order_id, a.amount AS left_amount, b.amount AS right_amount]",
             "  Join [INNER ON a.order_id = b.order_id]",
-            "    Scan orders AS a",
-            "    Scan orders AS b",
+            "    Scan public.orders AS a",
+            "    Scan public.orders AS b",
         ]
         .join("\n")
     );
@@ -690,8 +693,8 @@ fn self_join_and_ctes_with_join_using() {
             "  Join [INNER ON oa.order_id = o.order_id]",
             "    Rename AS oa",
             "      Project [order_id AS order_id, amount AS left_amount]",
-            "        Scan orders",
-            "    Scan orders AS o",
+            "        Scan public.orders",
+            "    Scan public.orders AS o",
         ]
         .join("\n")
     );
@@ -705,10 +708,10 @@ fn self_join_and_ctes_with_join_using() {
         [
             "Project [o.order_id AS order_id, o.customer_id AS customer_id, o.amount AS amount, ob.right_customer AS right_customer]",
             "  Join [INNER ON o.order_id = ob.order_id]",
-            "    Scan orders AS o",
+            "    Scan public.orders AS o",
             "    Rename AS ob",
             "      Project [order_id AS order_id, customer_id AS right_customer]",
-            "        Scan orders",
+            "        Scan public.orders",
         ]
         .join("\n")
     );
@@ -728,10 +731,10 @@ fn cte_on_both_sides_and_quoted_case_sensitive_using_identifiers() {
             "  Join [INNER ON oa.order_id = ob.order_id]",
             "    Rename AS oa",
             "      Project [order_id AS order_id, amount AS amount]",
-            "        Scan orders",
+            "        Scan public.orders",
             "    Rename AS ob",
             "      Project [order_id AS order_id, customer_id AS customer_id]",
-            "        Scan orders",
+            "        Scan public.orders",
         ]
         .join("\n")
     );
@@ -743,10 +746,10 @@ fn cte_on_both_sides_and_quoted_case_sensitive_using_identifiers() {
     assert_eq!(
         format!("{}", quoted.plan),
         [
-            "Project [left_items.Id AS Id, left_items.left_val AS left_val, right_items.right_val AS right_val]",
-            "  Join [INNER ON left_items.Id = right_items.Id]",
-            "    Scan left_items",
-            "    Scan right_items",
+            "Project [public.left_items.Id AS Id, public.left_items.left_val AS left_val, public.right_items.right_val AS right_val]",
+            "  Join [INNER ON public.left_items.Id = public.right_items.Id]",
+            "    Scan public.left_items",
+            "    Scan public.right_items",
         ]
         .join("\n")
     );
@@ -772,11 +775,11 @@ fn cte_on_both_sides_and_quoted_case_sensitive_using_identifiers() {
 #[test]
 fn group_by_accepts_interchangeable_merged_left_and_alias_columns() {
     let expected_plan = [
-        "Project [a.x AS x, cnt AS cnt]",
-        "  Aggregate [group_by: a.x; aggs: COUNT(*) AS cnt]",
-        "    Join [LEFT ON a.x = b.x]",
-        "      Scan a",
-        "      Scan b",
+        "Project [public.a.x AS x, cnt AS cnt]",
+        "  Aggregate [group_by: public.a.x; aggs: COUNT(*) AS cnt]",
+        "    Join [LEFT ON public.a.x = public.b.x]",
+        "      Scan public.a",
+        "      Scan public.b",
     ]
     .join("\n");
     let expected_schema = vec![("x", SqlType::Int, false), ("cnt", SqlType::Int, false)];
@@ -799,10 +802,10 @@ fn group_by_accepts_interchangeable_merged_left_and_alias_columns() {
         format!("{}", aggs.plan),
         [
             "Project [c AS c, s AS s]",
-            "  Aggregate [aggs: COUNT(a.x) AS c, SUM(a.x) AS s]",
-            "    Join [LEFT ON a.x = b.x]",
-            "      Scan a",
-            "      Scan b",
+            "  Aggregate [aggs: COUNT(public.a.x) AS c, SUM(public.a.x) AS s]",
+            "    Join [LEFT ON public.a.x = public.b.x]",
+            "      Scan public.a",
+            "      Scan public.b",
         ]
         .join("\n")
     );
@@ -846,10 +849,10 @@ fn typed_temporal_expressions_and_casts_on_merged_columns() {
         format!("{}", eq.plan),
         [
             "Project [ta.id AS id]",
-            "  Filter [ta.event_day = DATE '2026-11-01']",
-            "    Join [INNER ON ta.event_day = tb.event_day]",
-            "      Scan ta",
-            "      Scan tb",
+            "  Filter [public.ta.event_day = DATE '2026-11-01']",
+            "    Join [INNER ON public.ta.event_day = public.tb.event_day]",
+            "      Scan public.ta",
+            "      Scan public.tb",
         ]
         .join("\n")
     );
@@ -863,10 +866,10 @@ fn typed_temporal_expressions_and_casts_on_merged_columns() {
         format!("{}", between.plan),
         [
             "Project [ta.id AS id]",
-            "  Filter [(ta.event_day >= DATE '2026-11-01') AND (ta.event_day <= DATE '2026-11-08')]",
-            "    Join [INNER ON ta.event_day = tb.event_day]",
-            "      Scan ta",
-            "      Scan tb",
+            "  Filter [(public.ta.event_day >= DATE '2026-11-01') AND (public.ta.event_day <= DATE '2026-11-08')]",
+            "    Join [INNER ON public.ta.event_day = public.tb.event_day]",
+            "      Scan public.ta",
+            "      Scan public.tb",
         ]
         .join("\n")
     );
@@ -880,10 +883,10 @@ fn typed_temporal_expressions_and_casts_on_merged_columns() {
         format!("{}", range.plan),
         [
             "Project [ta.id AS id]",
-            "  Filter [(ta.event_day >= DATE '2026-11-01') AND (ta.event_day < DATE '2026-11-08')]",
-            "    Join [INNER ON ta.event_day = tb.event_day]",
-            "      Scan ta",
-            "      Scan tb",
+            "  Filter [(public.ta.event_day >= DATE '2026-11-01') AND (public.ta.event_day < DATE '2026-11-08')]",
+            "    Join [INNER ON public.ta.event_day = public.tb.event_day]",
+            "      Scan public.ta",
+            "      Scan public.tb",
         ]
         .join("\n")
     );
@@ -898,10 +901,10 @@ fn same_type_cast_succeeds_and_invalid_cast_fails_on_merged_column() {
     assert_eq!(
         format!("{}", noop_cast.plan),
         [
-            "Project [ta.event_day AS d]",
-            "  Join [INNER ON ta.event_day = tb.event_day]",
-            "    Scan ta",
-            "    Scan tb",
+            "Project [public.ta.event_day AS d]",
+            "  Join [INNER ON public.ta.event_day = public.tb.event_day]",
+            "    Scan public.ta",
+            "    Scan public.tb",
         ]
         .join("\n")
     );
@@ -1035,7 +1038,7 @@ fn unknown_tables_unmerged_duplicates_and_type_mismatches() {
         let span = assert_ir_err(
             JOIN_SCHEMA_TOML,
             unknown_sql,
-            &IrError::UnknownTable(TableName::new("ghost")),
+            &IrError::UnknownTable(TableName::public("ghost").qualifier()),
         );
         assert_eq!(&unknown_sql[span.offset..span.offset + span.len], "ghost", "`{unknown_sql}`");
     }

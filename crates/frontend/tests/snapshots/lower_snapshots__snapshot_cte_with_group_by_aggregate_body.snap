@@ -7,10 +7,10 @@ WITH totals AS (SELECT order_id, SUM(amount) AS total, COUNT(*) AS cnt FROM paym
 
 Project [o.order_id AS order_id, t.total AS total, t.cnt AS cnt]
   Join [LEFT ON o.order_id = t.order_id]
-    Scan orders AS o
+    Scan public.orders AS o
     Rename AS t
       Project [order_id AS order_id, total AS total, cnt AS cnt]
         Aggregate [group_by: order_id; aggs: SUM(amount) AS total, COUNT(*) AS cnt]
-          Scan payments
+          Scan public.payments
 
 [("order_id", Int, false), ("total", Int, true), ("cnt", Int, true)]

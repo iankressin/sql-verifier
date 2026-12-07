@@ -7,9 +7,9 @@ WITH open_orders AS (SELECT order_id, customer_id, note, NULL AS memo FROM order
 
 Project [c.name AS name, oo.order_id AS order_id, oo.note AS note, oo.memo AS memo]
   Join [LEFT ON c.customer_id = oo.customer_id]
-    Scan customers AS c
+    Scan public.customers AS c
     Rename AS oo
       Project [order_id AS order_id, customer_id AS customer_id, note AS note, NULL AS memo]
-        Scan orders
+        Scan public.orders
 
 [("name", Text, false), ("order_id", Int, true), ("note", Text, true), ("memo", Text, true)]

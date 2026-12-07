@@ -12,6 +12,6 @@ Project [order_id AS order_id, customer_id AS customer_id]
         Rename AS big
           Project [order_id AS order_id, customer_id AS customer_id, amount AS amount]
             Filter [amount > 100]
-              Scan orders
+              Scan public.orders
 
 [("order_id", Int, false), ("customer_id", Int, true)]
