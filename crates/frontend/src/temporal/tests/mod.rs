@@ -77,7 +77,7 @@ impl ZoneSession {
 
     fn settings(self) -> SessionSettings {
         let time_zone = SessionTimeZone::from_setting(self.setting()).expect("a known zone");
-        SessionSettings { time_zone, date_order: DateOrder::Mdy }
+        SessionSettings { time_zone, date_order: DateOrder::Mdy, ..SessionSettings::default() }
     }
 }
 
@@ -89,7 +89,7 @@ impl Session {
             Self::PacificYmd => (-28_800, DateOrder::Ymd),
         };
         let time_zone = SessionTimeZone::Fixed(UtcOffset::from_seconds_east(seconds_east));
-        SessionSettings { time_zone, date_order }
+        SessionSettings { time_zone, date_order, ..SessionSettings::default() }
     }
 }
 
@@ -228,6 +228,7 @@ fn named_session(zone: &str) -> SessionSettings {
     SessionSettings {
         time_zone: SessionTimeZone::Named(zone.to_owned()),
         date_order: DateOrder::Mdy,
+        ..SessionSettings::default()
     }
 }
 

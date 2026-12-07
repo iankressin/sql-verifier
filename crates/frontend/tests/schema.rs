@@ -433,6 +433,7 @@ fn session_reads_time_zone_and_date_order_settings() {
         &SessionSettings {
             time_zone: SessionTimeZone::Fixed(UtcOffset::UTC),
             date_order: DateOrder::Dmy,
+            ..SessionSettings::default()
         }
     );
 

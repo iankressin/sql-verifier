@@ -97,7 +97,7 @@ struct RawSession {
 
 impl From<RawSession> for SessionSettings {
     fn from(RawSession { time_zone, date_order }: RawSession) -> Self {
-        Self { time_zone, date_order }
+        Self { time_zone, date_order, ..Self::default() }
     }
 }
 

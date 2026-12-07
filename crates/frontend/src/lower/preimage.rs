@@ -451,6 +451,7 @@ mod tests {
         SessionSettings {
             time_zone: SessionTimeZone::Named(zone.into()),
             date_order: DateOrder::Mdy,
+            ..SessionSettings::default()
         }
     }
 
@@ -678,6 +679,7 @@ mod tests {
         let fixed = SessionSettings {
             time_zone: SessionTimeZone::Fixed(crate::temporal::UtcOffset::from_seconds_east(3600)),
             date_order: DateOrder::Mdy,
+            ..SessionSettings::default()
         };
         let sessions = std::iter::once(fixed).chain(FIXED_POSIX_ZONES.map(session));
         let columns = [TemporalType::Date, TemporalType::Timestamp];

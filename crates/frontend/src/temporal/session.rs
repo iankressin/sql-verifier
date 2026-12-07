@@ -1,16 +1,27 @@
 use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
-use sqlws_ir::{Date, SqlType, Timestamp};
+use sqlws_ir::{Catalog, Date, IrError, SchemaName, SqlType, TableName, TableQualifier, Timestamp};
 
 use super::TemporalError;
 use super::numbers::integral_f64_to_i64;
 use super::rules::ZoneRules;
 use super::zones;
 
-/// `PostgreSQL` session settings that change how date/time literals are read.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// `PostgreSQL` session settings that affect literal parsing and unqualified table resolution.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSettings {
     pub time_zone: SessionTimeZone,
     pub date_order: DateOrder,
+    pub search_path: Vec<SchemaName>,
+}
+
+impl Default for SessionSettings {
+    fn default() -> Self {
+        Self {
+            time_zone: SessionTimeZone::default(),
+            date_order: DateOrder::default(),
+            search_path: vec![SchemaName::public()],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,6 +70,29 @@ impl UtcOffset {
 }
 
 impl SessionSettings {
+    // PostgreSQL looks up schema-qualified names directly and searches `search_path` in order
+    // for unqualified names, skipping schemas that do not hold the table.
+    pub(crate) fn resolve_table(
+        &self,
+        catalog: &Catalog,
+        qualifier: &TableQualifier,
+    ) -> Result<TableName, IrError> {
+        if let Some(schema) = qualifier.schema() {
+            let table = TableName::new(schema.clone(), qualifier.name().clone());
+            return catalog
+                .table(&table)
+                .map(|_| table)
+                .ok_or_else(|| IrError::UnknownTable(qualifier.clone()));
+        }
+        for schema in &self.search_path {
+            let candidate = TableName::new(schema.clone(), qualifier.name().clone());
+            if catalog.table(&candidate).is_some() {
+                return Ok(candidate);
+            }
+        }
+        Err(IrError::UnknownTable(qualifier.clone()))
+    }
+
     pub(crate) fn local_to_instant(&self, local: Timestamp) -> Result<Timestamp, TemporalError> {
         if !local.is_finite() {
             return Ok(local);
