@@ -246,6 +246,22 @@ fn snapshot_santiago_midnight_transitions() {
 }
 
 #[test]
+fn snapshot_posix_zone_a_week_west_of_utc() {
+    insta::assert_snapshot!(where_cases(
+        "UTC+167",
+        &[
+            "event_day = TIMESTAMPTZ '2026-01-07 23:00+00'",
+            "event_day < TIMESTAMPTZ '2026-01-07 23:00+00'",
+            "event_day >= TIMESTAMPTZ '2026-01-07 22:59+00'",
+            "event_day > TIMESTAMPTZ '2026-01-07 23:00+00'",
+            "local_ts = TIMESTAMPTZ '2026-01-07 23:00+00'",
+            "instant = DATE '2026-01-01'",
+            "instant = TIMESTAMP '2026-01-01 12:00'",
+        ],
+    ));
+}
+
+#[test]
 fn snapshot_dublin_negative_dst() {
     insta::assert_snapshot!(where_cases(
         "Europe/Dublin",

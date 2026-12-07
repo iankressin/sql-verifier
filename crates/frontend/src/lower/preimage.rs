@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use sqlws_ir::temporal::MICROS_PER_DAY;
 use sqlws_ir::{BinaryOp, Date, ScalarExpression, Timestamp};
 
-use crate::temporal::{SessionSettings, SessionTimeZone, TemporalError, ZoneRules};
+use crate::temporal::{SessionSettings, TemporalError, ZoneRules};
 
 use super::compare::ComparisonOp;
 use super::temporal::{TemporalType, TemporalValue};
@@ -49,19 +49,21 @@ struct Piece {
 }
 
 impl Preimage {
-    /// The exact preimage when the session zone is a named zone: its offset changes, so converting
-    /// the column is not a shift and comparing the column with the shifted `instant` can be wrong.
-    /// `None` for fixed-offset zones, infinite instants and instants far from any transition,
-    /// where the shifted comparison is exact.
+    /// The exact preimage when the session zone's offset changes, so converting the column is not
+    /// a shift and comparing the column with the shifted `instant` can be wrong. `None` for
+    /// fixed-offset rules (including a zone name such as `UTC+167` that resolves to one),
+    /// infinite instants and instants far from any transition, where the shifted comparison is
+    /// exact.
     pub(super) fn of_zone_conversion(
         column: TemporalType,
         op: ComparisonOp,
         instant: Timestamp,
         session: &SessionSettings,
     ) -> Result<Option<Self>, TemporalError> {
-        match &session.time_zone {
-            SessionTimeZone::Fixed(_) => return Ok(None),
-            SessionTimeZone::Named(_) => {}
+        let rules = session.zone_rules()?;
+        match rules {
+            ZoneRules::Fixed(_) => return Ok(None),
+            ZoneRules::Named(_) => {}
         }
         if !instant.is_finite() {
             return Ok(None);
@@ -69,9 +71,7 @@ impl Preimage {
         let domain = Domain { ty: column };
         let intervals = match column {
             TemporalType::Date => Some(date_preimage(op, instant, session)?),
-            TemporalType::Timestamp => {
-                timestamp_preimage(op, instant.micros(), &session.zone_rules()?)?
-            }
+            TemporalType::Timestamp => timestamp_preimage(op, instant.micros(), &rules)?,
             TemporalType::TimestampTz => None,
         };
         Ok(intervals.map(|intervals| Self { domain, intervals: merge(intervals) }))
@@ -445,6 +445,8 @@ mod tests {
         ComparisonOp::Gte,
     ];
     const MICROS_PER_MINUTE: i64 = 60 * MICROS_PER_SECOND;
+    const MICROS_PER_HOUR: i64 = 60 * MICROS_PER_MINUTE;
+    const FIXED_POSIX_ZONES: [&str; 4] = ["UTC+167", "UTC-167", "UTC+167:59:60", "UTC+05"];
 
     fn session(zone: &str) -> SessionSettings {
         SessionSettings {
@@ -535,7 +537,8 @@ mod tests {
             Timestamp::from_micros(x - 4 * MICROS_PER_DAY).expect("finite"),
             Timestamp::from_micros(x + 4 * MICROS_PER_DAY).expect("finite"),
         );
-        let mut edges = vec![x, x - 16 * 60 * MICROS_PER_MINUTE, x + 16 * 60 * MICROS_PER_MINUTE];
+        let local_instant = rules.instant_to_local(instant).expect("local").micros();
+        let mut edges = vec![x, local_instant, x - 26 * MICROS_PER_HOUR, x + 26 * MICROS_PER_HOUR];
         for (transition, before, after) in near {
             edges.extend([transition + before, transition + after, transition + MICROS_PER_DAY]);
             edges.extend([x + before, x + after]);
@@ -554,7 +557,7 @@ mod tests {
     fn probed_dates(instant: Timestamp) -> Vec<TemporalValue> {
         let day = instant.date().expect("date").days();
         let mut dates: Vec<Date> =
-            (day - 4..=day + 4).map(|days| Date::from_days(days).expect("date")).collect();
+            (day - 9..=day + 9).map(|days| Date::from_days(days).expect("date")).collect();
         dates.extend([Date::NEG_INFINITY, Date::MIN, Date::MAX, Date::INFINITY]);
         dates.into_iter().map(TemporalValue::Date).collect()
     }
@@ -638,15 +641,45 @@ mod tests {
     }
 
     #[test]
+    fn zone_names_with_one_offset_compare_through_the_shift() {
+        let midnight = utc(2026, 1, 1);
+        let after = |micros: i64| midnight.checked_add_micros(micros).expect("finite");
+        let week_later = 6 * MICROS_PER_DAY + 23 * MICROS_PER_HOUR;
+        let instants = [
+            midnight,
+            after(week_later),
+            after(week_later + 1),
+            after(week_later - MICROS_PER_HOUR),
+        ];
+        for zone in FIXED_POSIX_ZONES {
+            for instant in instants {
+                assert_conversions_match(&session(zone), instant);
+            }
+        }
+    }
+
+    fn assert_conversions_match(session: &SessionSettings, instant: Timestamp) {
+        let rules = session.zone_rules().expect("known zone");
+        let ordering =
+            |value: TemporalValue| value.cmp_as_instant(instant, session).expect("comparable");
+        let dates = probed_dates(instant);
+        assert_lowering_matches(session, TemporalType::Date, instant, &dates, ordering);
+        let locals = probed_locals(&rules, instant);
+        assert_lowering_matches(session, TemporalType::Timestamp, instant, &locals, ordering);
+    }
+
+    #[test]
     fn fixed_offset_sessions_keep_the_shifted_comparison() {
         let fixed = SessionSettings {
             time_zone: SessionTimeZone::Fixed(crate::temporal::UtcOffset::from_seconds_east(3600)),
             date_order: DateOrder::Mdy,
         };
-        for op in OPS {
-            for ty in [TemporalType::Date, TemporalType::Timestamp] {
-                let preimage = Preimage::of_zone_conversion(ty, op, utc(2026, 3, 8), &fixed);
-                assert_eq!(preimage, Ok(None));
+        let sessions = std::iter::once(fixed).chain(FIXED_POSIX_ZONES.map(session));
+        let columns = [TemporalType::Date, TemporalType::Timestamp];
+        for session in sessions {
+            for (op, ty) in OPS.into_iter().flat_map(|op| columns.map(|ty| (op, ty))) {
+                let preimage = Preimage::of_zone_conversion(ty, op, utc(2026, 3, 8), &session);
+                assert_eq!(preimage, Ok(None), "{:?}", session.time_zone);
             }
         }
     }
