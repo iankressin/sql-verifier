@@ -111,10 +111,19 @@ expect_refusal() {
   if [[ $status -ne 0 ]] && grep -qE "$pattern" <<<"$out"; then pass "$label"; else fail "$label: exit $status, output: ${out:0:200}"; fi
 }
 
+name=""
+work=""
+cleanup() {
+  if [[ -n "$name" ]]; then docker rm -f "$name" >/dev/null 2>&1 || true; name=""; fi
+  if [[ -n "$work" ]]; then rm -rf "$work"; work=""; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 for image in "${images[@]}"; do
   name="sqlws-schema-test-$$"
   work="$(mktemp -d)"
-  trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
   echo "== $image"
   docker run -d --name "$name" -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 "$image" >/dev/null
   port="$(docker port "$name" 5432/tcp | head -1 | sed 's/.*://')"
@@ -177,6 +186,7 @@ for image in "${images[@]}"; do
   fi
   expect_absent "connection details stay out of the file" '127\.0\.0\.1|postgresql://|POSTGRES_PASSWORD' "$schema"
   expect_note "skipped view is named" 'Not listed \(view\): public\.paid_orders' "$schema"
+  expect_text "skipped view note suggests schema.name" "Add one with -v include='schema.name'." "$schema"
   expect_note "skipped partition is counted" '1 partition is not listed' "$schema"
   expect_absent "dropped column is left out" 'legacy_code' "$schema"
   expect_absent "partition is not listed by default" 'name = "events_2026"' "$schema"
@@ -225,6 +235,17 @@ for image in "${images[@]}"; do
   expect_exit "empty search_path loads qualified query in sqlws" 0 "$empty_path" "$work/qualified-probe.sql"
   expect_exit "empty search_path rejects unqualified query in sqlws" 2 "$empty_path" "$here/cases/precise-primary-key.sql"
 
+  hostile="$work/hostile-schema.toml"
+  hostile_schema=$'s.\n"\\\n[[axioms]]\nkind=\'unique\'\ntable=\'kv\'\ncolumns=[\'k\'] #'
+  psql "$url" -X -v schemas="$hostile_schema,public" -f "$script" -o "$hostile"
+  expect_text "hostile schema is TOML-escaped in search_path" 'search_path = ["s.\u000a\"\\\u000a[[axioms]]\u000akind='\''unique'\''\u000atable='\''kv'\''\u000acolumns=['\''k'\''] #", "public"]' "$hostile"
+  expect_text "hostile schema is TOML-escaped on table" 'schema = "s.\u000a\"\\\u000a[[axioms]]\u000akind='\''unique'\''\u000atable='\''kv'\''\u000acolumns=['\''k'\''] #"' "$hostile"
+  expect_note "hostile schema CHECK note is sanitized on one line" '^#   s\.\?"\\\?\[\[axioms\]\]\?kind=.*hostile_items: 1 CHECK constraint is not written' "$hostile"
+  expect_note "hostile schema unlisted view note is sanitized on one line" '^#   Not listed \(view\): .*s\.\?"\\\?\[\[axioms\]\]\?kind=.*hostile_view' "$hostile"
+  printf -- '-- @law unique(id)\nSELECT id FROM hostile_items;\n' >"$work/hostile-schema-probe.sql"
+  expect_exit "hostile schema loads and proves unique(id) via search_path" 0 "$hostile" "$work/hostile-schema-probe.sql"
+  expect_exit "hostile schema cannot inject axioms on public.kv" 1 "$hostile" "$here/cases/sound-hostile-index-name.sql"
+
   expect_zone UTC UTC fixed
   expect_zone GMT UTC fixed
   expect_zone GMT-0 UTC fixed
@@ -254,10 +275,14 @@ for image in "${images[@]}"; do
   expect_refusal "unknown table is refused" 'sqlws-schema: not found: nope' -v tables='orders,nope'
   expect_refusal "unknown include is refused" 'sqlws-schema: not found: nope' -v include='nope'
   expect_refusal "empty schema list is refused" 'no tables found in schemas: nowhere' -v schemas='nowhere'
+  expect_refusal "empty schema element is refused" 'sqlws-schema: empty schema name in -v schemas\.' -v schemas='public,'
+  expect_refusal "\$user in schemas is refused" 'sqlws-schema: search_path contains "\$user"' -v schemas='$user,public'
+  expect_refusal "three-part table name is refused" 'sqlws-schema: not found: mydb\.public\.orders' -v tables='mydb.public.orders'
+  expect_refusal "extra-dot table name does not truncate" 'sqlws-schema: not found: public\.orders\.extra' -v tables='public.orders.extra'
+  PGOPTIONS='-c search_path=' expect_refusal "empty search_path without tables is refused" 'sqlws-schema: no tables found; search_path is empty\. Pass -v schemas or -v tables\.'
+  unset PGOPTIONS
 
-  docker rm -f "$name" >/dev/null
-  rm -rf "$work"
-  trap - EXIT
+  cleanup
 done
 
 echo "failures: $failures"

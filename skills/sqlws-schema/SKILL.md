@@ -70,6 +70,6 @@ If the user knows an invariant the database does not enforce and wants sqlws to 
 
 ## Limits
 
-PostgreSQL only, tested on 14, 16 and 18. `CHECK` constraints have no sqlws axiom. A table name that contains a dot or a comma cannot be passed in `tables` or `include`.
+PostgreSQL only, tested on 14, 16 and 18. `CHECK` constraints have no sqlws axiom. A table or schema name containing a comma cannot be passed in `schemas`, `tables` or `include`, nor can a dotted schema name in `schema.table` (or an unqualified dotted table name) in `tables` or `include`.
 
 After changing `introspect.sql`, run `bash tests/run.sh` (needs Docker): it loads a database of traps and checks sqlws verdicts against real rows.

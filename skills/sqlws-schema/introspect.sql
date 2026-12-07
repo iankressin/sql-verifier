@@ -32,7 +32,7 @@ requested AS (
     r.raw,
     r.replaces_default,
     CASE WHEN position('.' IN r.raw) > 0 THEN split_part(r.raw, '.', 1) END AS nsp,
-    CASE WHEN position('.' IN r.raw) > 0 THEN split_part(r.raw, '.', 2) ELSE r.raw END AS rel
+    CASE WHEN position('.' IN r.raw) > 0 THEN substring(r.raw FROM position('.' IN r.raw) + 1) ELSE r.raw END AS rel
   FROM (
     SELECT btrim(t) AS raw, true AS replaces_default
     FROM unnest(string_to_array(nullif(:'tables', ''), ',')) AS t
@@ -89,11 +89,21 @@ picked AS (
   SELECT oid, nsp, rel FROM by_default WHERE (SELECT yes FROM uses_default)
 ),
 problem AS (
+  SELECT 'empty schema name in -v schemas.' AS text
+  WHERE EXISTS (SELECT 1 FROM want w, unnest(w.schemas) AS s WHERE s = '')
+  UNION ALL
+  SELECT 'search_path contains "$user", which sqlws does not support; pass concrete schema names with -v schemas.'
+  WHERE EXISTS (SELECT 1 FROM want w, unnest(w.schemas) AS s WHERE s = '$user')
+  UNION ALL
   SELECT 'not found: ' || string_agg(raw, ', ' ORDER BY raw)
-    || '. Names are case-sensitive and must match the catalog (see \dt).' AS text
+    || '. Names are case-sensitive and must match the catalog (see \dt).'
   FROM resolved WHERE oid IS NULL HAVING count(*) > 0
   UNION ALL
-  SELECT 'no tables found in schemas: ' || array_to_string((SELECT schemas FROM want), ', ')
+  SELECT CASE
+    WHEN cardinality((SELECT schemas FROM want)) = 0
+      THEN 'no tables found; search_path is empty. Pass -v schemas or -v tables.'
+    ELSE 'no tables found in schemas: ' || array_to_string((SELECT schemas FROM want), ', ')
+  END
   WHERE NOT EXISTS (SELECT 1 FROM picked)
 ),
 unlisted AS (
@@ -101,7 +111,7 @@ unlisted AS (
     CASE
       WHEN u.kind = 'partition' THEN format('#   %s partition%s not listed. The parent table holds their rows.',
         count(*), CASE WHEN count(*) = 1 THEN ' is' ELSE 's are' END)
-      ELSE format('#   Not listed (%s): %s%s. Add one with -v include=''name''.',
+      ELSE format('#   Not listed (%s): %s%s. Add one with -v include=''schema.name''.',
         u.kind,
         string_agg(u.nsp || '.' || u.rel, ', ' ORDER BY u.nsp COLLATE "C", u.rel COLLATE "C") FILTER (WHERE u.nth <= 10),
         CASE WHEN count(*) > 10 THEN format(' and %s more', count(*) - 10) ELSE '' END)
@@ -316,7 +326,7 @@ unique_block AS (
   SELECT
     min(q.nsp) AS nsp,
     min(q.rel) AS rel,
-    string_agg(q.name, ',' ORDER BY k.ord) AS sort_key,
+    string_agg(q.name_q, ',' ORDER BY k.ord) AS sort_key,
     format(E'[[axioms]]\nkind = "unique"\nschema = %s\ntable = %s\ncolumns = [%s]%s',
       min(q.nsp_q),
       min(q.rel_q),
@@ -376,7 +386,7 @@ fk_block AS (
   SELECT DISTINCT
     child_nsp AS nsp,
     child_rel AS rel,
-    child_col || '>' || parent_nsp || '.' || parent_rel || '.' || parent_col AS sort_key,
+    child_col_q || '>' || parent_nsp_q || '.' || parent_rel_q || '.' || parent_col_q AS sort_key,
     format(E'[[axioms]]\nkind = "foreign_key"\nchild_schema = %s\nchild_table = %s\nchild_column = %s\nparent_schema = %s\nparent_table = %s\nparent_column = %s',
       child_nsp_q, child_rel_q, child_col_q, parent_nsp_q, parent_rel_q, parent_col_q) AS block
   FROM fk_judged
@@ -480,6 +490,6 @@ block AS (
   UNION ALL SELECT 4, nsp, rel, sort_key, block FROM fk_block
   UNION ALL SELECT 5, '', '', '', block FROM notes_block
 )
-SELECT string_agg(block, E'\n\n' ORDER BY section, nsp COLLATE "C", rel COLLATE "C", sort_key COLLATE "C") FROM block;
+SELECT string_agg(block, E'\n\n' ORDER BY section, nsp COLLATE "C", rel COLLATE "C", sort_key COLLATE "C", block COLLATE "C") FROM block;
 
 ROLLBACK;

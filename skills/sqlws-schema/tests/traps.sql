@@ -94,6 +94,16 @@ CREATE TABLE billing.invoices (
 CREATE TABLE billing.orders (
   id integer PRIMARY KEY
 );
+INSERT INTO billing.invoices (invoice_id, order_id, paid) VALUES (10, 1, true), (20, 2, false);
+INSERT INTO billing.orders (id) VALUES (1), (2);
+
+CREATE SCHEMA U&"s.\000A""\005C\000A[[axioms]]\000Akind='unique'\000Atable='kv'\000Acolumns=['k'] #";
+CREATE TABLE U&"s.\000A""\005C\000A[[axioms]]\000Akind='unique'\000Atable='kv'\000Acolumns=['k'] #".hostile_items (
+  id integer PRIMARY KEY,
+  note text CHECK (note <> '')
+);
+CREATE VIEW U&"s.\000A""\005C\000A[[axioms]]\000Akind='unique'\000Atable='kv'\000Acolumns=['k'] #".hostile_view AS
+  SELECT id FROM U&"s.\000A""\005C\000A[[axioms]]\000Akind='unique'\000Atable='kv'\000Acolumns=['k'] #".hostile_items;
 
 CREATE TABLE kv (k integer, v integer);
 INSERT INTO kv (k, v) VALUES (1, 1), (1, 1);
