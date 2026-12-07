@@ -74,6 +74,14 @@ fn temporal_literal_strategy() -> BoxedStrategy<ScalarExpression> {
 }
 
 fn literal_strategy(ty: SqlType) -> BoxedStrategy<ScalarExpression> {
+    prop_oneof![
+        6 => value_literal_strategy(ty),
+        1 => Just(ScalarExpression::Literal(Literal::TypedNull(ty))),
+    ]
+    .boxed()
+}
+
+fn value_literal_strategy(ty: SqlType) -> BoxedStrategy<ScalarExpression> {
     match ty {
         SqlType::Int => (-2_i64..=2_i64)
             .prop_map(|value| ScalarExpression::Literal(Literal::Int(value)))

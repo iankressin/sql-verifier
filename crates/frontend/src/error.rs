@@ -1,6 +1,6 @@
-use sqlws_ir::{IrError, TableName};
+use sqlws_ir::{IrError, SqlType, TableName};
 
-use crate::lower::RangeError;
+use crate::lower::{CastType, RangeError};
 use crate::span::TextSpan;
 use crate::temporal::TemporalError;
 
@@ -61,6 +61,9 @@ pub enum FrontendError {
         span: Option<TextSpan>,
     },
 
+    #[error("cannot cast type {from} to {to}")]
+    InvalidCast { from: SqlType, to: CastType, span: Option<TextSpan> },
+
     #[error("{source}")]
     InvalidRange {
         #[source]
@@ -87,6 +90,7 @@ impl FrontendError {
             | Self::MissingAlias { span, .. }
             | Self::InvalidIntegerLiteral { span, .. }
             | Self::InvalidTemporalLiteral { span, .. }
+            | Self::InvalidCast { span, .. }
             | Self::InvalidRange { span, .. }
             | Self::Ir { span, .. } => *span,
             Self::UnknownDirective { span, .. }

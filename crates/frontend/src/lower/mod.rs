@@ -1,5 +1,6 @@
 mod aggregate;
 mod cast;
+mod cast_type;
 mod compare;
 mod containment;
 mod expr;
@@ -30,6 +31,7 @@ use self::aggregate::SelectAggregates;
 use self::expr::unwrap_nested;
 use self::from::TableScope;
 
+pub use self::cast_type::CastType;
 pub use self::range::{MalformedRangeDetail, RangeError, RangeType};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;

@@ -1,6 +1,6 @@
 use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, Date, JoinKind,
-    RelationalExpression, ScalarExpression, SqlType, TableName, Timestamp,
+    AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, Date, JoinKind, Literal,
+    ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName, Timestamp,
 };
 use z3::{Config, with_z3_config};
 
@@ -319,7 +319,7 @@ fn left_join_null_pads_temporal_right_columns_with_their_own_types() {
             kind: JoinKind::Left,
             left: Box::new(RelationalExpression::Scan { table: TableName::new("l"), alias: None }),
             right: Box::new(RelationalExpression::Scan { table: TableName::new("r"), alias: None }),
-            on: ScalarExpression::Literal(sqlws_ir::Literal::Bool(true)),
+            on: ScalarExpression::Literal(Literal::Bool(true)),
         };
         let out = encode_rel(&plan, &inputs, &TextDomain::from_plan(&plan)).expect("left join");
         let row = &out.rows[0];
@@ -327,5 +327,95 @@ fn left_join_null_pads_temporal_right_columns_with_their_own_types() {
         let right_types: Vec<SqlType> = row.vals[1..].iter().map(SymVal::sql_type).collect();
         assert_eq!(right_types, vec![SqlType::Date, SqlType::Timestamp, SqlType::TimestampTz]);
         assert!(row.vals[1..].iter().all(|val| eval_z3_bool(val.is_null())));
+    });
+}
+
+fn typed_null_item(ty: SqlType, alias: &str) -> ProjectionItem {
+    ProjectionItem {
+        expr: ScalarExpression::Literal(Literal::TypedNull(ty)),
+        alias: ColumnName::new(alias),
+    }
+}
+
+fn single_column_inputs(presences: &[bool]) -> SymInputs {
+    let rows = presences.iter().map(|&present| sym_row(present, vec![int_val(Some(7))])).collect();
+    let table = sym_table(vec![col_meta(Some("t"), "id", SqlType::Int)], rows);
+    SymInputs::from([(TableName::new("t"), table)])
+}
+
+fn scan_t() -> RelationalExpression {
+    RelationalExpression::Scan { table: TableName::new("t"), alias: None }
+}
+
+#[test]
+fn projected_typed_nulls_keep_their_types_and_untyped_null_defaults_to_text() {
+    with_z3_config(&Config::new(), || {
+        let typed = [
+            (SqlType::Int, "i"),
+            (SqlType::Bool, "b"),
+            (SqlType::Text, "s"),
+            (SqlType::Date, "d"),
+            (SqlType::Timestamp, "ts"),
+            (SqlType::TimestampTz, "tz"),
+        ];
+        let mut items: Vec<ProjectionItem> =
+            typed.iter().map(|&(ty, alias)| typed_null_item(ty, alias)).collect();
+        items.push(ProjectionItem {
+            expr: ScalarExpression::Literal(Literal::Null),
+            alias: ColumnName::new("untyped"),
+        });
+        let plan = RelationalExpression::Project { input: Box::new(scan_t()), items };
+        let mut expected_types: Vec<SqlType> = typed.iter().map(|&(ty, _)| ty).collect();
+        expected_types.push(SqlType::Text);
+
+        for presences in [&[][..], &[true, true, false][..]] {
+            let inputs = single_column_inputs(presences);
+            let out = encode_rel(&plan, &inputs, &TextDomain::from_plan(&plan)).expect("project");
+            let schema_types: Vec<SqlType> = out.schema.iter().map(|meta| meta.ty).collect();
+            assert_eq!(schema_types, expected_types);
+            assert!(out.schema.iter().all(|meta| meta.qualifier.is_none()));
+            assert_eq!(out.rows.len(), presences.len());
+            for row in &out.rows {
+                let row_types: Vec<SqlType> = row.vals.iter().map(SymVal::sql_type).collect();
+                assert_eq!(row_types, expected_types);
+                assert!(row.vals.iter().all(|val| eval_z3_bool(val.is_null())));
+            }
+        }
+    });
+}
+
+#[test]
+fn distinct_and_group_by_collapse_a_typed_null_column_into_one_row() {
+    with_z3_config(&Config::new(), || {
+        let project = RelationalExpression::Project {
+            input: Box::new(scan_t()),
+            items: vec![typed_null_item(SqlType::Date, "d")],
+        };
+        let distinct = RelationalExpression::Distinct { input: Box::new(project.clone()) };
+        let grouped = RelationalExpression::Aggregate {
+            input: Box::new(project),
+            group_by: vec![uref("d")],
+            aggregates: vec![agg(AggOp::CountStar, "n"), agg(AggOp::CountColumn(uref("d")), "c")],
+        };
+        let duplicates = single_column_inputs(&[true, true, false, true]);
+        let domain = TextDomain::from_plan(&grouped);
+
+        let out = encode_rel(&distinct, &duplicates, &domain).expect("distinct");
+        let presences: Vec<bool> = out.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
+        assert_eq!(presences, vec![true, false, false, false]);
+        assert_eq!(out.schema, vec![col_meta(None, "d", SqlType::Date)]);
+
+        let out = encode_rel(&grouped, &duplicates, &domain).expect("group by");
+        let presences: Vec<bool> = out.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
+        assert_eq!(presences, vec![true, false, false, false]);
+        assert_eq!(out.schema[0], col_meta(None, "d", SqlType::Date));
+        assert_eq!(out.rows[0].vals[0].sql_type(), SqlType::Date);
+        assert!(eval_z3_bool(out.rows[0].vals[0].is_null()));
+        assert_int_val(&out.rows[0].vals[1], Some(3));
+        assert_int_val(&out.rows[0].vals[2], Some(0));
+
+        let empty = single_column_inputs(&[]);
+        assert!(encode_rel(&distinct, &empty, &domain).expect("empty distinct").rows.is_empty());
+        assert!(encode_rel(&grouped, &empty, &domain).expect("empty group by").rows.is_empty());
     });
 }

@@ -558,3 +558,172 @@ fn temporal_operands_reject_arithmetic_and_cross_type_comparisons() {
         }
     });
 }
+
+const ALL_TYPES: [SqlType; 6] = [
+    SqlType::Int,
+    SqlType::Bool,
+    SqlType::Text,
+    SqlType::Date,
+    SqlType::Timestamp,
+    SqlType::TimestampTz,
+];
+
+fn lit_typed_null(ty: SqlType) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::TypedNull(ty))
+}
+
+fn non_null_literal(ty: SqlType) -> ScalarExpression {
+    match ty {
+        SqlType::Int => lit_int(1),
+        SqlType::Bool => lit_bool(true),
+        SqlType::Text => lit_text("alpha"),
+        SqlType::Date => lit_date(civil_date(2026, 11, 1)),
+        SqlType::Timestamp => lit_timestamp(civil_timestamp(2026, 11, 1, 12)),
+        SqlType::TimestampTz => lit_timestamptz(Timestamp::INFINITY),
+    }
+}
+
+fn other_type(ty: SqlType) -> SqlType {
+    match ty {
+        SqlType::Int => SqlType::Text,
+        SqlType::Bool
+        | SqlType::Text
+        | SqlType::Date
+        | SqlType::Timestamp
+        | SqlType::TimestampTz => SqlType::Int,
+    }
+}
+
+fn comparisons_against(lhs: &ScalarExpression, rhs: &ScalarExpression) -> Vec<ScalarExpression> {
+    [BinaryOp::Eq, BinaryOp::Neq, BinaryOp::Lt, BinaryOp::Lte, BinaryOp::Gt, BinaryOp::Gte]
+        .into_iter()
+        .flat_map(|op| [bin(op, lhs.clone(), rhs.clone()), bin(op, rhs.clone(), lhs.clone())])
+        .collect()
+}
+
+fn typed_null_comparisons(ty: SqlType) -> Vec<ScalarExpression> {
+    let null = lit_typed_null(ty);
+    let mut exprs = comparisons_against(&null, &non_null_literal(ty));
+    exprs.extend(comparisons_against(&null, &null));
+    exprs.extend(comparisons_against(&null, &lit_null()));
+    exprs.retain(|expr| ty.is_orderable() || is_equality(expr));
+    exprs
+}
+
+fn is_equality(expr: &ScalarExpression) -> bool {
+    matches!(expr, ScalarExpression::Binary { op: BinaryOp::Eq | BinaryOp::Neq, .. })
+}
+
+#[test]
+fn typed_nulls_evaluate_to_a_null_of_their_own_type() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        for ty in ALL_TYPES {
+            let null = lit_typed_null(ty);
+            assert_eq!(infer_expr_type(&null, &[]), Ok(Some(ty)));
+            let value = eval_scalar(&null, &[], &[], &domain).expect("typed NULL evaluates");
+            let Some(value) = value else { panic!("NULL::{ty} must keep its type") };
+            assert_eq!(value.sql_type(), ty);
+            assert!(eval_z3_bool(value.is_null()), "NULL::{ty} must be NULL");
+        }
+        assert_eq!(infer_expr_type(&lit_null(), &[]), Ok(None));
+    });
+}
+
+#[test]
+fn comparisons_with_typed_nulls_of_every_type_are_unknown() {
+    with_z3_config(&Config::new(), || {
+        let domain = text_domain_with(&["alpha"]);
+        for ty in ALL_TYPES {
+            for expr in typed_null_comparisons(ty) {
+                assert_scalar_bool(&expr, &[], &[], &domain, TriBool::Unknown);
+                assert_predicate_eq(&expr, &[], &[], &domain, false);
+            }
+        }
+    });
+}
+
+#[test]
+fn is_null_on_typed_nulls_of_every_type_is_two_valued() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        for ty in ALL_TYPES {
+            let null = lit_typed_null(ty);
+            let is_null = un(UnaryOp::IsNull, null.clone());
+            let is_not_null = un(UnaryOp::IsNotNull, null);
+            assert_scalar_bool(&is_null, &[], &[], &domain, TriBool::True);
+            assert_scalar_bool(&is_not_null, &[], &[], &domain, TriBool::False);
+            assert_predicate_eq(&is_null, &[], &[], &domain, true);
+        }
+    });
+}
+
+#[test]
+fn typed_bool_null_follows_kleene_logic_in_and_or_not() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        let null = || lit_typed_null(SqlType::Bool);
+        let cases = [
+            (bin(BinaryOp::And, lit_bool(true), null()), TriBool::Unknown),
+            (bin(BinaryOp::And, null(), lit_bool(false)), TriBool::False),
+            (bin(BinaryOp::And, null(), null()), TriBool::Unknown),
+            (bin(BinaryOp::And, null(), lit_null()), TriBool::Unknown),
+            (bin(BinaryOp::Or, null(), lit_bool(true)), TriBool::True),
+            (bin(BinaryOp::Or, lit_bool(false), null()), TriBool::Unknown),
+            (bin(BinaryOp::Or, null(), null()), TriBool::Unknown),
+            (bin(BinaryOp::Or, lit_null(), null()), TriBool::Unknown),
+            (un(UnaryOp::Not, null()), TriBool::Unknown),
+        ];
+        for (expr, expected) in cases {
+            assert_scalar_bool(&expr, &[], &[], &domain, expected);
+            assert_predicate_eq(&expr, &[], &[], &domain, expected == TriBool::True);
+        }
+        assert_predicate_eq(&null(), &[], &[], &domain, false);
+    });
+}
+
+#[test]
+fn typed_int_null_propagates_through_arithmetic() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        let null = || lit_typed_null(SqlType::Int);
+        for expr in [
+            bin(BinaryOp::Add, null(), lit_int(1)),
+            bin(BinaryOp::Sub, lit_int(1), null()),
+            bin(BinaryOp::Add, null(), null()),
+            bin(BinaryOp::Sub, null(), lit_null()),
+            un(UnaryOp::Neg, null()),
+        ] {
+            assert_eq!(infer_expr_type(&expr, &[]), Ok(Some(SqlType::Int)));
+            assert_scalar_int(&expr, &[], &[], &domain, None);
+        }
+    });
+}
+
+#[test]
+fn typed_nulls_keep_the_type_rules_an_untyped_null_escapes() {
+    with_z3_config(&Config::new(), || {
+        let domain = text_domain_with(&["alpha"]);
+        for ty in ALL_TYPES {
+            let other = non_null_literal(other_type(ty));
+            for expr in [
+                bin(BinaryOp::Eq, lit_typed_null(ty), other.clone()),
+                bin(BinaryOp::Neq, other, lit_typed_null(ty)),
+            ] {
+                assert_invariant_err(&eval_scalar(&expr, &[], &[], &domain));
+            }
+        }
+        for expr in [
+            bin(BinaryOp::Lt, lit_typed_null(SqlType::Text), lit_text("alpha")),
+            bin(BinaryOp::Gte, lit_typed_null(SqlType::Bool), lit_null()),
+            bin(BinaryOp::Lt, lit_typed_null(SqlType::Date), lit_typed_null(SqlType::Timestamp)),
+            bin(BinaryOp::Add, lit_typed_null(SqlType::Date), lit_int(1)),
+            un(UnaryOp::Neg, lit_typed_null(SqlType::TimestampTz)),
+            un(UnaryOp::Not, lit_typed_null(SqlType::Int)),
+            bin(BinaryOp::And, lit_typed_null(SqlType::Text), lit_bool(true)),
+        ] {
+            assert_invariant_err(&eval_scalar(&expr, &[], &[], &domain));
+        }
+        assert_invariant_err(&eval_predicate(&lit_typed_null(SqlType::Int), &[], &[], &domain));
+    });
+}

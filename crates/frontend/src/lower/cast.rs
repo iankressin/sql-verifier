@@ -1,15 +1,16 @@
 use sqlparser::ast::{
-    CastKind, DataType, Expr, ObjectName, ObjectNamePart, Spanned, TimezoneInfo, TypedString,
-    ValueWithSpan,
+    CastKind, DataType, Expr, ObjectName, ObjectNamePart, Spanned, TypedString, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Literal, ScalarExpression};
+use sqlws_ir::{ColumnRef, Literal, ScalarExpression, SqlType};
 
-use super::compare::{literal_type, single_quoted, single_quoted_value};
+use super::cast_type::{CastTarget, CastType, ExplicitCast, TemporalTarget};
+use super::compare::{single_quoted, single_quoted_value};
 use super::expr::{ExprCx, unwrap_nested};
 use super::range::RangeType;
-use super::temporal::{TemporalType, TemporalValue, rounding_precision};
+use super::temporal::TemporalValue;
 use super::{Lowerer, Result, normalize_ident};
+use crate::error::FrontendError;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypedConstant<'e> {
@@ -22,12 +23,6 @@ pub(super) struct TypedConstant<'e> {
 pub(super) enum ConstantOperand<'e> {
     Text(&'e ValueWithSpan),
     Expr(&'e Expr),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct TemporalTarget {
-    ty: TemporalType,
-    rounding: Option<u8>,
 }
 
 impl Lowerer<'_> {
@@ -65,7 +60,10 @@ impl Lowerer<'_> {
         if range_type_of(constant.data_type).is_some() {
             return Err(self.unsupported("range value outside `<@`/`@>`", constant.span));
         }
-        let target = self.temporal_target(constant.data_type, constant.span)?;
+        let Some(target) = CastTarget::from_data_type(constant.data_type) else {
+            let construct = format!("cast to {}", constant.data_type);
+            return Err(self.unsupported(construct, constant.span));
+        };
         match constant.operand {
             ConstantOperand::Text(value) => {
                 let Some(text) = single_quoted_value(value) else {
@@ -77,22 +75,10 @@ impl Lowerer<'_> {
         }
     }
 
-    fn temporal_target(&self, data_type: &DataType, span: Span) -> Result<TemporalTarget> {
-        #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
-        match data_type {
-            DataType::Date => Ok(TemporalTarget { ty: TemporalType::Date, rounding: None }),
-            DataType::Timestamp(precision, time_zone) => Ok(TemporalTarget {
-                ty: timestamp_type(*time_zone),
-                rounding: rounding_precision(*precision),
-            }),
-            _ => Err(self.unsupported(format!("cast to {data_type}"), span)),
-        }
-    }
-
     fn lower_cast(
         &self,
         operand: &Expr,
-        target: TemporalTarget,
+        target: CastTarget,
         span: Span,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
@@ -101,49 +87,95 @@ impl Lowerer<'_> {
             return self.text_constant(target, text, text_span, span);
         }
         if let Some(col_ref) = self.column_ref(operand)? {
-            let source_type = cx.scope.resolve(&col_ref).ok().map(|column| column.ty);
-            if target.rounding.is_some() || source_type.is_some_and(|ty| ty != target.ty.sql_type())
-            {
-                let construct = format!("cast of column `{col_ref}` to {}", target.ty.sql_type());
-                return Err(self.unsupported(construct, operand.span()));
-            }
-            return self.lower_expr(operand, cx);
+            return self.cast_column(&col_ref, operand, target, cx);
         }
         let lowered = self.lower_expr(operand, cx)?;
         let ScalarExpression::Literal(literal) = lowered else {
-            let construct =
-                format!("cast of a non-constant expression to {}", target.ty.sql_type());
+            let construct = format!("cast of a non-constant expression to {}", target.ty);
             return Err(self.unsupported(construct, operand.span()));
         };
         self.cast_literal(&literal, target, span)
     }
 
+    fn cast_column(
+        &self,
+        col_ref: &ColumnRef,
+        operand: &Expr,
+        target: CastTarget,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        let source_type = cx.scope.resolve(col_ref).ok().map(|column| column.ty);
+        let is_noop = target.temporal().is_some()
+            && target.rounding.is_none()
+            && source_type.is_none_or(|ty| ty == target.ty.sql_type());
+        if !is_noop {
+            let construct = format!("cast of column `{col_ref}` to {}", target.ty);
+            return Err(self.unsupported(construct, operand.span()));
+        }
+        self.lower_expr(operand, cx)
+    }
+
     fn cast_literal(
         &self,
         literal: &Literal,
-        target: TemporalTarget,
+        target: CastTarget,
         span: Span,
     ) -> Result<ScalarExpression> {
-        if *literal == Literal::Null {
-            return Ok(ScalarExpression::Literal(Literal::Null));
+        if literal.is_null() {
+            return self.cast_null(literal.sql_type(), target.ty, span);
         }
-        let Some(value) = TemporalValue::from_literal(literal) else {
-            let source = literal_type(literal).map_or_else(String::new, |ty| format!(" {ty}"));
-            let construct = format!("cast of{source} literal to {}", target.ty.sql_type());
+        let value = TemporalValue::from_literal(literal).zip(target.temporal());
+        let Some((value, temporal_target)) = value else {
+            let source = literal.sql_type().map_or_else(String::new, |ty| format!(" {ty}"));
+            let construct = format!("cast of{source} literal to {}", target.ty);
             return Err(self.unsupported(construct, span));
         };
-        self.convert(value, target, span).map(|value| ScalarExpression::Literal(value.literal()))
+        self.convert(value, temporal_target, span)
+            .map(|value| ScalarExpression::Literal(value.literal()))
+    }
+
+    // SQL: a cast of NULL is a NULL of the target type, but PostgreSQL resolves the cast from the
+    // source type when it parses the query, so a source/target pair without a cast is an error
+    // even though no value is converted.
+    fn cast_null(
+        &self,
+        source: Option<SqlType>,
+        target: CastType,
+        span: Span,
+    ) -> Result<ScalarExpression> {
+        let typed_null = ScalarExpression::Literal(Literal::TypedNull(target.sql_type()));
+        let Some(source) = source else {
+            return Ok(typed_null);
+        };
+        match target.explicit_cast_from(source) {
+            ExplicitCast::Exists => Ok(typed_null),
+            ExplicitCast::Missing => {
+                Err(FrontendError::InvalidCast { from: source, to: target, span: self.span(span) })
+            }
+            ExplicitCast::DependsOnIntegerWidth => {
+                let construct = format!(
+                    "cast of {source} to {target} (PostgreSQL casts only a 4-byte integer to \
+                     boolean, and sqlws INT does not keep the width)"
+                );
+                Err(self.unsupported(construct, span))
+            }
+        }
     }
 
     fn text_constant(
         &self,
-        target: TemporalTarget,
+        target: CastTarget,
         text: &str,
         text_span: Span,
         span: Span,
     ) -> Result<ScalarExpression> {
-        let value = self.parse_temporal(target.ty, text, text_span)?;
-        self.convert(value, target, span).map(|value| ScalarExpression::Literal(value.literal()))
+        let Some(temporal_target) = target.temporal() else {
+            let construct = format!("cast of a string literal to {}", target.ty);
+            return Err(self.unsupported(construct, span));
+        };
+        let value = self.parse_temporal(temporal_target.ty, text, text_span)?;
+        self.convert(value, temporal_target, span)
+            .map(|value| ScalarExpression::Literal(value.literal()))
     }
 
     fn convert(
@@ -174,13 +206,6 @@ pub(super) fn range_type_named(name: &ObjectName) -> Option<RangeType> {
         return None;
     };
     RangeType::from_name(&normalize_ident(ident))
-}
-
-const fn timestamp_type(time_zone: TimezoneInfo) -> TemporalType {
-    match time_zone {
-        TimezoneInfo::None | TimezoneInfo::WithoutTimeZone => TemporalType::Timestamp,
-        TimezoneInfo::WithTimeZone | TimezoneInfo::Tz => TemporalType::TimestampTz,
-    }
 }
 
 const fn is_fallible_cast(kind: &CastKind) -> bool {

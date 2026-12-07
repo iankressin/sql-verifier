@@ -3,16 +3,16 @@ use sqlparser::ast::{
     Value, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{Literal, ScalarExpression};
+use sqlws_ir::{Literal, ScalarExpression, SqlType};
 
 use super::cast::{ConstantOperand, TypedConstant, range_type_named, range_type_of};
-use super::compare::{literal_type, single_quoted, single_quoted_value, static_type};
+use super::compare::{single_quoted, single_quoted_value, static_type};
 use super::expr::{ExprCx, unwrap_nested};
 use super::range::{
     BoundFlags, ConstRange, RangeBound, RangeBuildError, RangeError, RangeText, RangeType,
     containment, make_range, parse_range_text,
 };
-use super::temporal::TemporalValue;
+use super::temporal::{TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 use crate::error::FrontendError;
 use crate::span::TextSpan;
@@ -137,7 +137,7 @@ impl Lowerer<'_> {
         };
         let lower = self.range_bound_arg(lower, range_type, cx)?;
         let upper = self.range_bound_arg(upper, range_type, cx)?;
-        let flags = flags.map(|flags| self.range_flags(flags)).transpose()?;
+        let flags = flags.map(|flags| self.range_flags(flags, cx)).transpose()?;
         let flags = flags.unwrap_or(BoundFlags::DEFAULT);
         let lower = lower.map(|value| RangeBound { value, inclusive: flags.lower_inclusive });
         let upper = upper.map(|value| RangeBound { value, inclusive: flags.upper_inclusive });
@@ -145,7 +145,8 @@ impl Lowerer<'_> {
     }
 
     // A NULL constructor bound leaves that side unbounded; a bound of a narrower temporal type is
-    // implicitly cast to the range subtype, as PostgreSQL resolves the constructor call.
+    // implicitly cast to the range subtype, as PostgreSQL resolves the constructor call. A typed
+    // NULL bound must have such a type too, since PostgreSQL resolves the call before evaluating.
     fn range_bound_arg(
         &self,
         arg: &Expr,
@@ -164,32 +165,47 @@ impl Lowerer<'_> {
         let ScalarExpression::Literal(literal) = self.lower_expr(arg, cx)? else {
             return Err(non_constant());
         };
-        if literal == Literal::Null {
+        let value = TemporalValue::from_literal(&literal)
+            .filter(|value| value.ty().implicitly_casts_to(subtype));
+        if let Some(value) = value {
+            return value
+                .cast(subtype, self.session)
+                .map(Some)
+                .map_err(|err| self.temporal_error(err, arg.span()));
+        }
+        let Some(bound) = literal.sql_type() else {
+            return Ok(None);
+        };
+        let is_fitting_null = literal.is_null()
+            && TemporalType::from_sql_type(bound).is_some_and(|ty| ty.implicitly_casts_to(subtype));
+        if is_fitting_null {
             return Ok(None);
         }
-        let value = TemporalValue::from_literal(&literal)
-            .filter(|value| value.ty() == subtype || value.ty().is_narrower_than(subtype));
-        let Some(value) = value else {
-            let bound = literal_type(&literal).unwrap_or(range_type.subtype());
-            return Err(
-                self.range_error(RangeError::BoundType { range: range_type, bound }, arg.span())
-            );
-        };
-        value
-            .cast(subtype, self.session)
-            .map(Some)
-            .map_err(|err| self.temporal_error(err, arg.span()))
+        Err(self.range_error(RangeError::BoundType { range: range_type, bound }, arg.span()))
     }
 
-    fn range_flags(&self, arg: &Expr) -> Result<BoundFlags> {
+    fn range_flags(&self, arg: &Expr, cx: &mut ExprCx<'_>) -> Result<BoundFlags> {
         let arg = unwrap_nested(arg);
         if let Some((text, span)) = single_quoted(arg) {
             return BoundFlags::parse(text).map_err(|source| self.range_error(source, span));
         }
-        if let Expr::Value(ValueWithSpan { value: Value::Null, span }) = arg {
-            return Err(self.range_error(RangeError::NullBoundFlags, *span));
+        if self.is_null_text(arg, cx)? {
+            return Err(self.range_error(RangeError::NullBoundFlags, arg.span()));
         }
         Err(self.unsupported("range bound flags that are not a string literal", arg.span()))
+    }
+
+    // PostgreSQL resolves the flags argument as text, so an untyped NULL or a NULL cast to a text
+    // type is a NULL flags argument.
+    fn is_null_text(&self, arg: &Expr, cx: &mut ExprCx<'_>) -> Result<bool> {
+        if let Expr::Value(ValueWithSpan { value: Value::Null, .. }) = arg {
+            return Ok(true);
+        }
+        if self.typed_constant(arg)?.is_none() {
+            return Ok(false);
+        }
+        let null_text = ScalarExpression::Literal(Literal::TypedNull(SqlType::Text));
+        Ok(self.lower_expr(arg, cx)? == null_text)
     }
 
     fn range_constructor_args<'f>(&self, func: &'f Function) -> Result<Vec<&'f Expr>> {

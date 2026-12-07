@@ -37,6 +37,7 @@ struct TemporalOperand {
     side: Side,
     ty: TemporalType,
     literal: Option<TemporalValue>,
+    is_typed_null: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -175,6 +176,9 @@ impl Lowerer<'_> {
             &right,
             scope,
         ));
+        if let Some((side, ty)) = operands.and_then(|(lhs, rhs)| typed_null_retype(lhs, rhs)) {
+            return Ok(retype_null(op, [left, right], side, ty));
+        }
         let Some(conversion) = operands.and_then(|(lhs, rhs)| literal_conversion(lhs, rhs)) else {
             return Ok(op.apply(left, right));
         };
@@ -210,7 +214,7 @@ pub(super) fn single_quoted_value(value: &ValueWithSpan) -> Option<&str> {
 pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
     match expr {
         ScalarExpression::Column(col_ref) => scope.resolve(col_ref).ok().map(|column| column.ty),
-        ScalarExpression::Literal(literal) => literal_type(literal),
+        ScalarExpression::Literal(literal) => literal.sql_type(),
         ScalarExpression::Unary { op, .. } => Some(match op {
             UnaryOp::Not | UnaryOp::IsNull | UnaryOp::IsNotNull => SqlType::Bool,
             UnaryOp::Neg => SqlType::Int,
@@ -229,31 +233,49 @@ pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Opti
     }
 }
 
-pub(super) const fn literal_type(literal: &Literal) -> Option<SqlType> {
-    match literal {
-        Literal::Null => None,
-        Literal::Int(_) => Some(SqlType::Int),
-        Literal::Bool(_) => Some(SqlType::Bool),
-        Literal::Text(_) => Some(SqlType::Text),
-        Literal::Date(_) => Some(SqlType::Date),
-        Literal::Timestamp(_) => Some(SqlType::Timestamp),
-        Literal::TimestampTz(_) => Some(SqlType::TimestampTz),
-    }
-}
-
 fn temporal_operand(
     side: Side,
     expr: &ScalarExpression,
     scope: &OutputSchema,
 ) -> Option<TemporalOperand> {
     let ty = static_type(scope, expr).and_then(TemporalType::from_sql_type)?;
-    let literal = match expr {
-        ScalarExpression::Literal(literal) => TemporalValue::from_literal(literal),
+    let (literal, is_typed_null) = match expr {
+        ScalarExpression::Literal(literal) => {
+            (TemporalValue::from_literal(literal), literal.is_null())
+        }
         ScalarExpression::Column(_)
         | ScalarExpression::Unary { .. }
-        | ScalarExpression::Binary { .. } => None,
+        | ScalarExpression::Binary { .. } => (None, false),
     };
-    Some(TemporalOperand { side, ty, literal })
+    Some(TemporalOperand { side, ty, literal, is_typed_null })
+}
+
+// SQL comparison operators are strict: a NULL operand makes the result NULL without converting
+// the other operand, so a typed NULL of another temporal type can take the other operand's type.
+fn typed_null_retype(
+    left: TemporalOperand,
+    right: TemporalOperand,
+) -> Option<(Side, TemporalType)> {
+    if left.ty == right.ty {
+        return None;
+    }
+    if left.is_typed_null {
+        return Some((Side::Left, right.ty));
+    }
+    right.is_typed_null.then_some((Side::Right, left.ty))
+}
+
+fn retype_null(
+    op: ComparisonOp,
+    [left, right]: [ScalarExpression; 2],
+    side: Side,
+    ty: TemporalType,
+) -> ScalarExpression {
+    let typed_null = ScalarExpression::Literal(Literal::TypedNull(ty.sql_type()));
+    match side {
+        Side::Left => op.apply(typed_null, right),
+        Side::Right => op.apply(left, typed_null),
+    }
 }
 
 fn literal_conversion(left: TemporalOperand, right: TemporalOperand) -> Option<LiteralConversion> {

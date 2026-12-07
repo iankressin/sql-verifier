@@ -948,3 +948,70 @@ fn temporal_equality_typing_and_predicate_and_projection_types() {
         ]
     );
 }
+
+#[test]
+fn typed_null_keeps_its_type_in_projections_and_comparisons() {
+    let catalog = temporal_catalog();
+    let typed_null = |ty| ScalarExpression::Literal(Literal::TypedNull(ty));
+    let projection = RelationalExpression::Project {
+        input: Box::new(scan("events", None)),
+        items: vec![
+            ProjectionItem { expr: typed_null(SqlType::Date), alias: ColumnName::new("no_day") },
+            ProjectionItem { expr: typed_null(SqlType::Bool), alias: ColumnName::new("no_flag") },
+            ProjectionItem {
+                expr: ScalarExpression::Literal(Literal::Null),
+                alias: ColumnName::new("untyped"),
+            },
+        ],
+    };
+    assert_eq!(
+        validate_plan(&catalog, &projection).map(|schema| schema.columns),
+        Ok(vec![
+            out_col(None, "no_day", SqlType::Date, true),
+            out_col(None, "no_flag", SqlType::Bool, true),
+            out_col(None, "untyped", SqlType::Text, true),
+        ])
+    );
+
+    let same_type = bin(BinaryOp::Lt, col_expr(None, "day"), typed_null(SqlType::Date));
+    assert!(validate_plan(&catalog, &filter_events(same_type)).is_ok());
+    let null_bool_predicate = filter_events(typed_null(SqlType::Bool));
+    assert!(validate_plan(&catalog, &null_bool_predicate).is_ok());
+
+    let other_type = bin(BinaryOp::Lt, col_expr(None, "day"), typed_null(SqlType::Timestamp));
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(other_type)),
+        ordering_mismatch(SqlType::Date, SqlType::Timestamp)
+    );
+    let int_equals_text = bin(BinaryOp::Eq, col_expr(None, "label"), typed_null(SqlType::Int));
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(int_equals_text)),
+        Err(IrError::TypeMismatch {
+            expected: SqlType::Text,
+            actual: SqlType::Int,
+            context: TypeContext::EqualityComparison,
+        })
+    );
+    assert_eq!(
+        validate_plan(&catalog, &filter_events(typed_null(SqlType::TimestampTz))),
+        Err(IrError::PredicateNotBool { actual: SqlType::TimestampTz })
+    );
+}
+
+#[test]
+fn literal_sql_type_and_nullness_cover_every_variant() {
+    let cases = [
+        (Literal::Null, None, true),
+        (Literal::TypedNull(SqlType::Text), Some(SqlType::Text), true),
+        (Literal::Int(1), Some(SqlType::Int), false),
+        (Literal::Bool(false), Some(SqlType::Bool), false),
+        (Literal::Text(String::from("x")), Some(SqlType::Text), false),
+        (Literal::Date(Date::INFINITY), Some(SqlType::Date), false),
+        (Literal::Timestamp(Timestamp::MIN), Some(SqlType::Timestamp), false),
+        (Literal::TimestampTz(Timestamp::MAX), Some(SqlType::TimestampTz), false),
+    ];
+    for (literal, ty, is_null) in cases {
+        assert_eq!(literal.sql_type(), ty, "{literal}");
+        assert_eq!(literal.is_null(), is_null, "{literal}");
+    }
+}

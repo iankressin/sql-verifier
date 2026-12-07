@@ -82,6 +82,10 @@ Accepted spellings in SQL:
   convert the column (for example `date_col < TIMESTAMP '2026-11-01 12:00'` becomes
   `date_col <= DATE '2026-11-01'`).
 * Two columns of different temporal types remain a type error.
+* `NULL::type` and `CAST(NULL AS type)` lower to a typed NULL (`ir::Literal::TypedNull`) for every
+  modelled type, so a projected `NULL::date` column is `date` and a typed NULL drives the same
+  literal coercion a column of its type would. Casts of a typed NULL follow PostgreSQL's explicit
+  cast rules.
 
 ### Ranges and `BETWEEN`
 
