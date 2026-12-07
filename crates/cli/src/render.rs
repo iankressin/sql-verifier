@@ -248,20 +248,48 @@ mod tests {
 
     #[test]
     fn formats_all_cell_value_variants() {
-        assert_eq!(format_cell(&CellValue::Null), "<NULL>");
-        assert_eq!(format_cell(&CellValue::Int(-42)), "-42");
-        assert_eq!(format_cell(&CellValue::Bool(true)), "true");
-        assert_eq!(format_cell(&CellValue::Bool(false)), "false");
-        assert_eq!(format_cell(&CellValue::Text(String::from("alice"))), "\"alice\"");
-        assert_eq!(format_cell(&CellValue::Text(String::from("<NULL>"))), "\"<NULL>\"");
-        assert_eq!(format_cell(&finite_numeric(false, "1250", 2)), "12.5");
-        assert_eq!(format_cell(&finite_numeric(true, "1", -2)), "-0.001");
-        assert_eq!(format_cell(&finite_numeric(false, "12", 4)), "1200");
-        assert_eq!(format_cell(&finite_numeric(false, "1", 25)), "1000000000000000000000000");
-        assert_eq!(format_cell(&CellValue::Numeric(Numeric::zero())), "0");
-        assert_eq!(format_cell(&CellValue::Numeric(Numeric::NaN)), "NaN");
-        assert_eq!(format_cell(&CellValue::Numeric(Numeric::Infinity)), "Infinity");
-        assert_eq!(format_cell(&CellValue::Numeric(Numeric::NegInfinity)), "-Infinity");
+        let cases = [
+            (CellValue::Null, "<NULL>"),
+            (CellValue::Int(-42), "-42"),
+            (CellValue::Bool(true), "true"),
+            (CellValue::Bool(false), "false"),
+            (CellValue::Text(String::from("alice")), "\"alice\""),
+            (CellValue::Text(String::from("<NULL>")), "\"<NULL>\""),
+            (finite_numeric(false, "1250", 2), "12.5"),
+            (finite_numeric(true, "1", -2), "-0.001"),
+            (finite_numeric(false, "12", 4), "1200"),
+            (finite_numeric(false, "1", 25), "1000000000000000000000000"),
+            (CellValue::Numeric(Numeric::zero()), "0"),
+            (CellValue::Numeric(Numeric::NaN), "NaN"),
+            (CellValue::Numeric(Numeric::Infinity), "Infinity"),
+            (CellValue::Numeric(Numeric::NegInfinity), "-Infinity"),
+            (CellValue::Opaque(String::from("v0")), "v0"),
+            (CellValue::Opaque(String::from("v12")), "v12"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(format_cell(&value), expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn opaque_cells_serialize_to_json_as_tagged_tokens_and_round_trip() {
+        let cells = vec![
+            CellValue::Opaque(String::from("v0")),
+            CellValue::Text(String::from("v0")),
+            CellValue::Opaque(String::from("v12")),
+        ];
+        let json = serde_json::to_value(&cells).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"Opaque": "v0"},
+                {"Text": "v0"},
+                {"Opaque": "v12"},
+            ])
+        );
+        let decoded: Vec<CellValue> = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, cells);
+        assert!(serde_json::from_value::<CellValue>(serde_json::json!({"Opaque": 0})).is_err());
     }
 
     #[test]
@@ -404,13 +432,14 @@ PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table
         inputs.insert(
             TableName::public("orders"),
             make_table(
-                &["id", "active", "note", "empty", "amount"],
+                &["id", "active", "note", "empty", "token", "amount"],
                 vec![
                     make_row(vec![
                         CellValue::Int(1),
                         CellValue::Bool(true),
                         CellValue::Text(String::from("ok")),
                         CellValue::Null,
+                        CellValue::Opaque(String::from("v0")),
                         finite_numeric(true, "1", -2),
                     ]),
                     make_row(vec![
@@ -418,6 +447,7 @@ PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table
                         CellValue::Bool(false),
                         CellValue::Text(String::from("bad")),
                         CellValue::Null,
+                        CellValue::Opaque(String::from("v1")),
                         CellValue::Numeric(Numeric::NaN),
                     ]),
                 ],
@@ -447,6 +477,9 @@ PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table
         assert!(rendered.contains("false"));
         assert!(rendered.contains("\"ok\""));
         assert!(rendered.contains("\"bad\""));
+        assert!(rendered.contains("┆ v0    ┆"));
+        assert!(rendered.contains("┆ v1    ┆"));
+        assert!(!rendered.contains("\"v0\""));
         assert!(rendered.contains("┆ -0.001 │"));
         assert!(rendered.contains("┆ NaN    │"));
         assert!(rendered.contains("  Query output (1 row)\n  ┌"));
