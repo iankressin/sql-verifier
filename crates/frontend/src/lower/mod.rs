@@ -22,7 +22,7 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     Catalog, ColumnName, IrError, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
-    ScalarExpression, TableQualifier, validate_plan,
+    ScalarExpression, SchemaName, TableQualifier, validate_plan,
 };
 
 use crate::error::FrontendError;
@@ -154,6 +154,34 @@ impl Lowerer<'_> {
         match name.0.as_slice() {
             [ObjectNamePart::Identifier(ident)] => Ok(ident),
             _ => Err(self.unsupported(construct, name.span())),
+        }
+    }
+
+    pub(super) fn table_qualifier(
+        &self,
+        name: &ObjectName,
+        role: QualifiedNameRole,
+    ) -> Result<TableQualifier> {
+        let Some(idents) = name
+            .0
+            .iter()
+            .map(|part| match part {
+                ObjectNamePart::Identifier(ident) => Some(ident),
+                ObjectNamePart::Function(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Err(self.unsupported(role.non_identifier_construct(), name.span()));
+        };
+        match idents.as_slice() {
+            [table] => Ok(TableQualifier::unqualified(RelationName::new(normalize_ident(table)))),
+            [schema, table] => Ok(TableQualifier::qualified(
+                SchemaName::new(normalize_ident(schema)),
+                RelationName::new(normalize_ident(table)),
+            )),
+            [_, _, _] => Err(self.unsupported(role.catalog_construct(), name.span())),
+            [] => Err(self.unsupported(role.non_identifier_construct(), name.span())),
+            [_, _, _, _, ..] => Err(self.unsupported(role.too_many_parts_construct(), name.span())),
         }
     }
 
@@ -401,9 +429,7 @@ impl Lowerer<'_> {
         let columns = match qualifier {
             None => from_scope.visible(),
             Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => {
-                let ident = self.single_ident(name, "multi-part wildcard qualifier")?;
-                let qualifier =
-                    TableQualifier::unqualified(RelationName::new(normalize_ident(ident)));
+                let qualifier = self.table_qualifier(name, QualifiedNameRole::Wildcard)?;
                 from_scope
                     .qualified(&qualifier)
                     .map_err(|source| self.ir_error(source, name.span()))?
@@ -428,6 +454,35 @@ impl Lowerer<'_> {
                 expr: expr.to_string(),
                 span: self.span(expr.span()),
             }),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(super) enum QualifiedNameRole {
+    Table,
+    Wildcard,
+}
+
+impl QualifiedNameRole {
+    const fn catalog_construct(self) -> &'static str {
+        match self {
+            Self::Table => "catalog-qualified table name",
+            Self::Wildcard => "catalog-qualified wildcard",
+        }
+    }
+
+    const fn too_many_parts_construct(self) -> &'static str {
+        match self {
+            Self::Table => "table name with more than two parts",
+            Self::Wildcard => "wildcard qualifier with more than two parts",
+        }
+    }
+
+    const fn non_identifier_construct(self) -> &'static str {
+        match self {
+            Self::Table => "multi-part table name",
+            Self::Wildcard => "multi-part wildcard qualifier",
         }
     }
 }

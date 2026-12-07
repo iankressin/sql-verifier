@@ -550,11 +550,13 @@ fn rejects_out_of_scope_and_duplicate_cte_names() {
         ),
     ];
     for (table, sql) in unknown_tables {
+        let (source, span) = lower_ir_err(sql);
         assert_eq!(
-            lower_ir_err(sql).0,
-            IrError::UnknownTable(TableName::public(table).qualifier()),
+            source,
+            IrError::UnknownTable(TableQualifier::unqualified(RelationName::new(table))),
             "{sql}"
         );
+        assert_eq!(span_text(sql, span), table, "{sql}");
     }
 }
 
@@ -819,8 +821,20 @@ fn lowers_identifier_casing_group_by_without_aggs_and_alias_collision() {
         vec![("OrderId", SqlType::Int, false)]
     );
 
-    assert_unsupported_with_span("SELECT a.b.c FROM orders");
-    assert_unsupported_with_span("SELECT order_id FROM public.orders");
+    let qualified = lower_ok("SELECT public.orders.order_id FROM public.orders");
+    assert_eq!(
+        schema_summary(&qualified.output_schema.columns),
+        vec![("order_id", SqlType::Int, false)]
+    );
+
+    let four_part = "SELECT a.b.c.d FROM orders";
+    assert_eq!(span_text(four_part, assert_unsupported_with_span(four_part)), "a.b.c.d");
+
+    let catalog_qualified = "SELECT order_id FROM db.public.orders";
+    assert_eq!(
+        span_text(catalog_qualified, assert_unsupported_with_span(catalog_qualified)),
+        "db.public.orders"
+    );
 }
 
 #[test]

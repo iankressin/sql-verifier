@@ -3,7 +3,8 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnRef, Literal, OutputSchema, RelationName, ScalarExpression, UnaryOp,
+    BinaryOp, ColumnName, ColumnRef, Literal, OutputSchema, RelationName, ScalarExpression,
+    SchemaName, TableQualifier, UnaryOp,
 };
 
 use crate::error::FrontendError;
@@ -175,8 +176,16 @@ impl Lowerer<'_> {
                 RelationName::new(normalize_ident(table)),
                 ColumnName::new(normalize_ident(column)),
             ))),
+            [schema, table, column] => Ok(Some(ColumnRef::qualified(
+                TableQualifier::qualified(
+                    SchemaName::new(normalize_ident(schema)),
+                    RelationName::new(normalize_ident(table)),
+                ),
+                ColumnName::new(normalize_ident(column)),
+            ))),
             _ => {
-                Err(self.unsupported("multi-part identifier with more than two parts", expr.span()))
+                Err(self
+                    .unsupported("multi-part identifier with more than three parts", expr.span()))
             }
         }
     }
