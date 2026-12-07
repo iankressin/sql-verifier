@@ -256,6 +256,10 @@ fn write_node(
             writeln!(f, "Distinct")?;
             write_node(input, f, depth + 1)
         }
+        RelationalExpression::Rename { input, alias } => {
+            writeln!(f, "Rename AS {alias}")?;
+            write_node(input, f, depth + 1)
+        }
     }
 }
 
@@ -354,6 +358,12 @@ mod tests {
 
         let distinct = RelationalExpression::Distinct { input: Box::new(scan("orders", None)) };
         assert_eq!(distinct.to_string(), "Distinct\n  Scan orders");
+
+        let rename = RelationalExpression::Rename {
+            input: Box::new(scan("orders", None)),
+            alias: TableName::new("recent"),
+        };
+        assert_eq!(rename.to_string(), "Rename AS recent\n  Scan orders");
 
         let inner_join = RelationalExpression::Join {
             kind: JoinKind::Inner,

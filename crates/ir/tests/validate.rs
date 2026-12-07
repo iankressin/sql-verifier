@@ -195,6 +195,58 @@ fn self_join_requires_distinct_aliases() {
     );
 }
 
+fn rename(input: RelationalExpression, alias: &str) -> RelationalExpression {
+    RelationalExpression::Rename { input: Box::new(input), alias: TableName::new(alias) }
+}
+
+#[test]
+fn rename_requalifies_columns_and_rejects_duplicate_names_and_scopes() {
+    let catalog = sample_catalog();
+    let project = RelationalExpression::Project {
+        input: Box::new(scan("orders", Some("o"))),
+        items: vec![proj(col_expr(Some("o"), "id"), "id"), proj(col_expr(None, "discount"), "d")],
+    };
+    assert_eq!(
+        validate_plan(&catalog, &rename(project.clone(), "recent")),
+        Ok(OutputSchema {
+            columns: vec![
+                out_col(Some("recent"), "id", SqlType::Int, false),
+                out_col(Some("recent"), "d", SqlType::Int, true),
+            ],
+        })
+    );
+
+    let self_join = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(rename(project.clone(), "a")),
+        right: Box::new(rename(project.clone(), "b")),
+        on: bin(BinaryOp::Eq, col_expr(Some("a"), "id"), col_expr(Some("b"), "id")),
+    };
+    assert!(validate_plan(&catalog, &self_join).is_ok());
+
+    let clashing_scope = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(rename(project, "c")),
+        right: Box::new(scan("customers", Some("c"))),
+        on: ScalarExpression::Literal(Literal::Bool(true)),
+    };
+    assert_eq!(
+        validate_plan(&catalog, &clashing_scope),
+        Err(IrError::DuplicateTableScope(TableName::new("c")))
+    );
+
+    let join = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(scan("orders", None)),
+        right: Box::new(scan("customers", None)),
+        on: ScalarExpression::Literal(Literal::Bool(true)),
+    };
+    assert_eq!(
+        validate_plan(&catalog, &rename(join, "j")),
+        Err(IrError::DuplicateColumnName(ColumnName::new("id")))
+    );
+}
+
 #[test]
 fn ambiguous_unqualified_column_fails_and_qualified_reference_succeeds() {
     let catalog = sample_catalog();
