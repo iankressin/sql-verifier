@@ -230,12 +230,12 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 | :--- | :--- |
 | `-- @law unique(c1, c2[, nulls_distinct = true\|false])` | No two output rows collide on `(c1, c2)`. Defaults to `nulls_distinct = false`, meaning `NULL`s collide (`IS NOT DISTINCT FROM`), the opposite of PostgreSQL's default `UNIQUE`. |
 | `-- @law not_null(col)` | Output column `col` is never `NULL`. |
-| `-- @law preserves_sum([schema.]table.in_col -> out_col)` | `COALESCE(SUM(table.in_col), 0) = COALESCE(SUM(out_col), 0)` where the input side sums the raw base table. Unqualified `table.in_col` resolves through `[session].search_path`; `schema.table.in_col` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Both columns must be `int`. |
+| `-- @law preserves_sum([schema.]table.in_col -> out_col)` | `COALESCE(SUM(table.in_col), 0) = COALESCE(SUM(out_col), 0)` where the input side sums the raw base table. Unqualified `table.in_col` resolves through `[session].search_path`; `schema.table.in_col` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one. |
 | `-- @bound N` | Overrides `max_bound` from `schema.toml` for this file (`N >= 1`). |
 
 ### Schema & Axioms (`schema.toml`)
 
-Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional: `time_zone`, `date_order`, and `search_path`; see [Dates & Times](#dates--times)). Every `[[tables]]` entry accepts an optional `schema` field defaulting to `"public"` (so tables sharing a bare name in different schemas, such as `billing.orders` and `public.orders`, can coexist). Columns support `int`, `bool`, `text`, `date`, `timestamp`, and `timestamptz`, with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Schema, table, and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case or dotted names in SQL.
+Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional: `time_zone`, `date_order`, and `search_path`; see [Dates & Times](#dates--times)). Every `[[tables]]` entry accepts an optional `schema` field defaulting to `"public"` (so tables sharing a bare name in different schemas, such as `billing.orders` and `public.orders`, can coexist). Columns support `int`, `bool`, `text`, `numeric`, `numeric(p)`, `numeric(p,s)` (precision `1..=1000`, scale `-1000..=1000`, see [Exact Numerics](#exact-numerics-numeric)), `date`, `timestamp`, and `timestamptz`, with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Schema, table, and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case or dotted names in SQL.
 
 | Axiom `kind` | Required fields | Optional fields & behavior |
 | :--- | :--- | :--- |
@@ -253,11 +253,12 @@ Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) an
 | `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted and ignored | `WITH RECURSIVE`, CTE column lists `name(a, b)`, a CTE name declared twice in one `WITH` |
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN`, subqueries in `FROM` |
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias` | `ORDER BY`, `LIMIT`/`OFFSET`, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
-| `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, non-aggregate functions, qualified function names (`pg_catalog.sum`) |
-| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `date`, `timestamp`, `timestamptz` | `*`, `/`, `IN`, `LIKE`, `CASE`, `COALESCE`, scalar subqueries, float/decimal literals, ordering on `text` or `bool` |
+| `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` on `int` or `numeric` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, other aggregates (`AVG`, `MIN`, `MAX`), non-aggregate functions, qualified function names (`pg_catalog.sum`) |
+| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` | `*`, `/`, `%`, `IN`, `LIKE`, `CASE`, `COALESCE`, scalar subqueries, `real`/`double precision` values, ordering on `text` or `bool` |
 | `x [NOT] BETWEEN a AND b` | |
-| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Casts of non-`NULL` values to non-temporal types (`'5'::int`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
-| `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators |
+| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
+| Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
+| `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators, `numrange` |
 
 ### Dates & Times
 
@@ -313,9 +314,9 @@ A PostgreSQL server uses its own copy of the database, which can be older or new
 
 Write literals as typed literals (`DATE '…'`, `TIMESTAMP '…'`, `TIMESTAMP(3) '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH TIME ZONE '…'`, `TIMESTAMP WITHOUT TIME ZONE '…'`) or as casts of string literals (`'…'::date`, `CAST('…' AS timestamptz)`). A literal can also be cast from one temporal type to another (`DATE '2026-11-01'::timestamp`), and a precision `p` rounds the literal as PostgreSQL does. Casting a column to its own type is a no-op; casting it to any other type exits `2`.
 
-**Typed `NULL`.** `NULL::type` and `CAST(NULL AS type)` keep their type, as in PostgreSQL, for `int` (`smallint`, `integer`, `bigint`, `int2`/`int4`/`int8`), `bool`, `text`, `varchar[(n)]`, `date`, `timestamp[(p)]` and `timestamptz`. `SELECT NULL::date AS d` projects a nullable `date` column, `NULL::date = '2026-11-01'` reads the string as a `date`, and a typed `NULL` range bound is unbounded but must have a type the range accepts. Casts of a typed `NULL` follow PostgreSQL's explicit casts (`NULL::text::date` is a `date`); a pair PostgreSQL cannot cast, such as `NULL::int::date`, exits `2` with `cannot cast type INT to DATE`. `int` to `bool` exits `2` as well: PostgreSQL casts only a 4-byte integer to `boolean`, and sqlws `int` does not keep the width. Other types (`numeric`, `real`, `char`, `json`, ...) are rejected.
+**Typed `NULL`.** `NULL::type` and `CAST(NULL AS type)` keep their type, as in PostgreSQL, for `int` (`smallint`, `integer`, `bigint`, `int2`/`int4`/`int8`), `bool`, `text`, `varchar[(n)]`, `numeric[(p[,s])]` (also `decimal`, `dec`), `date`, `timestamp[(p)]` and `timestamptz`. `SELECT NULL::date AS d` projects a nullable `date` column, `NULL::date = '2026-11-01'` reads the string as a `date`, and a typed `NULL` range bound is unbounded but must have a type the range accepts. Casts of a typed `NULL` follow PostgreSQL's explicit casts (`NULL::text::date` is a `date`); a pair PostgreSQL cannot cast, such as `NULL::int::date`, exits `2` with `cannot cast type INT to DATE`. `int` to `bool` exits `2` as well: PostgreSQL casts only a 4-byte integer to `boolean`, and sqlws `int` does not keep the width. Other types (`real`, `char`, `json`, ...) are rejected.
 
-**Comparisons and coercion.** Both operands of a comparison must have the same type, with PostgreSQL's literal resolution on top:
+**Comparisons and coercion.** Both operands of a comparison must have the same type (except `int` with `numeric`, see [Exact Numerics](#exact-numerics-numeric)), with PostgreSQL's literal resolution on top:
 
 * An untyped string literal takes the type of the temporal operand it is compared with, so `seen_at >= '2026-11-01'` reads the literal as `timestamptz`.
 * A literal of another temporal type compared with a column follows PostgreSQL's implicit casts `date` → `timestamp` → `timestamptz`, through the session `time_zone`. sqlws folds the conversion into the literal, or rewrites the comparison when PostgreSQL would convert the column (`date_col < TIMESTAMP '2026-11-01 12:00'` becomes `date_col <= DATE '2026-11-01'`).
@@ -330,9 +331,51 @@ open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')
 
 A `NULL` or omitted bound is unbounded on that side, an empty range matches no row, and a `NULL` element never matches. A lower bound above the upper bound exits `2`, because PostgreSQL raises an error for it. Range bounds that reference columns are rejected.
 
-**Counterexample rendering.** Cells print in PostgreSQL's ISO output style: `2026-11-01` (`date`), `2026-11-01 08:00:00` (`timestamp`), `2026-11-01 00:00:00.5+00` (`timestamptz`, always in UTC whatever the session `time_zone`), `0001-12-31 BC`, `infinity`, `-infinity`. JSON output tags each cell with its type: `{"Date": "2026-11-01"}`, `{"Timestamp": "2026-11-01 08:00:00"}`, `{"TimestampTz": "2026-11-01 00:00:00+00"}`.
+**Counterexample rendering.** Cells print in PostgreSQL's ISO output style: `2026-11-01` (`date`), `2026-11-01 08:00:00` (`timestamp`), `2026-11-01 00:00:00.5+00` (`timestamptz`, always in UTC whatever the session `time_zone`), `0001-12-31 BC`, `infinity`, `-infinity`. JSON output tags each cell with its type: `{"Date": "2026-11-01"}`, `{"Timestamp": "2026-11-01 08:00:00"}`, `{"TimestampTz": "2026-11-01 00:00:00+00"}`, and `{"Numeric": "12.5"}` for `numeric`.
 
 **Not supported.** Intervals and date/time arithmetic (`event_day + 1`, `INTERVAL '1 day'`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `date_trunc`/`EXTRACT`, `time`/`timetz`, casts of columns to other types, range-typed columns and range-to-range operators, POSIX zone specs with explicit transition rules (`EST5EDT,M3.2.0,M11.1.0`) or a daylight-saving offset beyond 24:59:59, 3-part catalog-qualified names (`database.schema.table`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path`, and `timestamp(p)` column precision.
+
+### Exact Numerics (`numeric`)
+
+`numeric` columns follow PostgreSQL 16 semantics. In `schema.toml` the type is spelled `numeric`, `numeric(p)` or `numeric(p,s)`; in SQL, `DECIMAL` and `DEC` are aliases. Money and quantity columns support comparisons, `+`, `-`, `SUM` and `preserves_sum` like `int` columns, and their counterexamples include values an `int` never holds:
+
+```sql
+-- @law preserves_sum(stock.quantity -> quantity)
+SELECT item_id, quantity
+FROM stock
+WHERE quantity + 1 > quantity
+```
+
+With `quantity` declared `int`, the law passes. Declared `numeric(5,0)`, it fails with one row whose `quantity` is `NaN`: `NaN + 1` is `NaN`, and `NaN > NaN` is false.
+
+**Value domain.** A value is an exact decimal or one of `NaN`, `Infinity` and `-Infinity`:
+
+| Type | Finite values | Special values |
+| :--- | :--- | :--- |
+| `numeric(p,s)` | `u * 10^-s` for an integer `u` of at most `p` digits; `p` is `1..=1000`, `s` is `-1000..=1000` | `NaN` |
+| `numeric(p)` | Same as `numeric(p,0)` | `NaN` |
+| `numeric` | Up to 131072 digits before the decimal point and 16383 after | `NaN`, `Infinity`, `-Infinity` |
+
+The scale may be negative or exceed the precision: `numeric(2,-3)` holds `12000`, and `numeric(3,5)` holds `0.0012`. Equality and ordering compare values, so `1.0 = 1.00`. `NaN = NaN` is true and `NaN` sorts above `Infinity` (so `NaN > 100000`); `GROUP BY`, `DISTINCT`, `unique` and join keys use the same equality.
+
+**Literals and casts.**
+
+* Numeric constants `1.5`, `.5`, `5.`, `1e3`, `1.5E-3` and `1_000.5` are `numeric`, and so is an integer constant outside the `bigint` range (`99999999999999999999`), as in PostgreSQL. Underscores also work in integer constants (`1_000`).
+* String input through `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric(10,2))`, `NUMERIC '…'`, `DECIMAL '…'` and `DEC '…'` follows PostgreSQL's `numeric_in`: surrounding whitespace, a sign, underscores between digits, an exponent, `0x`/`0o`/`0b` prefixes (`'0x1F'::numeric` is `31`), and `'NaN'`, `'Infinity'`, `'-Infinity'` or `'inf'`, case-insensitive. Invalid input exits `2` with PostgreSQL's message, such as `invalid input syntax for type numeric: "abc"`.
+* A typmod rounds half away from zero to `s` fractional digits, then checks the precision: `'1.005'::numeric(10,2)` is `1.01`, `'12500'::numeric(2,-3)` is `13000`, and `'123.45'::numeric(4,2)` or `'Infinity'::numeric(5,0)` exits `2` with `numeric field overflow`.
+* `int` to `numeric` is exact (`5::numeric`). `numeric` to `smallint`, `int` or `bigint` rounds half away from zero (`2.5::int` is `3`) and exits `2` on `NaN`, infinities and values out of range. Casts between `numeric` and `bool` or a date/time type do not exist in PostgreSQL and exit `2` (`cannot cast type NUMERIC to BOOL`).
+* `NULL::numeric[(p[,s])]` and `CAST(NULL AS numeric)` are typed `NULL`s.
+
+**Typing and coercion.**
+
+* `+`, `-` and unary `-` on `numeric` yield `numeric`. `NaN` absorbs every operand, `Infinity + -Infinity` is `NaN`, and an infinity absorbs finite values.
+* An `int` operand combined with a `numeric` one is promoted to `numeric`, PostgreSQL's implicit cast: `order_id + amount` and `quantity >= order_id` are valid.
+* An untyped string literal compared with, added to or subtracted from a `numeric` operand is read as `numeric`: `amount > '1.5'`, and `1.5 + '2.5'` is `4.0`.
+* `SUM(numeric)` is `numeric` and is `NULL` over zero non-`NULL` rows, even when the column is `nullable = false`.
+
+**Counterexample rendering.** Cells print in PostgreSQL's canonical form, without trailing zeros: `12.5`, `-0.001`, `NaN`, `Infinity`, `-Infinity`. Display scale is not modelled: PostgreSQL prints a `numeric(10,2)` value as `12.50`, which is the same value. JSON output carries the exact text, `{"Numeric": "12.5"}`, so no precision is lost.
+
+**Not supported.** `*`, `/`, `%`, `AVG`, `round`, `trunc`, `abs` and other numeric functions; `real`, `double precision` and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op, a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns. PostgreSQL accepts an `int` column referencing a `numeric` one; leave that axiom out of `schema.toml`, which only widens the set of databases a proof covers.
 
 ---
 
@@ -377,6 +420,7 @@ Every base table gets `k` symbolic row slots, and each slot has a boolean `prese
 * `INT` maps to an unbounded mathematical Z3 `Int` (linear integer arithmetic).
 * `BOOL` maps to a Z3 `Bool`.
 * `DATE`, `TIMESTAMP`, and `TIMESTAMPTZ` map to Z3 `Int`s counting days or microseconds since 2000-01-01. Each input cell is constrained to PostgreSQL's finite range or one of the two infinity sentinels, so every counterexample value can be stored in PostgreSQL.
+* `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity` and `NaN`, and `finite` is a Z3 `Real`, fixed to `0` unless the value is finite. Equality compares both parts, ordering compares `kind` first and `finite` second, and `+`/`-` follow PostgreSQL's `NaN` and infinity rules. A `numeric(p,s)` input cell is finite or `NaN`, and its `finite` part is exactly `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits. An unconstrained `numeric` cell is solved over the reals; when a model gives a cell a value with no finite decimal expansion, such as `1/3`, the solver solves again with those cells restricted to multiples of `10^-16383`, PostgreSQL's largest scale (and below `10^131072` if a value is too large), so the verdict stays exact. An `int` operand meeting a `numeric` one is converted to a `Real`; queries without numeric operands keep pure integer arithmetic.
 * `TEXT` maps to an integer ID backed by a `TextDomain`. Distinct text literals in the query receive fixed IDs `0..n-1`; any other integer ID represents an unknown string distinct from all literals and decodes to fresh names (`s0`, `s1`, ...) during counterexample extraction. This models text equality without invoking Z3's string theory.
 
 **Tables and bag semantics.** Each base table allocates `k` symbolic row slots `SymRow { present, cols }` with prefix-packing symmetry breaking (`present[i+1] => present[i]`) to prune redundant permutations of empty slots. Two active slots can hold identical column values, preserving SQL multiset (bag) semantics until an explicit `DISTINCT` runs.
@@ -407,24 +451,27 @@ Aggregate functions over a member mask `m_i`:
 * `COUNT(*)`: `Σ ite(m_i, 1, 0)` (never `NULL`).
 * `COUNT(c)`: `Σ ite(m_i ∧ ¬c_i.is_null, 1, 0)` (never `NULL`).
 * `SUM(c)`: `val = Σ ite(m_i ∧ ¬c_i.is_null, c_i.val, 0)` and `is_null = ¬⋁(m_i ∧ ¬c_i.is_null)`, so summing zero non-null rows yields `NULL`.
+* `SUM(c)` on `numeric`: `finite = Σ ite(m_i ∧ ¬c_i.is_null, c_i.finite, 0)`, and `kind` is `NaN` if a summed row is `NaN` or the summed rows hold both infinities, otherwise the infinity a summed row holds, otherwise finite; `is_null` is the same as for `int`.
 
 **Axioms and negated laws.** Table axioms constrain base table slots (`nullable = false` and `not_null` assert `present => ¬is_null`; `unique` forbids colliding pairs of active slots; `foreign_key` asserts each active non-null child matches at least one active non-null parent). The solver then asserts the negation of the law over the output slots:
 
 * `¬NotNull(col)`: `⋁ (present ∧ col.is_null)`
 * `¬Unique(cols)`: `⋁_{i < j} (present_i ∧ present_j ∧ keys_collide(i, j, nulls_distinct))`
-* `¬PreservesSum([schema.]table.in_col -> out_col)`: `COALESCE(SUM(table.in_col), 0) ≠ COALESCE(SUM(out_col), 0)`
+* `¬PreservesSum([schema.]table.in_col -> out_col)`: `COALESCE(SUM(table.in_col), 0) ≠ COALESCE(SUM(out_col), 0)`, comparing with numeric equality (`NaN = NaN`) after converting an `int` total when the other side is `numeric`
 
 ### Guarantees, Limitations & Oracle Testing
 
 Every `FAIL` is a concrete witness extracted from a Z3 model that satisfies your schema and axioms while violating the law. Within the smallest failing bound, Z3 returns the first satisfying model without further minimizing integer magnitudes or total row count.
 
-A `PASS [proven up to N rows/table]` result rules out every valid database with `0..=N` rows per base table (including empty tables, `NULL`s, duplicate rows, negative integers, and infinite dates and timestamps). It does not prove properties that only fail once a table exceeds `N` rows.
+A `PASS [proven up to N rows/table]` result rules out every valid database with `0..=N` rows per base table (including empty tables, `NULL`s, duplicate rows, negative integers, numeric `NaN` and infinities, and infinite dates and timestamps). It does not prove properties that only fail once a table exceeds `N` rows.
 
 Two modeling boundaries apply to the SMT encoding: `INT` values are unbounded mathematical integers (64-bit integer overflow is not modeled), and `TEXT` models equality only (no collation, ordering, or string length).
 
 Temporal values are exact within PostgreSQL's range, with three boundaries: literals that depend on the session are resolved against `[session]`, so a proof holds for that `time_zone` and `date_order` only; `timestamp(p)` column precision is not modelled; and the unsupported constructs listed under [Dates & Times](#dates--times) exit `2` instead of being approximated.
 
-To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sqlws`), mapping `date`, `timestamp`, and `timestamptz` columns to DuckDB's own types. DuckDB's latest finite timestamp is `294247-01-10 04:00:54.775806`, before PostgreSQL's `294276-12-31 23:59:59.999999`, so oracle runs verify with `sqlws_solver::verify_in_domain` over DuckDB's representable range; `sqlws` itself always proves over PostgreSQL's full range. Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
+Numeric values are exact: `numeric(p,s)` cells range over exactly the values PostgreSQL stores, and unconstrained `numeric` cells over every decimal PostgreSQL stores plus `NaN` and both infinities. Display scale is not modelled, and the unsupported constructs listed under [Exact Numerics](#exact-numerics-numeric) exit `2`.
+
+To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sqlws`), mapping `date`, `timestamp`, and `timestamptz` columns to DuckDB's own types, `numeric(p,s)` to `DECIMAL(38, s)`, and unconstrained `numeric` to `DECIMAL(38, 6)`. DuckDB's latest finite timestamp is `294247-01-10 04:00:54.775806`, before PostgreSQL's `294276-12-31 23:59:59.999999`, and its `DECIMAL` has no `NaN` or infinities and at most 38 digits, so oracle runs verify with `sqlws_solver::verify_in_domain` under an `InputDomain` that stays within DuckDB's timestamp range and keeps numeric cells finite and within 18 digits, which leaves room for `SUM`, `+` and `-` during replay. `sqlws` itself always proves over PostgreSQL's full range; `NaN` and infinity semantics are covered by solver tests whose expectations were recorded from PostgreSQL 16. Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
 
 ---
 
