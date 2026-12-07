@@ -356,6 +356,12 @@ fn session_time_zone_numbers_and_posix_specs() {
         parse_timestamptz("2026-01-01 00:00", &posix),
         parse_timestamptz("2026-01-01 05:00+00", &SessionSettings::default())
     );
+    for spec in ["UTC+167:59:60", "EST5EDT4:30:30", "<+05>-5:00:00"] {
+        assert_eq!(SessionTimeZone::from_setting(spec), Some(SessionTimeZone::Named(spec.into())));
+    }
+    for leap_seconds in ["UTC+05:30:30", "UTC+167:59:59", "<+05>-0:00:30", "EST5:00:01EDT"] {
+        assert_eq!(SessionTimeZone::from_setting(leap_seconds), None, "{leap_seconds:?}");
+    }
     for invalid in ["168", "167.99999999999999", "0530", "5:30", "1e1", "UTC+168", "abc25def"] {
         assert_eq!(SessionTimeZone::from_setting(invalid), None, "{invalid:?}");
     }

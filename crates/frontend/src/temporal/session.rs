@@ -121,12 +121,20 @@ impl SessionTimeZone {
             return Some(Self::Fixed(UtcOffset::from_seconds_east(seconds_east)));
         }
         if !trimmed.starts_with(['+', '-']) {
-            return ZoneRules::named(trimmed).map(|_| Self::Named(trimmed.to_owned()));
+            return ZoneRules::named(trimmed)
+                .filter(reads_2000_on_a_whole_minute)
+                .map(|_| Self::Named(trimmed.to_owned()));
         }
         let has_digits = trimmed.contains(|c: char| c.is_ascii_digit());
         let seconds_east = zones::parse_numeric_offset(trimmed).ok().filter(|_| has_digits)?;
         Some(Self::Fixed(UtcOffset::from_seconds_east(seconds_east)))
     }
+}
+
+// PostgreSQL's SET TimeZone (pg_tz_acceptable) rejects a zone name whose local time at
+// 2000-01-01 00:00 UTC has nonzero seconds, taking it for a zone that counts leap seconds.
+fn reads_2000_on_a_whole_minute(rules: &ZoneRules) -> bool {
+    rules.offset_at_instant(0).seconds_east() % 60 == 0
 }
 
 // PostgreSQL's SET TimeZone reads a bare number as hours EAST of UTC (the SQL convention), while
