@@ -64,6 +64,10 @@ impl TemporalType {
         self.implicit_cast_rank() < other.implicit_cast_rank()
     }
 
+    pub(super) const fn implicitly_casts_to(self, target: Self) -> bool {
+        self.implicit_cast_rank() <= target.implicit_cast_rank()
+    }
+
     pub(super) const fn neg_infinity(self) -> TemporalValue {
         match self {
             Self::Date => TemporalValue::Date(Date::NEG_INFINITY),
