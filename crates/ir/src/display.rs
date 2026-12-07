@@ -21,7 +21,7 @@ macro_rules! display_keywords {
 display_keywords!(SqlType {
     Int => "INT", Bool => "BOOL", Text => "TEXT",
     Date => "DATE", Timestamp => "TIMESTAMP", TimestampTz => "TIMESTAMPTZ",
-    Numeric => "NUMERIC",
+    Numeric => "NUMERIC", Opaque => "OPAQUE",
 });
 display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT" });
 display_keywords!(UnaryOp {
@@ -509,6 +509,8 @@ mod tests {
         assert_eq!(Literal::Numeric(Numeric::NaN).to_string(), "NUMERIC 'NaN'");
         assert_eq!(Literal::Numeric(Numeric::Infinity).to_string(), "NUMERIC 'Infinity'");
         assert_eq!(Literal::Numeric(Numeric::NegInfinity).to_string(), "NUMERIC '-Infinity'");
+        assert_eq!(SqlType::Opaque.to_string(), "OPAQUE");
+        assert_eq!(Literal::TypedNull(SqlType::Opaque).to_string(), "NULL::OPAQUE");
     }
 
     #[test]

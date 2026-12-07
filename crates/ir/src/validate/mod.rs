@@ -47,8 +47,7 @@ fn require_summable(actual: SqlType, context: TypeContext) -> Result<SqlType, Ir
         | SqlType::Text
         | SqlType::Date
         | SqlType::Timestamp
-        | SqlType::TimestampTz => {
-            Err(IrError::TypeMismatch { expected: SqlType::Int, actual, context })
-        }
+        | SqlType::TimestampTz
+        | SqlType::Opaque => Err(IrError::TypeMismatch { expected: SqlType::Int, actual, context }),
     }
 }

@@ -18,6 +18,7 @@ pub enum CellValue {
     Timestamp(Timestamp),
     TimestampTz(#[serde(with = "crate::temporal::utc_text")] Timestamp),
     Numeric(Numeric),
+    Opaque(String),
 }
 
 impl CellValue {
@@ -31,7 +32,8 @@ impl CellValue {
             | Self::Date(_)
             | Self::Timestamp(_)
             | Self::TimestampTz(_)
-            | Self::Numeric(_) => false,
+            | Self::Numeric(_)
+            | Self::Opaque(_) => false,
         }
     }
 
@@ -46,6 +48,7 @@ impl CellValue {
             Self::Timestamp(_) => Some(SqlType::Timestamp),
             Self::TimestampTz(_) => Some(SqlType::TimestampTz),
             Self::Numeric(_) => Some(SqlType::Numeric),
+            Self::Opaque(_) => Some(SqlType::Opaque),
         }
     }
 
@@ -100,7 +103,7 @@ mod tests {
     use crate::schema::SqlType;
     use crate::temporal::{Date, Timestamp};
 
-    const ALL_TYPES: [SqlType; 7] = [
+    const ALL_TYPES: [SqlType; 8] = [
         SqlType::Int,
         SqlType::Bool,
         SqlType::Text,
@@ -108,6 +111,7 @@ mod tests {
         SqlType::Timestamp,
         SqlType::TimestampTz,
         SqlType::Numeric,
+        SqlType::Opaque,
     ];
 
     #[test]
@@ -121,6 +125,7 @@ mod tests {
             (CellValue::Timestamp(Timestamp::MIN), false, Some(SqlType::Timestamp)),
             (CellValue::TimestampTz(Timestamp::MAX), false, Some(SqlType::TimestampTz)),
             (CellValue::Numeric(Numeric::NaN), false, Some(SqlType::Numeric)),
+            (CellValue::Opaque(String::from("v0")), false, Some(SqlType::Opaque)),
         ];
         for (value, is_null, ty) in cases {
             assert_eq!(value.is_null(), is_null);
@@ -142,6 +147,7 @@ mod tests {
             (CellValue::Timestamp(Timestamp::MIN), SqlType::Timestamp),
             (CellValue::TimestampTz(Timestamp::MIN), SqlType::TimestampTz),
             (CellValue::Numeric(Numeric::Infinity), SqlType::Numeric),
+            (CellValue::Opaque(String::from("v0")), SqlType::Opaque),
         ];
         for (value, own_type) in cases {
             for candidate in ALL_TYPES {

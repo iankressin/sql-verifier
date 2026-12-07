@@ -15,6 +15,7 @@ pub enum SqlType {
     Timestamp,
     TimestampTz,
     Numeric,
+    Opaque,
 }
 
 impl SqlType {
@@ -22,7 +23,7 @@ impl SqlType {
     pub const fn is_orderable(self) -> bool {
         match self {
             Self::Int | Self::Date | Self::Timestamp | Self::TimestampTz | Self::Numeric => true,
-            Self::Bool | Self::Text => false,
+            Self::Bool | Self::Text | Self::Opaque => false,
         }
     }
 }

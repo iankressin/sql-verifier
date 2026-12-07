@@ -168,6 +168,7 @@ fn format_cell(value: &CellValue) -> String {
         CellValue::Timestamp(timestamp) => timestamp.to_string(),
         CellValue::TimestampTz(timestamp) => timestamp.display_utc().to_string(),
         CellValue::Numeric(value) => value.to_string(),
+        CellValue::Opaque(value) => value.clone(),
     }
 }
 

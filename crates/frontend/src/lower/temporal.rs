@@ -41,7 +41,9 @@ impl TemporalType {
             SqlType::Date => Some(Self::Date),
             SqlType::Timestamp => Some(Self::Timestamp),
             SqlType::TimestampTz => Some(Self::TimestampTz),
-            SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric => None,
+            SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric | SqlType::Opaque => {
+                None
+            }
         }
     }
 

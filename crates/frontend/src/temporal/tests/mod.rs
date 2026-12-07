@@ -98,7 +98,7 @@ fn postgres_message(error: &TemporalError, ty: SqlType, input: &str) -> Option<S
         SqlType::Date => "date",
         SqlType::Timestamp => "timestamp",
         SqlType::TimestampTz => "timestamp with time zone",
-        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric => {
+        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric | SqlType::Opaque => {
             unreachable!("not a temporal type")
         }
     };
