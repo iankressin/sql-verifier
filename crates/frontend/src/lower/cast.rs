@@ -2,7 +2,7 @@ use sqlparser::ast::{
     CastKind, DataType, Expr, ObjectName, ObjectNamePart, Spanned, TypedString, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{ColumnRef, Literal, ScalarExpression, SqlType};
+use sqlws_ir::{ColumnRef, Literal, Numeric, NumericTypmod, ScalarExpression, SqlType, UnaryOp};
 
 use super::cast_type::{CastTarget, CastType, ExplicitCast, TemporalTarget};
 use super::compare::{single_quoted, single_quoted_value};
@@ -11,6 +11,7 @@ use super::range::RangeType;
 use super::temporal::TemporalValue;
 use super::{Lowerer, Result, normalize_ident};
 use crate::error::FrontendError;
+use crate::numeric::{IntegerTarget, apply_typmod, cast_numeric_to_integer};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypedConstant<'e> {
@@ -60,7 +61,9 @@ impl Lowerer<'_> {
         if range_type_of(constant.data_type).is_some() {
             return Err(self.unsupported("range value outside `<@`/`@>`", constant.span));
         }
-        let Some(target) = CastTarget::from_data_type(constant.data_type) else {
+        let target = CastTarget::from_data_type(constant.data_type)
+            .map_err(|source| self.numeric_error(source, constant.span))?;
+        let Some(target) = target else {
             let construct = format!("cast to {}", constant.data_type);
             return Err(self.unsupported(construct, constant.span));
         };
@@ -90,7 +93,18 @@ impl Lowerer<'_> {
             return self.cast_column(&col_ref, operand, target, cx);
         }
         let lowered = self.lower_expr(operand, cx)?;
-        let ScalarExpression::Literal(literal) = lowered else {
+        let literal = match lowered {
+            ScalarExpression::Literal(literal) => Some(literal),
+            ScalarExpression::Unary { op: UnaryOp::Neg, expr }
+                if target.ty == CastType::Numeric =>
+            {
+                negated_integer(&expr)
+            }
+            ScalarExpression::Unary { .. }
+            | ScalarExpression::Binary { .. }
+            | ScalarExpression::Column(_) => None,
+        };
+        let Some(literal) = literal else {
             let construct = format!("cast of a non-constant expression to {}", target.ty);
             return Err(self.unsupported(construct, operand.span()));
         };
@@ -109,8 +123,7 @@ impl Lowerer<'_> {
             .resolve_ref(col_ref.clone())
             .map_err(|source| self.ir_error(source, operand.span()))?;
         let source_type = cx.scope.resolve(&resolved).ok().map(|column| column.ty);
-        let is_noop = target.temporal().is_some()
-            && target.rounding.is_none()
+        let is_noop = target.is_identity_on_own_type()
             && source_type.is_none_or(|ty| ty == target.ty.sql_type());
         if !is_noop {
             let construct = format!("cast of column `{col_ref}` to {}", target.ty);
@@ -128,14 +141,92 @@ impl Lowerer<'_> {
         if literal.is_null() {
             return self.cast_null(literal.sql_type(), target.ty, span);
         }
+        if let Some(source) = literal.sql_type()
+            && (source == SqlType::Numeric || target.ty == CastType::Numeric)
+        {
+            self.require_explicit_cast(source, target.ty, span)?;
+            return self.cast_numeric_literal(literal, target, span).map(ScalarExpression::Literal);
+        }
         let value = TemporalValue::from_literal(literal).zip(target.temporal());
         let Some((value, temporal_target)) = value else {
-            let source = literal.sql_type().map_or_else(String::new, |ty| format!(" {ty}"));
-            let construct = format!("cast of{source} literal to {}", target.ty);
-            return Err(self.unsupported(construct, span));
+            return Err(self.unsupported_literal_cast(literal, target.ty, span));
         };
         self.convert(value, temporal_target, span)
             .map(|value| ScalarExpression::Literal(value.literal()))
+    }
+
+    fn unsupported_literal_cast(
+        &self,
+        literal: &Literal,
+        target: CastType,
+        span: Span,
+    ) -> FrontendError {
+        let source = literal.sql_type().map_or_else(String::new, |ty| format!(" {ty}"));
+        self.unsupported(format!("cast of{source} literal to {target}"), span)
+    }
+
+    fn require_explicit_cast(&self, source: SqlType, target: CastType, span: Span) -> Result<()> {
+        match target.explicit_cast_from(source) {
+            ExplicitCast::Exists | ExplicitCast::DependsOnIntegerWidth => Ok(()),
+            ExplicitCast::Missing => {
+                Err(FrontendError::InvalidCast { from: source, to: target, span: self.span(span) })
+            }
+        }
+    }
+
+    // PostgreSQL converts an integer to numeric exactly and a numeric to smallint, integer or
+    // bigint by rounding half away from zero, failing on NaN, infinities and out-of-range values.
+    fn cast_numeric_literal(
+        &self,
+        literal: &Literal,
+        target: CastTarget,
+        span: Span,
+    ) -> Result<Literal> {
+        let value = match literal {
+            Literal::Int(value) => Numeric::from_i64(*value),
+            Literal::Numeric(value) => value.clone(),
+            Literal::Null
+            | Literal::TypedNull(_)
+            | Literal::Bool(_)
+            | Literal::Text(_)
+            | Literal::Date(_)
+            | Literal::Timestamp(_)
+            | Literal::TimestampTz(_) => {
+                return Err(self.unsupported_literal_cast(literal, target.ty, span));
+            }
+        };
+        let integer = match target.ty {
+            CastType::Numeric => {
+                return self.apply_numeric_typmod(value, target.typmod, span).map(Literal::Numeric);
+            }
+            CastType::SmallInt => IntegerTarget::SmallInt,
+            CastType::Int => IntegerTarget::Int,
+            CastType::BigInt => IntegerTarget::BigInt,
+            CastType::Bool
+            | CastType::Text
+            | CastType::Date
+            | CastType::Timestamp
+            | CastType::TimestampTz => {
+                return Err(self.unsupported_literal_cast(literal, target.ty, span));
+            }
+        };
+        cast_numeric_to_integer(&value, integer)
+            .map(Literal::Int)
+            .map_err(|source| self.numeric_error(source, span))
+    }
+
+    // PostgreSQL rounds a value cast to numeric(p, s) half away from zero to s fractional digits,
+    // then rejects it unless its absolute value is below 10^(p - s).
+    fn apply_numeric_typmod(
+        &self,
+        value: Numeric,
+        typmod: Option<NumericTypmod>,
+        span: Span,
+    ) -> Result<Numeric> {
+        let Some(typmod) = typmod else {
+            return Ok(value);
+        };
+        apply_typmod(&value, typmod).map_err(|source| self.numeric_error(source, span))
     }
 
     // SQL: a cast of NULL is a NULL of the target type, but PostgreSQL resolves the cast from the
@@ -173,6 +264,11 @@ impl Lowerer<'_> {
         text_span: Span,
         span: Span,
     ) -> Result<ScalarExpression> {
+        if target.ty == CastType::Numeric {
+            let value = self.parse_numeric_text(text, text_span)?;
+            let value = self.apply_numeric_typmod(value, target.typmod, span)?;
+            return Ok(ScalarExpression::Literal(Literal::Numeric(value)));
+        }
         let Some(temporal_target) = target.temporal() else {
             let construct = format!("cast of a string literal to {}", target.ty);
             return Err(self.unsupported(construct, span));
@@ -193,6 +289,16 @@ impl Lowerer<'_> {
         });
         converted.map_err(|source| self.temporal_error(source, span))
     }
+}
+
+// PostgreSQL folds a minus sign applied to an integer constant into the constant, so
+// `(-1)::numeric` casts the integer -1.
+fn negated_integer(expr: &ScalarExpression) -> Option<Literal> {
+    let ScalarExpression::Literal(Literal::Int(value)) = expr else {
+        return None;
+    };
+    let negated = i128::from(*value).checked_neg()?;
+    Some(Literal::Numeric(Numeric::from_i128(negated)))
 }
 
 pub(super) fn range_type_of(data_type: &DataType) -> Option<RangeType> {

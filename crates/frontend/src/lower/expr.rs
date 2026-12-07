@@ -7,7 +7,7 @@ use sqlws_ir::{
     SchemaName, TableQualifier, UnaryOp,
 };
 
-use crate::error::FrontendError;
+use crate::numeric::parse_numeric;
 
 use super::aggregate::SelectAggregates;
 use super::compare::ComparisonOp;
@@ -94,7 +94,14 @@ impl Lowerer<'_> {
             return Ok(ScalarExpression::Literal(Literal::Int(i64::MIN)));
         }
         let op = self.lower_unary_op(op, span)?;
-        Ok(unary(op, self.lower_expr(inner, cx)?))
+        let lowered = self.lower_expr(inner, cx)?;
+        // PostgreSQL folds a minus sign applied to a numeric constant into the constant.
+        if op == UnaryOp::Neg
+            && let ScalarExpression::Literal(Literal::Numeric(value)) = &lowered
+        {
+            return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
+        }
+        Ok(unary(op, lowered))
     }
 
     fn lower_binary_expr(
@@ -110,9 +117,8 @@ impl Lowerer<'_> {
         if let Some(comparison) = ComparisonOp::from_binary_op(op) {
             return self.lower_comparison(comparison, [left, right], span, cx.scope);
         }
-        let left = Box::new(left.into_text_expr());
-        let right = Box::new(right.into_text_expr());
-        Ok(ScalarExpression::Binary { op, left, right })
+        let [left, right] = self.resolve_arithmetic_operands([left, right], cx.scope)?;
+        Ok(ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) })
     }
 
     // SQL `x BETWEEN a AND b` means `x >= a AND x <= b`, each comparison typed on its own.
@@ -199,22 +205,29 @@ impl Lowerer<'_> {
             Value::Number(_, true) => {
                 Err(self.unsupported("long integer literal suffix", value.span))
             }
-            Value::Number(raw, false) => self.lower_integer_literal(raw, value.span),
+            Value::Number(raw, false) => self.lower_number_literal(raw, value.span),
             _ => Err(self.unsupported("unsupported literal", value.span)),
         }
     }
 
-    fn lower_integer_literal(&self, raw: &str, span: Span) -> Result<Literal> {
+    // PostgreSQL types a numeric constant with a decimal point or an exponent, or an integer
+    // constant outside the bigint range, as numeric.
+    fn lower_number_literal(&self, raw: &str, span: Span) -> Result<Literal> {
         if ["0x", "0X", "0b", "0B", "0o", "0O"].iter().any(|prefix| raw.starts_with(prefix)) {
             return Err(self.unsupported("non-decimal integer literal", span));
         }
-        if raw.contains(['.', 'e', 'E']) {
-            return Err(self.unsupported("floating-point or decimal literal", span));
+        if !raw.contains(['.', 'e', 'E']) {
+            let digits = raw.replace('_', "");
+            if let Ok(value) = digits.parse::<i64>() {
+                return Ok(Literal::Int(value));
+            }
+            return self.parse_number_literal(&digits, span);
         }
-        raw.parse::<i64>().map(Literal::Int).map_err(|_| FrontendError::InvalidIntegerLiteral {
-            raw: raw.to_owned(),
-            span: self.span(span),
-        })
+        self.parse_number_literal(raw, span)
+    }
+
+    fn parse_number_literal(&self, text: &str, span: Span) -> Result<Literal> {
+        parse_numeric(text).map(Literal::Numeric).map_err(|source| self.numeric_error(source, span))
     }
 
     fn lower_unary_op(&self, op: UnaryOperator, span: Span) -> Result<UnaryOp> {
@@ -280,8 +293,9 @@ fn negated_if(negated: bool, expr: ScalarExpression) -> ScalarExpression {
 
 // SQL parses -9223372036854775808 as unary minus on a positive literal exceeding i64::MAX.
 fn is_min_i64_negation(op: UnaryOperator, inner: &Expr) -> bool {
-    let Expr::Value(ValueWithSpan { value: Value::Number(raw, false), .. }) = inner else {
+    let Expr::Value(ValueWithSpan { value: Value::Number(raw, false), .. }) = unwrap_nested(inner)
+    else {
         return false;
     };
-    op == UnaryOperator::Minus && raw == "9223372036854775808"
+    op == UnaryOperator::Minus && raw.replace('_', "") == "9223372036854775808"
 }

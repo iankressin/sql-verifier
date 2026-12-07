@@ -26,6 +26,7 @@ use sqlws_ir::{
 };
 
 use crate::error::FrontendError;
+use crate::numeric::NumericError;
 use crate::span::{TextSpan, from_sqlparser_span};
 use crate::temporal::{SessionSettings, TemporalError};
 
@@ -110,6 +111,10 @@ impl Lowerer<'_> {
 
     pub(super) fn temporal_error(&self, source: TemporalError, span: Span) -> FrontendError {
         FrontendError::InvalidTemporalLiteral { source, span: self.span(span) }
+    }
+
+    pub(super) fn numeric_error(&self, source: NumericError, span: Span) -> FrontendError {
+        FrontendError::InvalidNumeric { source, span: self.span(span) }
     }
 
     pub(super) fn range_error(&self, source: RangeError, span: Span) -> FrontendError {

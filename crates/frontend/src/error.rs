@@ -1,6 +1,7 @@
 use sqlws_ir::{IrError, SqlType, TableName};
 
 use crate::lower::{CastType, JoinUsingError, RangeError};
+use crate::numeric::NumericError;
 use crate::span::TextSpan;
 use crate::temporal::TemporalError;
 
@@ -51,8 +52,12 @@ pub enum FrontendError {
     #[error("expression `{expr}` in SELECT list requires an explicit AS alias")]
     MissingAlias { expr: String, span: Option<TextSpan> },
 
-    #[error("invalid 64-bit integer literal `{raw}`")]
-    InvalidIntegerLiteral { raw: String, span: Option<TextSpan> },
+    #[error("{source}")]
+    InvalidNumeric {
+        #[source]
+        source: NumericError,
+        span: Option<TextSpan>,
+    },
 
     #[error("{source}")]
     InvalidTemporalLiteral {
@@ -95,7 +100,7 @@ impl FrontendError {
             | Self::MultipleStatements { span, .. }
             | Self::UnsupportedConstruct { span, .. }
             | Self::MissingAlias { span, .. }
-            | Self::InvalidIntegerLiteral { span, .. }
+            | Self::InvalidNumeric { span, .. }
             | Self::InvalidTemporalLiteral { span, .. }
             | Self::InvalidCast { span, .. }
             | Self::InvalidRange { span, .. }

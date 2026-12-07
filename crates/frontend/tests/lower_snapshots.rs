@@ -767,10 +767,23 @@ fn rejects_ungrouped_column_in_aggregate_select() {
 }
 
 #[test]
-fn rejects_float_and_non_decimal_literals() {
-    assert_unsupported_with_span("SELECT order_id FROM orders WHERE amount > 1.5");
-    assert_unsupported_with_span("SELECT 1.5 AS ratio FROM orders");
-    assert_unsupported_with_span("SELECT 1e5 AS sci FROM orders");
+fn lowers_decimal_literals_as_numeric() {
+    let compared = lower_ok("SELECT order_id FROM orders WHERE amount > 1.5");
+    assert_eq!(
+        format!("{}", compared.plan),
+        "Project [order_id AS order_id]\n  Filter [amount > NUMERIC '1.5']\n    Scan orders"
+    );
+
+    let projected = lower_ok("SELECT 1.5 AS ratio FROM orders");
+    assert_eq!(format!("{}", projected.plan), "Project [NUMERIC '1.5' AS ratio]\n  Scan orders");
+    assert_eq!(
+        schema_summary(&projected.output_schema.columns),
+        vec![("ratio", SqlType::Numeric, false)]
+    );
+}
+
+#[test]
+fn rejects_long_suffix_and_non_decimal_literals() {
     assert_unsupported_with_span("SELECT 1L AS long_lit FROM orders");
 
     let hex_sql = "SELECT 0x1E AS hex_val FROM orders";
@@ -850,20 +863,21 @@ fn rejects_unaliased_self_join_duplicate_table_scope() {
 }
 
 #[test]
-fn rejects_integer_literal_overflow() {
+fn lowers_integer_literals_beyond_bigint_as_numeric() {
     let cases = [
         ("SELECT order_id FROM orders WHERE amount > 9223372036854775808", "9223372036854775808"),
-        ("SELECT order_id FROM orders WHERE amount > -9223372036854775809", "9223372036854775809"),
+        ("SELECT order_id FROM orders WHERE amount > -9223372036854775809", "-9223372036854775809"),
     ];
-    for (sql, digits) in cases {
-        let err = lower_err(sql);
-        let FrontendError::InvalidIntegerLiteral { raw, span } = err else {
-            panic!("expected InvalidIntegerLiteral for `{sql}`, got {err:?}");
-        };
-        assert!(raw.contains(digits), "expected `{digits}` in raw `{raw}`");
-        let text_span = span.expect("expected non-empty span for integer overflow");
-        assert!(text_span.len > 0);
-        assert_span_in_bounds(sql, text_span);
+    for (sql, value) in cases {
+        let lowered = lower_ok(sql);
+        assert_eq!(
+            format!("{}", lowered.plan),
+            format!(
+                "Project [order_id AS order_id]\n  Filter [amount > NUMERIC '{value}']\n    \
+                 Scan orders"
+            ),
+            "`{sql}`"
+        );
     }
 }
 
