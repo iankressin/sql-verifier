@@ -334,6 +334,19 @@ fn session_time_zone_numbers_and_posix_specs() {
         assert_eq!(SessionTimeZone::from_setting(hours), Some(fixed(seconds_east)), "{hours}");
     }
     assert_eq!(SessionTimeZone::from_setting(".5"), Some(fixed(1_800)));
+    for (hours, seconds_east) in [
+        ("0.0002777778", 1),
+        ("0.000277777", 0),
+        ("0.0005555556", 2),
+        ("0.00027777777777777777", 1),
+        ("0.000277777777777777", 0),
+        ("0.99999999999999999999", 3_600),
+        ("1.0000000000000000000000001", 3_600),
+        ("00005.5000", 19_800),
+        ("167.9999999999999", 604_799),
+    ] {
+        assert_eq!(SessionTimeZone::from_setting(hours), Some(fixed(seconds_east)), "{hours}");
+    }
     assert_eq!(
         SessionTimeZone::from_setting("UTC+05"),
         Some(SessionTimeZone::Named("UTC+05".to_owned()))
@@ -343,7 +356,7 @@ fn session_time_zone_numbers_and_posix_specs() {
         parse_timestamptz("2026-01-01 00:00", &posix),
         parse_timestamptz("2026-01-01 05:00+00", &SessionSettings::default())
     );
-    for invalid in ["168", "0530", "5:30", "1e1", "UTC+168", "abc25def"] {
+    for invalid in ["168", "167.99999999999999", "0530", "5:30", "1e1", "UTC+168", "abc25def"] {
         assert_eq!(SessionTimeZone::from_setting(invalid), None, "{invalid:?}");
     }
 }

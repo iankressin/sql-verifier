@@ -2,6 +2,7 @@ use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
 use sqlws_ir::{Date, SqlType, Timestamp};
 
 use super::TemporalError;
+use super::numbers::integral_f64_to_i64;
 use super::rules::ZoneRules;
 use super::zones;
 
@@ -128,26 +129,20 @@ impl SessionTimeZone {
     }
 }
 
-// PostgreSQL's SET TimeZone reads a bare number as hours EAST of UTC (the SQL convention),
-// truncated to whole seconds, while the POSIX zone `UTC+5` counts hours west. Like a POSIX
+// PostgreSQL's SET TimeZone reads a bare number as hours EAST of UTC (the SQL convention), while
+// the POSIX zone `UTC+5` counts hours west. It reads the number with strtod and truncates the
+// double `hours * 3600` to whole seconds, so `0.0002777778` is one second east. Like a POSIX
 // offset, it must stay below 168 hours.
 fn decimal_hours_in_seconds(text: &str) -> Option<i32> {
-    const SECONDS_PER_HOUR: i64 = 3_600;
-    const LIMIT_SECONDS: i64 = 168 * SECONDS_PER_HOUR;
+    const SECONDS_PER_HOUR: f64 = 3_600.0;
+    const LIMIT_SECONDS: i64 = 168 * 3_600;
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let all_digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
     if (whole.is_empty() && fraction.is_empty()) || !all_digits(whole) || !all_digits(fraction) {
         return None;
     }
-    let whole_hours = if whole.is_empty() { 0 } else { whole.parse::<i64>().ok()? };
-    let fraction_digits = fraction.get(..9).unwrap_or(fraction);
-    let fraction_seconds = if fraction_digits.is_empty() {
-        0
-    } else {
-        let scale = 10_i64.checked_pow(u32::try_from(fraction_digits.len()).ok()?)?;
-        fraction_digits.parse::<i64>().ok()? * SECONDS_PER_HOUR / scale
-    };
-    let seconds = whole_hours.checked_mul(SECONDS_PER_HOUR)?.checked_add(fraction_seconds)?;
+    let hours: f64 = text.parse().ok()?;
+    let seconds = integral_f64_to_i64((hours * SECONDS_PER_HOUR).trunc())?;
     i32::try_from(seconds).ok().filter(|_| seconds < LIMIT_SECONDS)
 }
 
