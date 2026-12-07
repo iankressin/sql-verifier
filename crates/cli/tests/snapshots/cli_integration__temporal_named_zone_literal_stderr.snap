@@ -1,0 +1,10 @@
+---
+source: crates/cli/tests/cli_integration.rs
+expression: stderr
+---
+  × time zone "america/sao_paulo" needs a time-zone database, which sqlws does not bundle yet
+   ╭─[tests/fixtures/temporal_named_zone_literal.sql:4:50]
+ 3 │ FROM int_binance_token_prices
+ 4 │ WHERE token = 'BTC' AND open_time >= TIMESTAMPTZ '2026-11-01 00:00 America/Sao_Paulo'
+   ·                                                  ────────────────────────────────────
+   ╰────
