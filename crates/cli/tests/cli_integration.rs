@@ -12,6 +12,7 @@ const BOUND_OVERRIDE_QUERY_PATH: &str = "tests/fixtures/bound_override.sql";
 const BAD_LAW_COLUMN_QUERY_PATH: &str = "tests/fixtures/bad_law_column.sql";
 const NO_LAWS_QUERY_PATH: &str = "tests/fixtures/no_laws.sql";
 const UNSUPPORTED_CTE_QUERY_PATH: &str = "tests/fixtures/unsupported_cte.sql";
+const CTE_QUERY_PATH: &str = "tests/fixtures/cte_paid_orders.sql";
 
 struct CliRun {
     status: ExitStatus,
@@ -144,6 +145,20 @@ fn multi_file_json_output() {
     assert_eq!(files[1]["query"], FAILING_QUERY_PATH);
     assert_eq!(files[1]["bound"], 3);
     assert_all_outcomes_have_variant(&files[1], "Violated");
+}
+
+#[test]
+fn cte_joined_on_shared_column_name_verifies_each_law() {
+    let run =
+        run_cli(&["sqlws", "check", "--schema", SCHEMA_PATH, "--format", "json", CTE_QUERY_PATH]);
+
+    assert_eq!(run.status, ExitStatus::Violated);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    let report: serde_json::Value =
+        serde_json::from_slice(run.stdout.as_bytes()).expect("stdout should be valid JSON");
+    let results = &report["files"][0]["results"];
+    assert!(results[0]["outcome"].get("ProvenUpToBound").is_some(), "unique: {results}");
+    assert!(results[1]["outcome"].get("Violated").is_some(), "preserves_sum: {results}");
 }
 
 #[test]

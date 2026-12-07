@@ -7,7 +7,7 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{ColumnName, IrError, JoinKind, RelationalExpression, TableName};
 
-use super::{LoweredQuery, Lowerer, Result, normalize_ident};
+use super::{Lowerer, Result, normalize_ident};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TableScope {
@@ -24,25 +24,20 @@ impl Lowerer<'_> {
         let mut scope = self.clone();
         let mut declared = BTreeSet::new();
         for cte in cte_tables {
-            let (name, name_span) = self.lower_table_alias(&cte.alias)?;
+            // [NOT] MATERIALIZED is a planner hint and never changes the rows a query returns.
+            let Cte { alias, query, from, materialized: _, closing_paren_token: _ } = cte;
+            let (name, name_span) = self.lower_table_alias(alias)?;
             // PostgreSQL rejects a WITH clause that declares the same query name twice.
             if !declared.insert(name.clone()) {
                 return Err(self.ir_error(IrError::DuplicateTableScope(name), name_span));
             }
+            if let Some(from) = from {
+                return Err(self.unsupported("CTE FROM clause", from.span));
+            }
             // A non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
-            let lowered = scope.lower_cte_query(cte)?;
-            scope.ctes.insert(name, lowered);
+            scope.ctes.insert(name, scope.lower_query(query)?);
         }
         Ok(scope)
-    }
-
-    fn lower_cte_query(&self, cte: &Cte) -> Result<LoweredQuery> {
-        // [NOT] MATERIALIZED is a planner hint and never changes the rows a query returns.
-        let Cte { alias: _, query, from, materialized: _, closing_paren_token: _ } = cte;
-        if let Some(from) = from {
-            return Err(self.unsupported("CTE FROM clause", from.span));
-        }
-        self.lower_query(query)
     }
 
     pub(super) fn scope_columns(&self, table: &TableName) -> Option<Vec<ColumnName>> {
