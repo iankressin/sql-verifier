@@ -713,18 +713,51 @@ fn join_using_left_fanout_violates_uniqueness_and_sum_preservation() {
     assert_has_duplicate_payment_rows(unique_order_payment);
 }
 
+fn assert_anti_join_counterexample(law_result: &serde_json::Value) {
+    let order_ids = violated_output_cells(law_result, "order_id");
+    let right_keys = violated_output_cells(law_result, "right_key");
+    assert!(
+        !order_ids.is_empty(),
+        "anti-join counterexample must produce at least one surviving row, got: {law_result}",
+    );
+    assert_eq!(order_ids.len(), right_keys.len());
+    for (order_id, right_key) in order_ids.iter().zip(&right_keys) {
+        assert!(order_id["Int"].is_number(), "merged order_id must be non-null Int: {order_id}");
+        assert_eq!(right_key.as_str(), Some("Null"), "anti-join right_key must be Null");
+    }
+}
+
 #[test]
 fn join_using_anti_join_keeps_left_key_non_null_when_right_is_null() {
     let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_ANTI_JOIN_QUERY_PATH);
-    assert_eq!(status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound"]);
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound", "Violated"]);
+    let [_, _, not_null_right] = law_results(&report) else {
+        panic!("expected three law results, got: {report}");
+    };
+    assert_eq!(violated_output_columns(not_null_right), ["order_id", "amount", "right_key"]);
+    assert_anti_join_counterexample(not_null_right);
 }
 
 #[test]
 fn join_using_alias_exposes_merged_columns_via_qualified_wildcard_and_ref() {
     let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_ALIAS_QUERY_PATH);
-    assert_eq!(status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound", "ProvenUpToBound"]);
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(
+        outcome_names(&report),
+        ["ProvenUpToBound", "ProvenUpToBound", "ProvenUpToBound", "Violated"],
+    );
+    let [_, _, _, not_null_right] = law_results(&report) else {
+        panic!("expected four law results, got: {report}");
+    };
+    assert_eq!(
+        violated_output_columns(not_null_right),
+        ["order_id", "merged_id", "amount", "right_key"],
+    );
+    assert_anti_join_counterexample(not_null_right);
+    let order_ids = violated_output_cells(not_null_right, "order_id");
+    let merged_ids = violated_output_cells(not_null_right, "merged_id");
+    assert_eq!(order_ids, merged_ids, "j.* order_id and j.order_id merged_id must match");
 }
 
 #[test]
