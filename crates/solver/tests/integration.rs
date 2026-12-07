@@ -8,6 +8,8 @@ mod core_solver;
 mod fuzz;
 #[path = "integration/fuzz_oracle.rs"]
 mod fuzz_oracle;
+#[path = "integration/input_domain.rs"]
+mod input_domain;
 #[path = "integration/oracle/mod.rs"]
 mod oracle;
 #[path = "integration/oracle_tests/mod.rs"]

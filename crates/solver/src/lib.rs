@@ -3,6 +3,7 @@
 //!
 //! This crate never sees SQL text or TOML; it consumes only `ir` values.
 
+mod domain;
 mod encode;
 mod error;
 mod extract;
@@ -27,10 +28,11 @@ use crate::relational::encode_rel;
 use crate::sym::{SymInputs, SymTable};
 use crate::text_domain::TextDomain;
 
+pub use domain::{InputDomain, InputDomainError};
 pub use error::SolverError;
 
 /// Verifies every law in `spec` against `plan` using iterative deepening from bound `1` up to
-/// `spec.max_bound`.
+/// `spec.max_bound`, over every database `PostgreSQL` can store ([`InputDomain::POSTGRES`]).
 ///
 /// # Errors
 /// Returns [`SolverError`] if `plan` or `spec` fails IR validation, encoding fails, Z3 returns
@@ -39,13 +41,29 @@ pub fn verify(
     plan: &RelationalExpression,
     spec: &VerificationSpec,
 ) -> Result<Vec<LawResult>, SolverError> {
-    let problem = Problem::new(plan, spec)?;
+    verify_in_domain(plan, spec, InputDomain::POSTGRES)
+}
+
+/// Verifies like [`verify`], but symbolic input cells only take values inside `domain`.
+///
+/// A law proven here holds only for databases whose input values lie in `domain`; with
+/// [`InputDomain::POSTGRES`] this is exactly [`verify`].
+///
+/// # Errors
+/// Returns [`SolverError`] if `plan` or `spec` fails IR validation, encoding fails, Z3 returns
+/// `Unknown`, or counterexample extraction fails.
+pub fn verify_in_domain(
+    plan: &RelationalExpression,
+    spec: &VerificationSpec,
+    domain: InputDomain,
+) -> Result<Vec<LawResult>, SolverError> {
+    let problem = Problem::new(plan, spec, domain)?;
     let verify_law = |law: &Law| Ok(LawResult { law: law.clone(), outcome: problem.verify(law)? });
     spec.laws.iter().map(verify_law).collect()
 }
 
 /// Returns a deterministic SMT-LIB2 representation of the bounded verification constraints for
-/// `(plan, spec, law, bound)`.
+/// `(plan, spec, law, bound)` over [`InputDomain::POSTGRES`].
 ///
 /// # Errors
 /// Returns [`SolverError`] if `plan`, `spec`'s catalog or axioms, or `law` fails IR validation, or
@@ -60,7 +78,13 @@ pub fn dump_smt2(
     sqlws_ir::validate_catalog(&spec.catalog)?;
     spec.axioms.iter().try_for_each(|axiom| sqlws_ir::validate_axiom(&spec.catalog, axiom))?;
     sqlws_ir::validate_law(&spec.catalog, &output_schema, law)?;
-    let problem = Problem { plan, spec, output_schema, text_domain: TextDomain::from_plan(plan) };
+    let problem = Problem {
+        plan,
+        spec,
+        output_schema,
+        text_domain: TextDomain::from_plan(plan),
+        input_domain: InputDomain::POSTGRES,
+    };
     problem.solve(law, bound.get(), |solver, _, _| Ok(solver.to_string()))
 }
 
@@ -69,16 +93,19 @@ pub(crate) struct Problem<'a> {
     spec: &'a VerificationSpec,
     output_schema: OutputSchema,
     text_domain: TextDomain,
+    input_domain: InputDomain,
 }
 
 impl<'a> Problem<'a> {
     fn new(
         plan: &'a RelationalExpression,
         spec: &'a VerificationSpec,
+        input_domain: InputDomain,
     ) -> Result<Self, SolverError> {
         let output_schema = sqlws_ir::validate_plan(&spec.catalog, plan)?;
         sqlws_ir::validate_spec(spec, &output_schema)?;
-        Ok(Self { plan, spec, output_schema, text_domain: TextDomain::from_plan(plan) })
+        let text_domain = TextDomain::from_plan(plan);
+        Ok(Self { plan, spec, output_schema, text_domain, input_domain })
     }
 
     fn verify(&self, law: &Law) -> Result<VerificationOutcome, SolverError> {
@@ -119,7 +146,8 @@ impl<'a> Problem<'a> {
     ) -> Result<T, SolverError> {
         z3::with_z3_config(&Config::new(), || {
             let solver = Solver::new();
-            let (inputs, schema_constraints) = alloc_input_tables(&self.spec.catalog, bound);
+            let (inputs, schema_constraints) =
+                alloc_input_tables(&self.spec.catalog, bound, self.input_domain);
             let axiom_constraints = encode_axioms(&self.spec.axioms, &inputs)?;
             let output = encode_rel(self.plan, &inputs, &self.text_domain)?;
             let violation = encode_law_violation(law, &inputs, &output)?;

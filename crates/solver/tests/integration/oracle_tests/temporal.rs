@@ -2,8 +2,10 @@ use sqlws_ir::{
     Catalog, CellValue, CivilDate, CivilTime, Date, Row, SqlType, TableInstance, Timestamp,
 };
 
-use crate::fuzz::temporal_pool::{date_pool, duckdb_max_timestamp, timestamp_pool};
-use crate::oracle::{DuckDbSession, OracleError, assert_bag_eq};
+use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
+use crate::oracle::{
+    DuckDbSession, OracleError, assert_bag_eq, duckdb_input_domain, duckdb_max_timestamp,
+};
 use crate::support::dsl::{catalog, inputs, null_col, row, table_rows, table_schema};
 
 const COLUMNS: [&str; 3] = ["d", "ts", "tz"];
@@ -124,4 +126,96 @@ fn oracle_fails_loudly_on_values_only_one_side_can_represent() {
             "{sql}: expected OutsidePostgresDomain for {expected_ty}, got {result:?}",
         );
     }
+}
+
+fn civil_timestamp(date: CivilDate, time: CivilTime) -> Timestamp {
+    Timestamp::from_civil(date, time).expect("valid timestamp")
+}
+
+#[test]
+fn duckdb_accepts_its_derived_max_timestamp_and_rejects_one_microsecond_later() {
+    let max = duckdb_max_timestamp();
+    let clock = CivilTime { hour: 4, minute: 0, second: 54, microsecond: 775_806 };
+    assert_eq!(max, civil_timestamp(CivilDate::new(294_247, 1, 10), clock));
+    assert!(max < Timestamp::MAX, "DuckDB's maximum lies inside PostgreSQL's finite range");
+    assert_eq!(duckdb_input_domain().finite_timestamp_max(), max);
+    assert_eq!(duckdb_input_domain().finite_timestamp_min(), Timestamp::MIN);
+
+    let mut session = open_session();
+    let accepted = session
+        .query_current(concat!(
+            "SELECT TIMESTAMP '294247-01-10 04:00:54.775806' AS ts, ",
+            "TIMESTAMPTZ '294247-01-10 04:00:54.775806+00' AS tz",
+        ))
+        .expect("DuckDB parses its maximum timestamp");
+    assert_eq!(accepted.rows, vec![row([CellValue::Timestamp(max), CellValue::TimestampTz(max)])]);
+    for sql in [
+        "SELECT TIMESTAMP '294247-01-10 04:00:54.775807' AS v",
+        "SELECT TIMESTAMPTZ '294247-01-10 04:00:54.775807+00' AS v",
+    ] {
+        let rejected = session.query_current(sql);
+        assert!(matches!(rejected, Err(OracleError::DuckDb(_))), "{sql}: {rejected:?}");
+    }
+
+    let at_max = temporal_row(Date::MAX, max);
+    let loaded = session
+        .execute_one(
+            "SELECT * FROM t",
+            &temporal_catalog(),
+            &inputs([("t", table_rows(&COLUMNS, vec![at_max.clone()]))]),
+        )
+        .expect("the bound loads as a query parameter");
+    assert_eq!(loaded.rows, vec![at_max]);
+    let beyond = max.checked_add_micros(1).expect("still a PostgreSQL value");
+    let over = row([CellValue::Null, CellValue::Timestamp(beyond), CellValue::Null]);
+    let result = session.execute_one(
+        "SELECT * FROM t",
+        &temporal_catalog(),
+        &inputs([("t", table_rows(&COLUMNS, vec![over]))]),
+    );
+    assert_eq!(
+        result,
+        Err(OracleError::UnrepresentableInDuckDb { value: CellValue::Timestamp(beyond) })
+    );
+}
+
+#[test]
+fn duckdb_timestamp_minimum_and_date_range_cover_postgresql_so_need_no_narrowing() {
+    let mut session = open_session();
+    let extremes = session
+        .query_current(concat!(
+            "SELECT DATE '4714-11-24 (BC)' AS d_min, DATE '5874897-12-31' AS d_max, ",
+            "TIMESTAMP '4714-11-24 (BC) 00:00:00' AS ts_min, ",
+            "TIMESTAMPTZ '4714-11-24 (BC) 00:00:00+00' AS tz_min",
+        ))
+        .expect("DuckDB parses PostgreSQL's extreme values");
+    let expected = row([
+        CellValue::Date(Date::MIN),
+        CellValue::Date(Date::MAX),
+        CellValue::Timestamp(Timestamp::MIN),
+        CellValue::TimestampTz(Timestamp::MIN),
+    ]);
+    assert_eq!(extremes.rows, vec![expected]);
+
+    for (sql, ty) in [
+        ("SELECT DATE '4714-11-23 (BC)' AS v", SqlType::Date),
+        ("SELECT DATE '5874898-01-01' AS v", SqlType::Date),
+    ] {
+        let beyond_postgres = session.query_current(sql);
+        assert!(
+            matches!(beyond_postgres, Err(OracleError::OutsidePostgresDomain { ty: actual, .. }) if actual == ty),
+            "{sql}: DuckDB holds the value PostgreSQL cannot, got {beyond_postgres:?}",
+        );
+    }
+
+    let extreme_rows =
+        vec![temporal_row(Date::MIN, Timestamp::MIN), temporal_row(Date::MAX, Timestamp::MIN)];
+    let loaded = session
+        .execute_one(
+            "SELECT * FROM t",
+            &temporal_catalog(),
+            &inputs([("t", table_rows(&COLUMNS, extreme_rows.clone()))]),
+        )
+        .expect("PostgreSQL's extreme dates load as query parameters");
+    assert_eq!(assert_bag_eq(&table_rows(&COLUMNS, extreme_rows), &loaded), Ok(()));
 }

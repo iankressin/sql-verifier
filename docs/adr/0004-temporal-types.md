@@ -116,6 +116,9 @@ and render in PostgreSQL ISO output style, `timestamptz` in UTC: `2026-11-01`,
 
 The DuckDB oracle maps the types to `DATE`, `TIMESTAMP`, `TIMESTAMPTZ`, converting from the
 2000-01-01 epoch to DuckDB's 1970-01-01 epoch.
+DuckDB's largest finite timestamp (294247-01-10 04:00:54.775806) is below PostgreSQL's, so oracle
+and fuzz runs verify through `sqlws_solver::verify_in_domain` with the finite timestamp range
+narrowed to DuckDB's; `verify` keeps PostgreSQL's full domain, so proofs are unaffected.
 
 ### Out of scope
 

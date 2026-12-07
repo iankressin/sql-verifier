@@ -2,8 +2,11 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use proptest::prelude::{BoxedStrategy, any};
-use proptest::test_runner::{Config, FileFailurePersistence, TestCaseError, TestRunner};
-use sqlws_ir::{Counterexample, Law, LawResult, TableInstance, TableName, VerificationOutcome};
+use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
+use sqlws_ir::{
+    BinaryOp, CellValue, Counterexample, JoinKind, Law, LawResult, RelationalExpression, SqlType,
+    TableInstance, TableName, Timestamp, VerificationOutcome,
+};
 
 use crate::fuzz::r#gen::{
     FuzzCase, join_aggregate_case_strategy, join_case_strategy, single_table_case_strategy,
@@ -11,8 +14,12 @@ use crate::fuzz::r#gen::{
 use crate::fuzz::sample::sample_valid_datasets;
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{
-    DuckDbSession, OracleError, check_schema_and_axioms, evaluate_law, execute_in_duckdb,
-    verify_counterexample_with,
+    DuckDbSession, OracleError, check_schema_and_axioms, duckdb_input_domain, evaluate_law,
+    execute_in_duckdb, verify_counterexample_with,
+};
+use crate::support::dsl::{
+    bin, catalog, inputs, int_lit, not_null_col, proj_item, qcol, row, scan, spec, table_rows,
+    table_schema, timestamptz_lit, unique_axiom, unique_law,
 };
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
@@ -55,20 +62,21 @@ fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
     let strategy = (case_strategy, any::<u64>());
     runner
         .run(&strategy, |(case, sample_seed)| {
-            assert_bidirectional_soundness(&case, sample_seed, &mut session.borrow_mut())
+            assert_bidirectional_soundness(&case, sample_seed, &mut session.borrow_mut());
+            Ok(())
         })
         .unwrap_or_else(|err| panic!("bidirectional fuzz suite failed:\n{err}"));
 }
 
-fn assert_bidirectional_soundness(
-    case: &FuzzCase,
-    sample_seed: u64,
-    session: &mut DuckDbSession,
-) -> Result<(), TestCaseError> {
+fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &mut DuckDbSession) {
     let sql = render_sql(&case.plan);
-    let results = sqlws_solver::verify(&case.plan, &case.spec).unwrap_or_else(|err| {
-        panic!("sqlws_solver::verify failed:\nsql: {sql}\n{}\nerror: {err:?}", case.fmt_context())
-    });
+    let results = sqlws_solver::verify_in_domain(&case.plan, &case.spec, duckdb_input_domain())
+        .unwrap_or_else(|err| {
+            panic!(
+                "sqlws_solver::verify_in_domain failed:\nsql: {sql}\n{}\nerror: {err:?}",
+                case.fmt_context()
+            )
+        });
     assert_eq!(
         results.len(),
         case.spec.laws.len(),
@@ -77,14 +85,13 @@ fn assert_bidirectional_soundness(
     );
     let (violated, proven) = partition_outcomes(case, &sql, results);
     for (law, cx) in &violated {
-        assert_violated_outcome(case, &sql, law, cx, session)?;
+        assert_violated_outcome(case, &sql, law, cx, session);
     }
     if !proven.is_empty() {
         let ctx =
             ProvenBatchContext { case, sql: &sql, laws: &proven, bound: case.spec.max_bound.get() };
         assert_proven_batch(&ctx, sample_seed, session);
     }
-    Ok(())
 }
 
 fn partition_outcomes(
@@ -117,20 +124,13 @@ fn assert_violated_outcome(
     law: &Law,
     cx: &Counterexample,
     session: &mut DuckDbSession,
-) -> Result<(), TestCaseError> {
-    let checked = verify_counterexample_with(session, sql, &case.spec, law, cx);
-    if let Err(OracleError::UnrepresentableInDuckDb { value }) = &checked {
-        return Err(TestCaseError::reject(format!(
-            "counterexample holds {value:?}, a PostgreSQL value beyond DuckDB's range"
-        )));
-    }
-    if let Err(err) = checked {
+) {
+    if let Err(err) = verify_counterexample_with(session, sql, &case.spec, law, cx) {
         panic!(
             "counterexample rejected by DuckDB oracle:\nsql: {sql}\n{}\nlaw: {law:#?}\ncounterexample: {cx:#?}\nerror: {err:?}",
             case.fmt_context(),
         );
     }
-    Ok(())
 }
 
 fn assert_proven_batch(
@@ -197,4 +197,93 @@ fn fuzz_join_queries() {
 #[test]
 fn fuzz_join_aggregate_queries() {
     run_fuzz_suite(20, join_aggregate_case_strategy());
+}
+
+fn committed_regression_case() -> FuzzCase {
+    let a_col = |column: &str| qcol("a", column);
+    let on = bin(
+        BinaryOp::Or,
+        bin(BinaryOp::Neq, a_col("c2"), qcol("b", "c2")),
+        bin(
+            BinaryOp::And,
+            a_col("c1"),
+            bin(BinaryOp::Lte, bin(BinaryOp::Sub, qcol("b", "c0"), a_col("c0")), a_col("c0")),
+        ),
+    );
+    let join = RelationalExpression::Join {
+        kind: JoinKind::Left,
+        left: Box::new(scan("t0", Some("a"))),
+        right: Box::new(scan("t0", Some("b"))),
+        on,
+    };
+    let since = Timestamp::from_micros(-63_082_281_600_000_001).expect("PostgreSQL timestamp");
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Filter {
+            input: Box::new(join),
+            predicate: bin(BinaryOp::Lte, timestamptz_lit(since), a_col("c2")),
+        }),
+        items: vec![proj_item(int_lit(0), "p0")],
+    };
+    let t0 = table_schema(
+        "t0",
+        vec![
+            not_null_col("c0", SqlType::Int),
+            not_null_col("c1", SqlType::Bool),
+            not_null_col("c2", SqlType::TimestampTz),
+        ],
+    );
+    let spec = spec(
+        catalog(vec![t0]),
+        vec![unique_axiom("t0", &["c2"], false)],
+        vec![unique_law(&["p0"], false)],
+        2,
+    );
+    FuzzCase { plan, spec }
+}
+
+fn assert_postgres_domain_witness_replays_or_exceeds_duckdb(
+    session: &mut DuckDbSession,
+    case: &FuzzCase,
+    law: &Law,
+    cx: &Counterexample,
+) {
+    let sql = render_sql(&case.plan);
+    let replay = verify_counterexample_with(session, &sql, &case.spec, law, cx);
+    assert!(
+        matches!(replay, Ok(()) | Err(OracleError::UnrepresentableInDuckDb { .. })),
+        "a PostgreSQL-domain witness replays or lies above DuckDB's maximum: {replay:?}\n{cx:#?}"
+    );
+}
+
+#[test]
+fn committed_regression_case_replays_in_duckdb_without_rejection() {
+    let case = committed_regression_case();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
+    let sql = render_sql(&case.plan);
+    let postgres_results = sqlws_solver::verify(&case.plan, &case.spec).expect("verify");
+    let (violated, _) = partition_outcomes(&case, &sql, postgres_results);
+    let [(law, cx)] = violated.as_slice() else { panic!("one violated law: {violated:#?}") };
+    assert_postgres_domain_witness_replays_or_exceeds_duckdb(&mut session, &case, law, cx);
+    assert_bidirectional_soundness(&case, 455_010_624_383_219_941, &mut session);
+}
+
+#[test]
+fn committed_regression_case_accepts_a_postgres_domain_witness_inside_duckdb_range() {
+    let case = committed_regression_case();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
+    let at = |micros| {
+        CellValue::TimestampTz(Timestamp::from_micros(micros).expect("PostgreSQL timestamp"))
+    };
+    let t0 = table_rows(
+        &["c0", "c1", "c2"],
+        vec![
+            row([CellValue::Int(0), CellValue::Bool(false), at(0)]),
+            row([CellValue::Int(0), CellValue::Bool(false), at(1)]),
+        ],
+    );
+    let duplicate_p0 =
+        table_rows(&["p0"], vec![row([CellValue::Int(0)]), row([CellValue::Int(0)])]);
+    let cx = Counterexample { inputs: inputs([("t0", t0)]), output: duplicate_p0 };
+    let law = unique_law(&["p0"], false);
+    assert_postgres_domain_witness_replays_or_exceeds_duckdb(&mut session, &case, &law, &cx);
 }

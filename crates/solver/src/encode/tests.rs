@@ -7,9 +7,12 @@ use sqlws_ir::{
 use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver};
 
+use crate::domain::InputDomain;
 use crate::relational::encode_rel;
 use crate::sym::{SymTable, SymVal};
-use crate::test_support::{assert_invariant_err, col_meta, int_val, sym_row, sym_table};
+use crate::test_support::{
+    assert_invariant_err, civil_timestamp, col_meta, int_val, sym_row, sym_table,
+};
 use crate::text_domain::TextDomain;
 
 use super::{alloc_input_tables, encode_axioms, encode_law_violation, keys_collide};
@@ -56,7 +59,7 @@ fn is_sat(formula: &Bool) -> bool {
 fn alloc_input_tables_enforces_prefix_packed_symmetry_and_not_null() {
     z3::with_z3_config(&Config::new(), || {
         let catalog = sample_catalog();
-        let (inputs, constraints) = alloc_input_tables(&catalog, 2);
+        let (inputs, constraints) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
         let parents = &inputs[&TableName::new("parents")];
         assert_eq!(parents.rows.len(), 2);
 
@@ -82,7 +85,7 @@ fn alloc_input_tables_enforces_prefix_packed_symmetry_and_not_null() {
 fn encode_axioms_handles_text_foreign_key_and_empty_parent_table() {
     z3::with_z3_config(&Config::new(), || {
         let catalog = sample_catalog();
-        let (mut inputs, _) = alloc_input_tables(&catalog, 1);
+        let (mut inputs, _) = alloc_input_tables(&catalog, 1, InputDomain::POSTGRES);
         let parent_schema = inputs[&TableName::new("parents")].schema.clone();
         inputs.insert(
             TableName::new("parents"),
@@ -119,7 +122,7 @@ fn encode_axioms_handles_text_foreign_key_and_empty_parent_table() {
 fn keys_collide_and_null_literal_projection_respect_nulls_distinct() {
     z3::with_z3_config(&Config::new(), || {
         let catalog = sample_catalog();
-        let (inputs, _) = alloc_input_tables(&catalog, 2);
+        let (inputs, _) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
         let plan = RelationalExpression::Project {
             input: Box::new(RelationalExpression::Scan {
                 table: TableName::new("parents"),
@@ -283,7 +286,8 @@ fn domain_edges(neg_infinity: i128, min: i128, max: i128, infinity: i128) -> [(i
 #[test]
 fn temporal_columns_admit_only_the_finite_range_and_the_two_infinities() {
     z3::with_z3_config(&Config::new(), || {
-        let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 1);
+        let (inputs, constraints) =
+            alloc_input_tables(&temporal_catalog(), 1, InputDomain::POSTGRES);
         let row = &inputs[&TableName::new("t")].rows[0];
         let date_edges = domain_edges(
             Date::NEG_INFINITY.days().into(),
@@ -313,13 +317,15 @@ fn temporal_columns_admit_only_the_finite_range_and_the_two_infinities() {
 #[test]
 fn domain_constraints_are_added_once_per_temporal_cell_and_hold_for_null_cells() {
     z3::with_z3_config(&Config::new(), || {
-        let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 2);
+        let (inputs, constraints) =
+            alloc_input_tables(&temporal_catalog(), 2, InputDomain::POSTGRES);
         let symmetry = 1;
         let tz_not_null = 2;
         let temporal_cells = 3 * 2;
         assert_eq!(constraints.len(), symmetry + tz_not_null + temporal_cells);
 
-        let (_, int_bool_text_constraints) = alloc_input_tables(&sample_catalog(), 2);
+        let (_, int_bool_text_constraints) =
+            alloc_input_tables(&sample_catalog(), 2, InputDomain::POSTGRES);
         let symmetry_per_table = 2;
         let not_null_cells = 2 * 2;
         assert_eq!(int_bool_text_constraints.len(), symmetry_per_table + not_null_cells);
@@ -332,5 +338,43 @@ fn domain_constraints_are_added_once_per_temporal_cell_and_hold_for_null_cells()
         solver.assert(row.vals[0].is_null());
         solver.assert(temporal_term(&row.vals[0]).eq(Int::from_i64(i64::from(i32::MAX) - 1)));
         assert_eq!(solver.check(), SatResult::Unsat);
+    });
+}
+
+#[test]
+fn narrowed_domain_bounds_only_finite_timestamps_and_keeps_infinities_and_dates() {
+    z3::with_z3_config(&Config::new(), || {
+        let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
+        let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
+        let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 1, domain);
+        let row = &inputs[&TableName::new("t")].rows[0];
+        let date_edges = domain_edges(
+            Date::NEG_INFINITY.days().into(),
+            Date::MIN.days().into(),
+            Date::MAX.days().into(),
+            Date::INFINITY.days().into(),
+        );
+        let narrowed_edges = domain_edges(
+            Timestamp::NEG_INFINITY.micros().into(),
+            min.micros().into(),
+            max.micros().into(),
+            Timestamp::INFINITY.micros().into(),
+        );
+        let postgres_extremes =
+            [(Timestamp::MIN.micros().into(), false), (Timestamp::MAX.micros().into(), false)];
+        let timestamp_cases: Vec<(i128, bool)> =
+            narrowed_edges.into_iter().chain(postgres_extremes).collect();
+        for (col_idx, edges) in
+            [(0, date_edges.to_vec()), (1, timestamp_cases.clone()), (2, timestamp_cases)]
+        {
+            let term = temporal_term(&row.vals[col_idx]);
+            for (value, expected) in edges {
+                assert_eq!(
+                    admits(&constraints, term, value),
+                    expected,
+                    "column {col_idx} = {value}"
+                );
+            }
+        }
     });
 }
