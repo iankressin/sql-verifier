@@ -1,0 +1,4 @@
+-- @law unique(left_id)
+SELECT l.id AS left_id, r.id AS right_id
+FROM "a.b".c l
+LEFT JOIN a."b.c" r ON l.id = r.id
