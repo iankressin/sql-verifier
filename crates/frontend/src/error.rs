@@ -1,6 +1,6 @@
 use sqlws_ir::{IrError, SqlType, TableName};
 
-use crate::lower::{CastType, RangeError};
+use crate::lower::{CastType, JoinUsingError, RangeError};
 use crate::span::TextSpan;
 use crate::temporal::TemporalError;
 
@@ -72,6 +72,13 @@ pub enum FrontendError {
     },
 
     #[error("{source}")]
+    InvalidJoinUsing {
+        #[source]
+        source: JoinUsingError,
+        span: Option<TextSpan>,
+    },
+
+    #[error("{source}")]
     Ir {
         #[source]
         source: IrError,
@@ -92,6 +99,7 @@ impl FrontendError {
             | Self::InvalidTemporalLiteral { span, .. }
             | Self::InvalidCast { span, .. }
             | Self::InvalidRange { span, .. }
+            | Self::InvalidJoinUsing { span, .. }
             | Self::Ir { span, .. } => *span,
             Self::UnknownDirective { span, .. }
             | Self::InvalidDirectiveSyntax { span, .. }
@@ -111,9 +119,10 @@ impl FrontendError {
 mod tests {
     use std::error::Error as _;
 
-    use sqlws_ir::{IrError, TableName};
+    use sqlws_ir::{ColumnName, IrError, TableName};
 
     use super::FrontendError;
+    use crate::lower::{JoinSide, JoinUsingError};
     use crate::span::TextSpan;
 
     #[test]
@@ -141,6 +150,24 @@ mod tests {
         };
         assert_eq!(spanned.span(), Some(span));
         assert!(spanned.source().is_some());
+    }
+
+    #[test]
+    fn invalid_join_using_chains_source_and_reports_span() {
+        let span = TextSpan { offset: 12, len: 8 };
+        let err = FrontendError::InvalidJoinUsing {
+            source: JoinUsingError::MissingColumn {
+                column: ColumnName::new("order_id"),
+                side: JoinSide::Right,
+            },
+            span: Some(span),
+        };
+        assert_eq!(err.span(), Some(span));
+        assert!(err.source().is_some());
+        assert_eq!(
+            err.to_string(),
+            "column `order_id` specified in USING clause does not exist in right table"
+        );
     }
 
     #[test]

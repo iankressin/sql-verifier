@@ -10,6 +10,7 @@ use crate::error::FrontendError;
 
 use super::aggregate::SelectAggregates;
 use super::compare::ComparisonOp;
+use super::scope::FromScope;
 use super::{Lowerer, Result, normalize_ident};
 
 enum ExprTarget<'a> {
@@ -19,6 +20,7 @@ enum ExprTarget<'a> {
 
 pub(super) struct ExprCx<'c> {
     pub(super) scope: &'c OutputSchema,
+    pub(super) from_scope: &'c FromScope,
     target: ExprTarget<'c>,
 }
 
@@ -27,21 +29,24 @@ impl Lowerer<'_> {
         &self,
         expr: &Expr,
         scope: &OutputSchema,
+        from_scope: &FromScope,
     ) -> Result<ScalarExpression> {
-        self.lower_expr(expr, &mut ExprCx { scope, target: ExprTarget::Row })
+        self.lower_expr(expr, &mut ExprCx { scope, from_scope, target: ExprTarget::Row })
     }
 
     pub(super) fn lower_select_expr(
         &self,
         expr: &Expr,
         scope: &OutputSchema,
+        from_scope: &FromScope,
         aggs: &mut SelectAggregates,
     ) -> Result<ScalarExpression> {
-        self.lower_expr(expr, &mut ExprCx { scope, target: ExprTarget::Select(aggs) })
+        self.lower_expr(expr, &mut ExprCx { scope, from_scope, target: ExprTarget::Select(aggs) })
     }
 
     pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
         if let Some(col_ref) = self.column_ref(expr)? {
+            let col_ref = cx.from_scope.resolve_ref(col_ref);
             if let ExprTarget::Select(aggs) = &mut cx.target {
                 aggs.record_column(col_ref.clone(), expr.span());
             }
@@ -136,7 +141,7 @@ impl Lowerer<'_> {
     ) -> Result<ScalarExpression> {
         self.reject_clock_function(func, span)?;
         match &mut cx.target {
-            ExprTarget::Select(aggs) => aggs.aggregate(self, func, None),
+            ExprTarget::Select(aggs) => aggs.aggregate(self, func, None, cx.from_scope),
             ExprTarget::Row if func.over.is_some() => {
                 Err(self.unsupported("window function (OVER)", span))
             }

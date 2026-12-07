@@ -7,6 +7,7 @@ mod expr;
 mod from;
 mod preimage;
 mod range;
+mod scope;
 mod temporal;
 
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    Catalog, ColumnName, ColumnRef, IrError, OutputSchema, ProjectionItem, RelationalExpression,
+    Catalog, ColumnName, IrError, OutputSchema, ProjectionItem, RelationalExpression,
     ScalarExpression, TableName, validate_plan,
 };
 
@@ -30,10 +31,11 @@ use crate::temporal::{SessionSettings, TemporalError};
 
 use self::aggregate::SelectAggregates;
 use self::expr::unwrap_nested;
-use self::from::TableScope;
+use self::scope::FromScope;
 
 pub use self::cast_type::CastType;
 pub use self::range::{MalformedRangeDetail, RangeError, RangeType};
+pub use self::scope::{JoinSide, JoinUsingError};
 
 type Result<T, E = FrontendError> = std::result::Result<T, E>;
 
@@ -112,6 +114,10 @@ impl Lowerer<'_> {
 
     pub(super) fn range_error(&self, source: RangeError, span: Span) -> FrontendError {
         FrontendError::InvalidRange { source, span: self.span(span) }
+    }
+
+    pub(super) fn join_using_error(&self, source: JoinUsingError, span: Span) -> FrontendError {
+        FrontendError::InvalidJoinUsing { source, span: self.span(span) }
     }
 
     pub(super) fn call_span(&self, func: &Function) -> Option<TextSpan> {
@@ -198,20 +204,20 @@ impl Lowerer<'_> {
         let group_by = self.group_by_exprs(&select.group_by, select_span)?;
 
         // SQL logical evaluation order: FROM/JOIN -> WHERE -> GROUP BY/aggregate -> SELECT -> DISTINCT.
-        let (mut input, tables) = self.lower_from(&select.from, select_span)?;
+        let (mut input, from_scope) = self.lower_from(&select.from, select_span)?;
         let scope = self.static_scope(&input);
         if let Some(predicate) = &select.selection {
-            let predicate = self.lower_row_expr(predicate, &scope)?;
+            let predicate = self.lower_row_expr(predicate, &scope, &from_scope)?;
             input = RelationalExpression::Filter { input: Box::new(input), predicate };
         }
-        let mut aggs = SelectAggregates::new(self, &input, group_by, select_span)?;
-        let pending = self.lower_projection(&select.projection, &scope, &mut aggs)?;
+        let mut aggs = SelectAggregates::new(self, &input, group_by, &from_scope, select_span)?;
+        let pending = self.lower_projection(&select.projection, &scope, &from_scope, &mut aggs)?;
         let (input, items) = if aggs.is_aggregate() {
             let items = self.collect_aggregate_items(pending)?;
             let input = aggs.finish(self, input, select_span)?;
             (input, items)
         } else {
-            let items = self.expand_row_items(&tables, pending)?;
+            let items = self.expand_row_items(&from_scope, pending)?;
             (input, items)
         };
         let mut plan = RelationalExpression::Project { input: Box::new(input), items };
@@ -307,29 +313,34 @@ impl Lowerer<'_> {
         &self,
         projection: &'p [SelectItem],
         scope: &OutputSchema,
+        from_scope: &FromScope,
         aggs: &mut SelectAggregates,
     ) -> Result<Vec<PendingItem<'p>>> {
-        projection.iter().map(|item| self.lower_select_item(item, scope, aggs)).collect()
+        projection
+            .iter()
+            .map(|item| self.lower_select_item(item, scope, from_scope, aggs))
+            .collect()
     }
 
     fn lower_select_item<'p>(
         &self,
         item: &'p SelectItem,
         scope: &OutputSchema,
+        from_scope: &FromScope,
         aggs: &mut SelectAggregates,
     ) -> Result<PendingItem<'p>> {
         match item {
             SelectItem::UnnamedExpr(expr) => {
-                let lowered = self.lower_select_expr(expr, scope, aggs)?;
+                let lowered = self.lower_select_expr(expr, scope, from_scope, aggs)?;
                 let alias = self.bare_column_alias(expr)?;
                 Ok(PendingItem::Projection(ProjectionItem { expr: lowered, alias }))
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 let alias = ColumnName::new(normalize_ident(alias));
                 let lowered = if let Expr::Function(func) = unwrap_nested(expr) {
-                    aggs.aggregate(self, func, Some(&alias))?
+                    aggs.aggregate(self, func, Some(&alias), from_scope)?
                 } else {
-                    self.lower_select_expr(expr, scope, aggs)?
+                    self.lower_select_expr(expr, scope, from_scope, aggs)?
                 };
                 Ok(PendingItem::Projection(ProjectionItem { expr: lowered, alias }))
             }
@@ -363,7 +374,7 @@ impl Lowerer<'_> {
 
     fn expand_row_items(
         &self,
-        tables: &[TableScope],
+        from_scope: &FromScope,
         pending: Vec<PendingItem<'_>>,
     ) -> Result<Vec<ProjectionItem>> {
         let mut items = Vec::with_capacity(pending.len());
@@ -371,7 +382,7 @@ impl Lowerer<'_> {
             match entry {
                 PendingItem::Projection(item) => items.push(item),
                 PendingItem::Wildcard { options, qualifier, .. } => {
-                    items.extend(self.lower_wildcard(tables, options, qualifier)?);
+                    items.extend(self.lower_wildcard(from_scope, options, qualifier)?);
                 }
             }
         }
@@ -380,44 +391,33 @@ impl Lowerer<'_> {
 
     fn lower_wildcard(
         &self,
-        tables: &[TableScope],
+        from_scope: &FromScope,
         options: &WildcardAdditionalOptions,
         qualifier: Option<&SelectItemQualifiedWildcardKind>,
     ) -> Result<Vec<ProjectionItem>> {
         if has_wildcard_modifier(options) {
             return Err(self.unsupported("wildcard modifier", options.span()));
         }
-        let (target_tables, span) = match qualifier {
-            None => (tables, options.span()),
+        let columns = match qualifier {
+            None => from_scope.visible(),
             Some(SelectItemQualifiedWildcardKind::ObjectName(name)) => {
-                let qualified_table = self.qualified_table(tables, name)?;
-                (std::slice::from_ref(qualified_table), name.span())
+                let ident = self.single_ident(name, "multi-part wildcard qualifier")?;
+                let qualifier = TableName::new(normalize_ident(ident));
+                from_scope
+                    .qualified(&qualifier)
+                    .ok_or_else(|| self.ir_error(IrError::UnknownTable(qualifier), name.span()))?
             }
             Some(SelectItemQualifiedWildcardKind::Expr(expr)) => {
                 return Err(self.unsupported("expression wildcard", expr.span()));
             }
         };
-        let mut items = Vec::new();
-        for table in target_tables {
-            let schema = validate_plan(self.catalog, &table.relation)
-                .map_err(|source| self.ir_error(source, span))?;
-            items.extend(schema.columns.into_iter().map(|column| {
-                let col_ref = ColumnRef::qualified(table.scope_name.clone(), column.name.clone());
-                ProjectionItem { expr: ScalarExpression::Column(col_ref), alias: column.name }
-            }));
-        }
-        Ok(items)
-    }
-
-    fn qualified_table<'t>(
-        &self,
-        tables: &'t [TableScope],
-        name: &ObjectName,
-    ) -> Result<&'t TableScope> {
-        let ident = self.single_ident(name, "multi-part wildcard qualifier")?;
-        let qualifier = TableName::new(normalize_ident(ident));
-        let table = tables.iter().find(|table| table.scope_name == qualifier);
-        table.ok_or_else(|| self.ir_error(IrError::UnknownTable(qualifier), name.span()))
+        Ok(columns
+            .iter()
+            .map(|col| ProjectionItem {
+                expr: ScalarExpression::Column(col.target.clone()),
+                alias: col.name.clone(),
+            })
+            .collect())
     }
 
     fn bare_column_alias(&self, expr: &Expr) -> Result<ColumnName> {

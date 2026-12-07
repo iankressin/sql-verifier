@@ -604,9 +604,6 @@ fn rejects_unsupported_join_kinds() {
 #[test]
 fn rejects_join_using_natural_and_implicit_comma_join() {
     assert_unsupported_with_span(
-        "SELECT o.order_id, p.payment_id FROM orders o INNER JOIN payments p USING (order_id)",
-    );
-    assert_unsupported_with_span(
         "SELECT o.order_id, p.payment_id FROM orders o NATURAL JOIN payments p",
     );
     assert_unsupported_with_span("SELECT o.order_id, p.payment_id FROM orders o, payments p");

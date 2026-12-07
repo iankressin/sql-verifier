@@ -14,7 +14,8 @@ mod temporal;
 pub use directives::{QueryDirectives, SpannedLaw, parse_sql_directives};
 pub use error::FrontendError;
 pub use lower::{
-    CastType, LoweredQuery, MalformedRangeDetail, RangeError, RangeType, parse_and_lower_sql,
+    CastType, JoinSide, JoinUsingError, LoweredQuery, MalformedRangeDetail, RangeError, RangeType,
+    parse_and_lower_sql,
 };
 pub use prepare::{PreparedQuery, prepare_query};
 pub use schema::{SchemaSpec, parse_schema_toml};
