@@ -561,3 +561,116 @@ fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     let expected = table_rows(&alias_refs, vec![Row { cells }]);
     assert_rendered_sql_matches_bag(&cat, &plan, &one_row, &expected);
 }
+
+const ALL_TYPES: [SqlType; 6] = [
+    SqlType::Int,
+    SqlType::Bool,
+    SqlType::Text,
+    SqlType::Date,
+    SqlType::Timestamp,
+    SqlType::TimestampTz,
+];
+
+fn typed_null(ty: SqlType) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::TypedNull(ty))
+}
+
+#[test]
+fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
+    let columns: Vec<String> = (0..ALL_TYPES.len()).map(|idx| format!("c{idx}")).collect();
+    let cat = catalog(vec![table_schema(
+        "t",
+        ALL_TYPES.iter().zip(&columns).map(|(&ty, name)| null_col(name, ty)).collect(),
+    )]);
+    let items = ALL_TYPES
+        .iter()
+        .zip(&columns)
+        .flat_map(|(&ty, name)| {
+            [proj_item(ucol(name), name), proj_item(typed_null(ty), &format!("n{name}"))]
+        })
+        .collect();
+    let plan = RelationalExpression::Project { input: Box::new(scan("t", None)), items };
+    validate_plan(&cat, &plan).expect("typed NULL projection must validate");
+    let rendered = render_sql(&plan);
+    assert!(rendered.contains(r#"CAST(NULL AS TIMESTAMPTZ) AS "nc5""#), "{rendered}");
+
+    let typeofs = columns
+        .iter()
+        .map(|name| format!(r#"typeof("{name}") AS "{name}", typeof("n{name}") AS "n{name}""#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("SELECT {typeofs} FROM ({rendered})");
+    let nulls = row([0, 1, 2, 3, 4, 5].map(|_| CellValue::Null));
+    let one_row = inputs([(
+        "t",
+        table_rows(&columns.iter().map(String::as_str).collect::<Vec<_>>(), vec![nulls]),
+    )]);
+    let actual = execute_in_duckdb(&sql, &cat, &one_row)
+        .unwrap_or_else(|err| panic!("DuckDB failed for `{sql}`: {err:?}"));
+    let [types] = actual.rows.as_slice() else { panic!("one row expected: {actual:?}") };
+    for (ty, pair) in ALL_TYPES.iter().zip(types.cells.chunks(2)) {
+        let [column_type, null_type] = pair else { panic!("typeof pairs: {types:?}") };
+        assert_eq!(column_type, null_type, "{ty}: a typed NULL must have its column's DuckDB type");
+        assert!(matches!(column_type, CellValue::Text(_)), "{ty}: {column_type:?}");
+    }
+}
+
+#[test]
+fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
+    let cat = catalog(vec![table_schema(
+        "t",
+        vec![not_null_col("x", SqlType::Int), null_col("d", SqlType::Date)],
+    )]);
+    let null_bool = || typed_null(SqlType::Bool);
+    let plan = RelationalExpression::Project {
+        input: Box::new(scan("t", None)),
+        items: vec![
+            proj_item(bin(BinaryOp::Lt, ucol("d"), typed_null(SqlType::Date)), "d_lt"),
+            proj_item(bin(BinaryOp::Eq, typed_null(SqlType::Int), ucol("x")), "x_eq"),
+            proj_item(
+                bin(BinaryOp::And, null_bool(), ScalarExpression::Literal(Literal::Bool(false))),
+                "and_f",
+            ),
+            proj_item(
+                bin(BinaryOp::Or, null_bool(), ScalarExpression::Literal(Literal::Bool(true))),
+                "or_t",
+            ),
+            proj_item(unary(UnaryOp::Not, null_bool()), "not_n"),
+            proj_item(unary(UnaryOp::IsNull, typed_null(SqlType::Timestamp)), "is_n"),
+            proj_item(bin(BinaryOp::Add, typed_null(SqlType::Int), ucol("x")), "plus"),
+            proj_item(typed_null(SqlType::Text), "s"),
+        ],
+    };
+    let date = Date::from_civil(CivilDate::new(2026, 11, 1)).expect("valid date");
+    let input_tables = inputs([(
+        "t",
+        table_rows(
+            &["x", "d"],
+            vec![
+                row([CellValue::Int(1), CellValue::Date(date)]),
+                row([CellValue::Int(1), CellValue::Date(date)]),
+                row([CellValue::Int(2), CellValue::Null]),
+            ],
+        ),
+    )]);
+    let expected_row = row([
+        CellValue::Null,
+        CellValue::Null,
+        CellValue::Bool(false),
+        CellValue::Bool(true),
+        CellValue::Null,
+        CellValue::Bool(true),
+        CellValue::Null,
+        CellValue::Null,
+    ]);
+    let expected = table_rows(
+        &["d_lt", "x_eq", "and_f", "or_t", "not_n", "is_n", "plus", "s"],
+        vec![expected_row.clone(), expected_row.clone(), expected_row],
+    );
+    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+
+    let empty = inputs([("t", table_rows(&["x", "d"], Vec::new()))]);
+    let no_rows =
+        table_rows(&["d_lt", "x_eq", "and_f", "or_t", "not_n", "is_n", "plus", "s"], Vec::new());
+    assert_rendered_sql_matches_bag(&cat, &plan, &empty, &no_rows);
+}
