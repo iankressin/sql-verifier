@@ -1,4 +1,5 @@
 mod pg16_cases;
+mod pg16_zone_cases;
 
 use sqlws_ir::{Date, SqlType, Timestamp};
 
@@ -30,6 +31,55 @@ enum Expect {
 type Case = (&'static str, &'static [Session], [Expect; 3]);
 
 const ALL: &[Session] = &[Session::UtcMdy, Session::KolkataDmy, Session::PacificYmd];
+
+/// Named `TimeZone` sessions (`DateStyle` ISO, MDY) of the zone-aware recorded cases.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum ZoneSession {
+    Utc,
+    NewYork,
+    SaoPaulo,
+    Moscow,
+    Apia,
+    LordHowe,
+    Kathmandu,
+    Casablanca,
+    Dublin,
+}
+
+type ZoneCase = (&'static str, &'static [ZoneSession], [Expect; 3]);
+
+const ALL_ZONES: &[ZoneSession] = &[
+    ZoneSession::Utc,
+    ZoneSession::NewYork,
+    ZoneSession::SaoPaulo,
+    ZoneSession::Moscow,
+    ZoneSession::Apia,
+    ZoneSession::LordHowe,
+    ZoneSession::Kathmandu,
+    ZoneSession::Casablanca,
+    ZoneSession::Dublin,
+];
+
+impl ZoneSession {
+    const fn setting(self) -> &'static str {
+        match self {
+            Self::Utc => "UTC",
+            Self::NewYork => "America/New_York",
+            Self::SaoPaulo => "America/Sao_Paulo",
+            Self::Moscow => "Europe/Moscow",
+            Self::Apia => "Pacific/Apia",
+            Self::LordHowe => "Australia/Lord_Howe",
+            Self::Kathmandu => "Asia/Kathmandu",
+            Self::Casablanca => "Africa/Casablanca",
+            Self::Dublin => "Europe/Dublin",
+        }
+    }
+
+    fn settings(self) -> SessionSettings {
+        let time_zone = SessionTimeZone::from_setting(self.setting()).expect("a known zone");
+        SessionSettings { time_zone, date_order: DateOrder::Mdy }
+    }
+}
 
 impl Session {
     fn settings(self) -> SessionSettings {
@@ -133,6 +183,36 @@ fn matches_postgres_16_for_every_recorded_input() {
         })
         .collect();
     assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
+}
+
+#[test]
+fn matches_postgres_16_under_named_time_zones() {
+    let settings: Vec<(ZoneSession, SessionSettings)> =
+        ALL_ZONES.iter().map(|session| (*session, session.settings())).collect();
+    let mismatches: Vec<String> = pg16_zone_cases::CASES
+        .iter()
+        .flat_map(|(input, sessions, expected)| {
+            let settings = &settings;
+            sessions.iter().filter_map(move |session| {
+                let (_, session_settings) = settings.iter().find(|(known, _)| known == session)?;
+                let observed = observe(input, session_settings);
+                (observed != *expected).then(|| {
+                    format!("{input:?} {session:?}: expected {expected:?}, got {observed:?}")
+                })
+            })
+        })
+        .collect();
+    assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
+}
+
+#[test]
+fn zone_cases_cover_every_named_session() {
+    let checks: usize =
+        pg16_zone_cases::CASES.iter().map(|(_, sessions, _)| sessions.len() * 3).sum();
+    assert!(checks > 20_000);
+    for session in ALL_ZONES {
+        assert!(pg16_zone_cases::CASES.iter().any(|(_, sessions, _)| sessions.contains(session)));
+    }
 }
 
 #[test]
