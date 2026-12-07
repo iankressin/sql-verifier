@@ -9,8 +9,8 @@ use z3::{Config, SatResult, Solver, with_z3_config};
 
 use crate::sym::{SymBool, SymColMeta, SymInt, SymVal};
 use crate::test_support::{
-    assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, eval_z3_bool,
-    eval_z3_int, mk_bool, mk_int, timestamp_val, timestamptz_val,
+    assert_invariant_err, assert_numeric_eq, civil_date, civil_timestamp, col_meta, date_val,
+    eval_z3_bool, eval_z3_int, mk_bool, mk_int, numeric, timestamp_val, timestamptz_val,
 };
 use crate::text_domain::TextDomain;
 
@@ -573,13 +573,14 @@ fn temporal_operands_reject_arithmetic_and_cross_type_comparisons() {
     });
 }
 
-const ALL_TYPES: [SqlType; 6] = [
+const ALL_TYPES: [SqlType; 7] = [
     SqlType::Int,
     SqlType::Bool,
     SqlType::Text,
     SqlType::Date,
     SqlType::Timestamp,
     SqlType::TimestampTz,
+    SqlType::Numeric,
 ];
 
 fn lit_typed_null(ty: SqlType) -> ScalarExpression {
@@ -594,12 +595,13 @@ fn non_null_literal(ty: SqlType) -> ScalarExpression {
         SqlType::Date => lit_date(civil_date(2026, 11, 1)),
         SqlType::Timestamp => lit_timestamp(civil_timestamp(2026, 11, 1, 12)),
         SqlType::TimestampTz => lit_timestamptz(Timestamp::INFINITY),
+        SqlType::Numeric => ScalarExpression::Literal(Literal::Numeric(numeric("1.5"))),
     }
 }
 
 fn other_type(ty: SqlType) -> SqlType {
     match ty {
-        SqlType::Int => SqlType::Text,
+        SqlType::Int | SqlType::Numeric => SqlType::Text,
         SqlType::Bool
         | SqlType::Text
         | SqlType::Date
@@ -750,4 +752,128 @@ fn typed_nulls_keep_the_type_rules_an_untyped_null_escapes() {
             &domain,
         ));
     });
+}
+
+fn lit_numeric(text: &str) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Numeric(numeric(text)))
+}
+
+fn assert_scalar_numeric(expr: &ScalarExpression, domain: &TextDomain, expected: Option<&str>) {
+    let empty_scopes = BTreeSet::new();
+    assert_eq!(infer_expr_type(expr, &[], &empty_scopes), Ok(Some(SqlType::Numeric)), "{expr:?}");
+    let val =
+        eval_scalar(expr, &[], &empty_scopes, &[], domain).expect("numeric expression evaluates");
+    match val {
+        Some(SymVal::Numeric(sym)) => {
+            assert_eq!(eval_z3_bool(&sym.is_null), expected.is_none(), "{expr:?}");
+            if let Some(text) = expected {
+                assert_numeric_eq(&sym.val, text);
+            }
+        }
+        other => panic!("expected Some(SymVal::Numeric), got {other:?}"),
+    }
+}
+
+#[test]
+fn numeric_arithmetic_promotes_int_operands_and_follows_postgresql() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        for (expr, expected) in [
+            (bin(BinaryOp::Add, lit_numeric("1.5"), lit_int(2)), "3.5"),
+            (bin(BinaryOp::Sub, lit_int(2), lit_numeric("0.5")), "1.5"),
+            (bin(BinaryOp::Sub, lit_numeric("5"), lit_numeric("7.5")), "-2.5"),
+            (bin(BinaryOp::Add, lit_numeric("Infinity"), lit_numeric("-Infinity")), "NaN"),
+            (bin(BinaryOp::Sub, lit_int(1), lit_numeric("Infinity")), "-Infinity"),
+            (bin(BinaryOp::Add, lit_numeric("NaN"), lit_int(1)), "NaN"),
+            (un(UnaryOp::Neg, lit_numeric("-Infinity")), "Infinity"),
+            (un(UnaryOp::Neg, lit_numeric("0.001")), "-0.001"),
+            (un(UnaryOp::Neg, un(UnaryOp::Neg, lit_numeric("NaN"))), "NaN"),
+        ] {
+            assert_scalar_numeric(&expr, &domain, Some(expected));
+        }
+    });
+}
+
+#[test]
+fn numeric_arithmetic_with_any_null_operand_is_a_numeric_null() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        for expr in [
+            bin(BinaryOp::Add, lit_null(), lit_numeric("1.5")),
+            bin(BinaryOp::Sub, lit_numeric("1.5"), lit_null()),
+            bin(BinaryOp::Add, lit_typed_null(SqlType::Int), lit_numeric("NaN")),
+            bin(BinaryOp::Sub, lit_int(1), lit_typed_null(SqlType::Numeric)),
+            un(UnaryOp::Neg, lit_typed_null(SqlType::Numeric)),
+        ] {
+            assert_scalar_numeric(&expr, &domain, None);
+        }
+    });
+}
+
+#[test]
+fn numeric_comparisons_order_minus_infinity_finite_infinity_nan() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        let cases = [
+            (BinaryOp::Gt, lit_int(3), lit_numeric("2.5"), TriBool::True),
+            (BinaryOp::Eq, lit_numeric("1.0"), lit_int(1), TriBool::True),
+            (BinaryOp::Eq, lit_numeric("NaN"), lit_numeric("NaN"), TriBool::True),
+            (BinaryOp::Neq, lit_numeric("Infinity"), lit_numeric("Infinity"), TriBool::False),
+            (BinaryOp::Eq, lit_numeric("0"), lit_numeric("NaN"), TriBool::False),
+            (BinaryOp::Gt, lit_numeric("NaN"), lit_numeric("Infinity"), TriBool::True),
+            (BinaryOp::Lte, lit_numeric("NaN"), lit_numeric("NaN"), TriBool::True),
+            (BinaryOp::Lt, lit_numeric("NaN"), lit_numeric("NaN"), TriBool::False),
+            (BinaryOp::Lt, lit_numeric("-Infinity"), lit_numeric("-1000000"), TriBool::True),
+            (BinaryOp::Gte, lit_numeric("Infinity"), lit_int(i64::MAX), TriBool::True),
+            (BinaryOp::Lte, lit_numeric("2.5"), lit_numeric("2.50"), TriBool::True),
+            (BinaryOp::Lt, lit_numeric("-2.5"), lit_numeric("-2.4"), TriBool::True),
+            (BinaryOp::Gt, lit_numeric("-Infinity"), lit_numeric("-Infinity"), TriBool::False),
+            (BinaryOp::Lt, lit_null(), lit_numeric("1.5"), TriBool::Unknown),
+            (BinaryOp::Eq, lit_numeric("NaN"), lit_null(), TriBool::Unknown),
+            (BinaryOp::Gte, lit_typed_null(SqlType::Numeric), lit_int(1), TriBool::Unknown),
+        ];
+        for (op, left, right, expected) in cases {
+            let expr = bin(op, left, right);
+            assert_scalar_bool(&expr, &[], &[], &domain, expected);
+            assert_predicate_eq(&expr, &[], &[], &domain, expected == TriBool::True);
+        }
+    });
+}
+
+#[test]
+fn numeric_operands_reject_non_numeric_partners() {
+    with_z3_config(&Config::new(), || {
+        let domain = text_domain_with(&["alpha"]);
+        for expr in [
+            bin(BinaryOp::Eq, lit_numeric("1"), lit_text("alpha")),
+            bin(BinaryOp::Lt, lit_date(civil_date(2026, 11, 1)), lit_numeric("1")),
+            bin(BinaryOp::Add, lit_numeric("1"), lit_bool(true)),
+            bin(BinaryOp::Sub, lit_typed_null(SqlType::Timestamp), lit_numeric("1")),
+            un(UnaryOp::Not, lit_numeric("1")),
+        ] {
+            assert_invariant_err(&eval_scalar(&expr, &[], &BTreeSet::new(), &[], &domain));
+        }
+    });
+}
+
+#[test]
+fn arithmetic_types_follow_numeric_promotion() {
+    let numeric_col = col_meta(None, "amount", SqlType::Numeric);
+    let int_col = col_meta(None, "qty", SqlType::Int);
+    let schema = [numeric_col, int_col];
+    let empty_scopes = BTreeSet::new();
+    for (expr, expected) in [
+        (un(UnaryOp::Neg, col_expr(None, "amount")), SqlType::Numeric),
+        (un(UnaryOp::Neg, col_expr(None, "qty")), SqlType::Int),
+        (un(UnaryOp::Neg, lit_null()), SqlType::Int),
+        (bin(BinaryOp::Add, col_expr(None, "qty"), col_expr(None, "amount")), SqlType::Numeric),
+        (bin(BinaryOp::Sub, lit_null(), col_expr(None, "amount")), SqlType::Numeric),
+        (bin(BinaryOp::Sub, col_expr(None, "qty"), lit_int(1)), SqlType::Int),
+        (
+            bin(BinaryOp::Add, un(UnaryOp::Neg, col_expr(None, "amount")), lit_int(1)),
+            SqlType::Numeric,
+        ),
+    ] {
+        assert_eq!(infer_expr_type(&expr, &schema, &empty_scopes), Ok(Some(expected)), "{expr:?}");
+    }
 }

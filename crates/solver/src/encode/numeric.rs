@@ -1,0 +1,123 @@
+use sqlws_ir::numeric::{MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS};
+use sqlws_ir::{Catalog, NumericTypmod, SqlType};
+use z3::ast::{Ast, Bool, Int, Real};
+
+use crate::domain::{DecimalRefinement, InputDomain, NumericDomain};
+use crate::error::Result;
+use crate::sym::{NumericKind, SymInputs, SymNumericVal, lookup_table};
+use crate::z3_ops::{pow10_int, real_zero};
+
+use super::{column_prefix, row_prefix, table_prefix};
+
+pub(super) fn alloc_numeric(col_prefix: &str) -> SymNumericVal {
+    SymNumericVal {
+        kind: Int::new_const(format!("{col_prefix}__kind")),
+        finite: Real::new_const(format!("{col_prefix}__val")),
+    }
+}
+
+pub(super) fn numeric_cell_domain(
+    cell: &SymNumericVal,
+    col_prefix: &str,
+    typmod: Option<NumericTypmod>,
+    domain: NumericDomain,
+) -> Vec<Bool> {
+    let mut constraints = vec![canonical_special_values(cell)];
+    match (domain, typmod) {
+        (NumericDomain::Postgres, None) => constraints.push(any_kind(cell)),
+        (NumericDomain::Postgres, Some(typmod)) => {
+            // PostgreSQL stores NaN in every numeric(p,s) column but rejects both infinities.
+            let finite_or_nan =
+                Bool::or(&[&cell.is_kind(NumericKind::Finite), &cell.is_kind(NumericKind::NaN)]);
+            constraints.push(finite_or_nan);
+            constraints.extend(decimal_grid(cell, col_prefix, typmod.precision(), typmod.scale()));
+        }
+        (NumericDomain::BoundedDecimal { max_precision, unconstrained_scale }, typmod) => {
+            constraints.push(cell.is_kind(NumericKind::Finite));
+            let (precision, scale) = match typmod {
+                Some(typmod) => (typmod.precision().min(max_precision), typmod.scale()),
+                None => (max_precision, i16::try_from(unconstrained_scale).unwrap_or(i16::MAX)),
+            };
+            constraints.extend(decimal_grid(cell, col_prefix, precision, scale));
+        }
+    }
+    constraints
+}
+
+fn canonical_special_values(cell: &SymNumericVal) -> Bool {
+    cell.is_kind(NumericKind::Finite).not().implies(cell.finite.eq(real_zero()))
+}
+
+fn any_kind(cell: &SymNumericVal) -> Bool {
+    let lowest = NumericKind::NegInfinity.ast();
+    let highest = NumericKind::NaN.ast();
+    Bool::and(&[&cell.kind.ge(&lowest), &cell.kind.le(&highest)])
+}
+
+// PostgreSQL numeric(p,s) stores exactly the values u * 10^-s for an integer u with |u| < 10^p;
+// a negative scale s rounds to multiples of 10^-s.
+fn decimal_grid(cell: &SymNumericVal, col_prefix: &str, precision: u16, scale: i16) -> [Bool; 2] {
+    let unscaled = Int::new_const(format!("{col_prefix}__unscaled"));
+    let max_unscaled = (pow10_int(u32::from(precision)) - Int::from_i64(1)).simplify();
+    let within_precision =
+        Bool::and(&[&unscaled.ge(max_unscaled.unary_minus()), &unscaled.le(&max_unscaled)]);
+    let unscaled = Real::from_int(&unscaled);
+    let shift = Real::from_int(&pow10_int(u32::from(scale.unsigned_abs())));
+    let on_grid = if scale >= 0 {
+        Real::mul(&[&cell.finite, &shift]).eq(&unscaled)
+    } else {
+        cell.finite.eq(Real::mul(&[&unscaled, &shift]))
+    };
+    [within_precision, on_grid]
+}
+
+pub(crate) fn unconstrained_numeric_cells<'a>(
+    catalog: &Catalog,
+    inputs: &'a SymInputs,
+    domain: InputDomain,
+) -> Result<Vec<(String, &'a SymNumericVal)>> {
+    let mut cells = Vec::new();
+    if domain.numeric_domain() != NumericDomain::Postgres {
+        return Ok(cells);
+    }
+    for (table_idx, (table_name, schema)) in catalog.tables.iter().enumerate() {
+        let sym_table = lookup_table(inputs, table_name)?;
+        let tbl_prefix = table_prefix(table_idx, table_name);
+        for (col_idx, col) in schema.columns.iter().enumerate() {
+            if col.ty != SqlType::Numeric || col.numeric_typmod.is_some() {
+                continue;
+            }
+            for (row_idx, row) in sym_table.rows.iter().enumerate() {
+                let prefix = column_prefix(&row_prefix(&tbl_prefix, row_idx), col_idx, &col.name);
+                cells.push((prefix, &row.val(col_idx)?.as_numeric()?.val));
+            }
+        }
+    }
+    Ok(cells)
+}
+
+// PostgreSQL's unconstrained numeric holds at most 16383 fractional digits and fewer than 131072
+// integer digits: every value it stores is u * 10^-16383 for an integer u, below 10^131072 in
+// absolute value.
+pub(crate) fn decimal_refinement_constraints(
+    cells: &[(String, &SymNumericVal)],
+    refinement: DecimalRefinement,
+) -> Vec<Bool> {
+    let shift = Real::from_int(&pow10_int(MAX_FRACTIONAL_DIGITS));
+    let magnitude = match refinement {
+        DecimalRefinement::Scale => None,
+        DecimalRefinement::ScaleAndMagnitude => {
+            Some(Real::from_int(&pow10_int(MAX_INTEGER_DIGITS)))
+        }
+    };
+    let mut constraints = Vec::with_capacity(cells.len() * 2);
+    for (prefix, cell) in cells {
+        let unscaled = Int::new_const(format!("{prefix}__decimal"));
+        constraints.push(Real::mul(&[&cell.finite, &shift]).eq(Real::from_int(&unscaled)));
+        if let Some(limit) = &magnitude {
+            let within = [&cell.finite.gt(limit.unary_minus()), &cell.finite.lt(limit)];
+            constraints.push(Bool::and(&within));
+        }
+    }
+    constraints
+}

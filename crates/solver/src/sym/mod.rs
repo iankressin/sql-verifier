@@ -6,6 +6,13 @@ use z3::ast::{Bool, Int};
 use crate::error::{Result, SolverError};
 use crate::z3_ops::{z3_or, z3_sum_ints};
 
+mod numeric;
+
+pub(crate) use numeric::{
+    NumericKind, SymNumeric, SymNumericVal, numeric_literal_val, promote_int_to_numeric,
+    sum_numeric_column,
+};
+
 #[derive(Clone, Debug)]
 pub(crate) struct Nullable<T> {
     pub(crate) is_null: Bool,
@@ -70,11 +77,13 @@ pub(crate) enum SymVal {
     Date(SymInt),
     Timestamp(SymInt),
     TimestampTz(SymInt),
+    Numeric(SymNumeric),
 }
 
 enum Z3Value<'a> {
     Int(&'a Int),
     Bool(&'a Bool),
+    Numeric(&'a SymNumericVal),
 }
 
 impl SymVal {
@@ -86,6 +95,7 @@ impl SymVal {
             SqlType::Date => Self::Date(SymInt::null()),
             SqlType::Timestamp => Self::Timestamp(SymInt::null()),
             SqlType::TimestampTz => Self::TimestampTz(SymInt::null()),
+            SqlType::Numeric => Self::Numeric(SymNumeric::null()),
         }
     }
 
@@ -97,6 +107,7 @@ impl SymVal {
             Self::Date(_) => SqlType::Date,
             Self::Timestamp(_) => SqlType::Timestamp,
             Self::TimestampTz(_) => SqlType::TimestampTz,
+            Self::Numeric(_) => SqlType::Numeric,
         }
     }
 
@@ -108,6 +119,7 @@ impl SymVal {
             | Self::Timestamp(sym)
             | Self::TimestampTz(sym) => &sym.is_null,
             Self::Bool(sym) => &sym.is_null,
+            Self::Numeric(sym) => &sym.is_null,
         }
     }
 
@@ -119,6 +131,7 @@ impl SymVal {
             | Self::Timestamp(sym)
             | Self::TimestampTz(sym) => Z3Value::Int(&sym.val),
             Self::Bool(sym) => Z3Value::Bool(&sym.val),
+            Self::Numeric(sym) => Z3Value::Numeric(&sym.val),
         }
     }
 
@@ -129,16 +142,56 @@ impl SymVal {
             | Self::Text(_)
             | Self::Date(_)
             | Self::Timestamp(_)
-            | Self::TimestampTz(_) => Err(self.unexpected_type("INT")),
+            | Self::TimestampTz(_)
+            | Self::Numeric(_) => Err(self.unexpected_type("INT")),
         }
     }
 
-    pub(crate) fn as_orderable(&self) -> Result<&SymInt> {
+    pub(crate) fn as_int_orderable(&self) -> Result<&SymInt> {
         match self {
             Self::Int(sym) | Self::Date(sym) | Self::Timestamp(sym) | Self::TimestampTz(sym) => {
                 Ok(sym)
             }
-            Self::Bool(_) | Self::Text(_) => Err(self.unexpected_type("orderable")),
+            Self::Bool(_) | Self::Text(_) | Self::Numeric(_) => {
+                Err(self.unexpected_type("integer-encoded orderable"))
+            }
+        }
+    }
+
+    pub(crate) fn as_numeric(&self) -> Result<&SymNumeric> {
+        match self {
+            Self::Numeric(sym) => Ok(sym),
+            Self::Int(_)
+            | Self::Bool(_)
+            | Self::Text(_)
+            | Self::Date(_)
+            | Self::Timestamp(_)
+            | Self::TimestampTz(_) => Err(self.unexpected_type("NUMERIC")),
+        }
+    }
+
+    pub(crate) const fn is_numeric(&self) -> bool {
+        match self {
+            Self::Numeric(_) => true,
+            Self::Int(_)
+            | Self::Bool(_)
+            | Self::Text(_)
+            | Self::Date(_)
+            | Self::Timestamp(_)
+            | Self::TimestampTz(_) => false,
+        }
+    }
+
+    // PostgreSQL implicitly casts an int operand to numeric when the other operand is numeric.
+    pub(crate) fn to_numeric(&self) -> Result<SymNumeric> {
+        match self {
+            Self::Numeric(sym) => Ok(sym.clone()),
+            Self::Int(sym) => Ok(promote_int_to_numeric(sym)),
+            Self::Bool(_)
+            | Self::Text(_)
+            | Self::Date(_)
+            | Self::Timestamp(_)
+            | Self::TimestampTz(_) => Err(self.unexpected_type("INT or NUMERIC")),
         }
     }
 
@@ -149,7 +202,8 @@ impl SymVal {
             | Self::Text(_)
             | Self::Date(_)
             | Self::Timestamp(_)
-            | Self::TimestampTz(_) => Err(self.unexpected_type("BOOL")),
+            | Self::TimestampTz(_)
+            | Self::Numeric(_) => Err(self.unexpected_type("BOOL")),
         }
     }
 
@@ -177,7 +231,10 @@ impl SymVal {
         let vals_eq = match (self.z3_value(), other.z3_value()) {
             (Z3Value::Int(l), Z3Value::Int(r)) => l.eq(r),
             (Z3Value::Bool(l), Z3Value::Bool(r)) => l.eq(r),
-            (Z3Value::Int(_), Z3Value::Bool(_)) | (Z3Value::Bool(_), Z3Value::Int(_)) => {
+            (Z3Value::Numeric(l), Z3Value::Numeric(r)) => l.equals(r),
+            (Z3Value::Int(_), Z3Value::Bool(_) | Z3Value::Numeric(_))
+            | (Z3Value::Bool(_), Z3Value::Int(_) | Z3Value::Numeric(_))
+            | (Z3Value::Numeric(_), Z3Value::Int(_) | Z3Value::Bool(_)) => {
                 return Err(self.type_mismatch(other));
             }
         };

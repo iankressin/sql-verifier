@@ -22,13 +22,17 @@ use sqlws_ir::{
 };
 use z3::{Config, SatResult, Solver};
 
-use crate::encode::{alloc_input_tables, encode_axioms, encode_law_violation};
-use crate::extract::Extractor;
+use crate::domain::DecimalRefinement;
+use crate::encode::{
+    alloc_input_tables, decimal_refinement_constraints, encode_axioms, encode_law_violation,
+    unconstrained_numeric_cells,
+};
+use crate::extract::{ExtractOutcome, Extractor};
 use crate::relational::encode_rel;
 use crate::sym::{SymInputs, SymTable};
 use crate::text_domain::TextDomain;
 
-pub use domain::{InputDomain, InputDomainError};
+pub use domain::{InputDomain, InputDomainError, MAX_BOUNDED_NUMERIC_PRECISION, NumericDomain};
 pub use error::SolverError;
 
 /// Verifies every law in `spec` against `plan` using iterative deepening from bound `1` up to
@@ -110,16 +114,9 @@ impl<'a> Problem<'a> {
 
     fn verify(&self, law: &Law) -> Result<VerificationOutcome, SolverError> {
         for bound in 1..=self.spec.max_bound.get() {
-            let counterexample =
-                self.solve(law, bound, |solver, inputs, output| match solver.check() {
-                    SatResult::Unsat => Ok(None),
-                    SatResult::Sat => self.counterexample(solver, &inputs, &output).map(Some),
-                    SatResult::Unknown => {
-                        let reason = solver.get_reason_unknown();
-                        let reason = reason.unwrap_or_else(|| String::from("unspecified"));
-                        Err(SolverError::SolverUnknown { reason })
-                    }
-                })?;
+            let counterexample = self.solve(law, bound, |solver, inputs, output| {
+                self.find_counterexample(solver, &inputs, &output)
+            })?;
             if let Some(cx) = counterexample {
                 return Ok(VerificationOutcome::Violated(cx));
             }
@@ -127,15 +124,60 @@ impl<'a> Problem<'a> {
         Ok(VerificationOutcome::ProvenUpToBound { bound: self.spec.max_bound })
     }
 
-    fn counterexample(
+    /// Solves over the reals first; a model whose unconstrained `numeric` cell holds a value
+    /// `PostgreSQL` cannot store triggers a re-solve with those cells restricted to `PostgreSQL`'s
+    /// decimals, so both verdicts stay exact.
+    fn find_counterexample(
         &self,
         solver: &Solver,
         inputs: &SymInputs,
         output: &SymTable,
-    ) -> Result<Counterexample, SolverError> {
-        let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
-        let extractor = Extractor::new(&model, &self.text_domain);
-        extractor.counterexample(&self.spec.catalog, &self.output_schema, inputs, output)
+    ) -> Result<Option<Counterexample>, SolverError> {
+        let mut applied: Option<DecimalRefinement> = None;
+        loop {
+            let needed = match self.check_and_extract(solver, inputs, output)? {
+                None => return Ok(None),
+                Some(ExtractOutcome::Counterexample(cx)) => return Ok(Some(cx)),
+                Some(ExtractOutcome::NeedsRefinement(needed)) => needed,
+            };
+            if applied >= Some(needed) {
+                return Err(SolverError::invariant(format!(
+                    "model holds a numeric value PostgreSQL cannot store after {needed:?} refinement"
+                )));
+            }
+            let cells = unconstrained_numeric_cells(&self.spec.catalog, inputs, self.input_domain)?;
+            if cells.is_empty() {
+                return Err(SolverError::invariant(
+                    "non-decimal value without unconstrained numeric inputs",
+                ));
+            }
+            for constraint in decimal_refinement_constraints(&cells, needed) {
+                solver.assert(&constraint);
+            }
+            applied = Some(needed);
+        }
+    }
+
+    fn check_and_extract(
+        &self,
+        solver: &Solver,
+        inputs: &SymInputs,
+        output: &SymTable,
+    ) -> Result<Option<ExtractOutcome>, SolverError> {
+        match solver.check() {
+            SatResult::Unsat => Ok(None),
+            SatResult::Sat => {
+                let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
+                let extractor = Extractor::new(&model, &self.text_domain);
+                let catalog = &self.spec.catalog;
+                extractor.counterexample(catalog, &self.output_schema, inputs, output).map(Some)
+            }
+            SatResult::Unknown => {
+                let reason = solver.get_reason_unknown();
+                let reason = reason.unwrap_or_else(|| String::from("unspecified"));
+                Err(SolverError::SolverUnknown { reason })
+            }
+        }
     }
 
     fn solve<T: Send + Sync>(

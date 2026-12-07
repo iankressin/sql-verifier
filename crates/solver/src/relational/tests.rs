@@ -8,11 +8,11 @@ use sqlws_ir::{
 use z3::{Config, with_z3_config};
 
 use crate::error::SolverError;
-use crate::sym::{SymInputs, SymVal};
+use crate::sym::{SymInputs, SymTable, SymVal};
 use crate::test_support::{
-    assert_invariant_err, bool_val, civil_date, civil_timestamp, col_meta, col_meta_qualified,
-    date_val, eval_z3_bool, eval_z3_int, int_val, sym_row, sym_table, sym_table_with_scopes,
-    text_val, timestamp_val, timestamptz_val,
+    assert_invariant_err, assert_numeric_eq, bool_val, civil_date, civil_timestamp, col_meta,
+    col_meta_qualified, date_val, eval_z3_bool, eval_z3_int, int_val, numeric_val, sym_row,
+    sym_table, sym_table_with_scopes, text_val, timestamp_val, timestamptz_val,
 };
 use crate::text_domain::TextDomain;
 
@@ -30,7 +30,8 @@ fn assert_int_val(val: &SymVal, expected: Option<i64>) {
         | SymVal::Text(_)
         | SymVal::Date(_)
         | SymVal::Timestamp(_)
-        | SymVal::TimestampTz(_) => {
+        | SymVal::TimestampTz(_)
+        | SymVal::Numeric(_) => {
             panic!("expected SymVal::Int, got {}", val.sql_type());
         }
     }
@@ -569,5 +570,122 @@ fn aggregate_preserves_input_scopes_for_post_aggregate_project() {
             encode_rel(&ok_proj, &inputs, &TextDomain::from_plan(&ok_proj)).expect("3-part ok");
         assert!(out.scopes.is_empty());
         assert_int_val(&out.rows[0].vals[0], Some(7));
+    });
+}
+
+fn assert_numeric_val(val: &SymVal, expected: Option<&str>) {
+    let sym = val.as_numeric().expect("expected SymVal::Numeric");
+    assert_eq!(eval_z3_bool(&sym.is_null), expected.is_none());
+    if let Some(text) = expected {
+        assert_numeric_eq(&sym.val, text);
+    }
+}
+
+fn numeric_amounts(amounts: &[Option<&str>]) -> SymTable {
+    let rows = amounts
+        .iter()
+        .enumerate()
+        .map(|(idx, &amount)| {
+            let key = i64::try_from(idx % 2).expect("small index");
+            sym_row(true, vec![int_val(Some(key)), numeric_val(amount)])
+        })
+        .collect();
+    let schema =
+        vec![col_meta(Some("t"), "k", SqlType::Int), col_meta(Some("t"), "amt", SqlType::Numeric)];
+    sym_table(schema, rows)
+}
+
+#[test]
+fn numeric_sum_is_numeric_null_over_empty_input_and_keeps_duplicates() {
+    with_z3_config(&Config::new(), || {
+        let aggs =
+            [agg(AggOp::Sum(uref("amt")), "total"), agg(AggOp::CountColumn(uref("amt")), "n")];
+        let empty = encode_aggregate(&numeric_amounts(&[]), &[], &aggs).expect("empty sum");
+        assert_eq!(empty.schema[0], col_meta(None, "total", SqlType::Numeric));
+        assert_eq!(empty.schema[1], col_meta(None, "n", SqlType::Int));
+        assert_numeric_val(&empty.rows[0].vals[0], None);
+        assert_int_val(&empty.rows[0].vals[1], Some(0));
+
+        let duplicates = numeric_amounts(&[Some("1.25"), Some("1.25"), None, Some("-0.5")]);
+        let total = encode_aggregate(&duplicates, &[], &aggs).expect("sum");
+        assert_numeric_val(&total.rows[0].vals[0], Some("2"));
+        assert_int_val(&total.rows[0].vals[1], Some(3));
+
+        let grouped = encode_aggregate(&duplicates, &[uref("k")], &aggs).expect("grouped sum");
+        assert_eq!(grouped.schema[1], col_meta(None, "total", SqlType::Numeric));
+        assert_numeric_val(&grouped.rows[0].vals[1], Some("1.25"));
+        assert_numeric_val(&grouped.rows[1].vals[1], Some("0.75"));
+    });
+}
+
+#[test]
+fn numeric_sum_propagates_nan_and_opposite_infinities() {
+    with_z3_config(&Config::new(), || {
+        let sum = [agg(AggOp::Sum(uref("amt")), "total")];
+        for (amounts, expected) in [
+            (vec![Some("Infinity"), Some("1"), None], "Infinity"),
+            (vec![Some("Infinity"), Some("-Infinity")], "NaN"),
+            (vec![Some("NaN"), Some("-Infinity")], "NaN"),
+        ] {
+            let out = encode_aggregate(&numeric_amounts(&amounts), &[], &sum).expect("sum");
+            assert_numeric_val(&out.rows[0].vals[0], Some(expected));
+        }
+    });
+}
+
+#[test]
+fn distinct_and_group_by_treat_equal_numerics_and_nans_as_one_key() {
+    with_z3_config(&Config::new(), || {
+        let values =
+            [Some("1"), Some("1.00"), Some("NaN"), Some("NaN"), None, None, Some("Infinity")];
+        let rows = values.iter().map(|&value| sym_row(true, vec![numeric_val(value)])).collect();
+        let table = sym_table(vec![col_meta(Some("t"), "v", SqlType::Numeric)], rows);
+        let expected = vec![true, false, true, false, true, false, true];
+
+        let distinct = encode_distinct(&table).expect("distinct over numerics");
+        let presences: Vec<bool> = distinct.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
+        assert_eq!(presences, expected);
+
+        let grouped = encode_aggregate(&table, &[qref("t", "v")], &[agg(AggOp::CountStar, "n")])
+            .expect("group by numeric");
+        let presences: Vec<bool> = grouped.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
+        assert_eq!(presences, expected);
+        assert_int_val(&grouped.rows[2].vals[1], Some(2));
+    });
+}
+
+#[test]
+fn projected_numeric_arithmetic_and_left_join_padding_keep_the_numeric_type() {
+    with_z3_config(&Config::new(), || {
+        let inputs = SymInputs::from([(TableName::public("t"), numeric_amounts(&[Some("2.5")]))]);
+        let project = RelationalExpression::Project {
+            input: Box::new(scan_t()),
+            items: vec![ProjectionItem {
+                expr: ScalarExpression::Binary {
+                    op: BinaryOp::Add,
+                    left: Box::new(ScalarExpression::Column(uref("k"))),
+                    right: Box::new(ScalarExpression::Column(uref("amt"))),
+                },
+                alias: ColumnName::new("shifted"),
+            }],
+        };
+        let projected =
+            encode_rel(&project, &inputs, &TextDomain::from_plan(&project)).expect("project");
+        assert_eq!(projected.schema[0].ty, SqlType::Numeric);
+        assert_numeric_val(&projected.rows[0].vals[0], Some("2.5"));
+
+        let right = RelationalExpression::Rename {
+            input: Box::new(scan_t()),
+            alias: RelationName::new("r"),
+        };
+        let join = RelationalExpression::Join {
+            kind: JoinKind::Left,
+            left: Box::new(scan_t()),
+            right: Box::new(right),
+            on: ScalarExpression::Literal(Literal::Bool(false)),
+        };
+        let joined = encode_rel(&join, &inputs, &TextDomain::from_plan(&join)).expect("left join");
+        let padded = joined.rows.iter().find(|row| eval_z3_bool(&row.present)).expect("padded row");
+        assert_numeric_val(&padded.vals[3], None);
     });
 }

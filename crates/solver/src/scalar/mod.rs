@@ -4,7 +4,10 @@ use sqlws_ir::{BinaryOp, Literal, ScalarExpression, SqlType, TableQualifier, Una
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
-use crate::sym::{Nullable, SymBool, SymColMeta, SymInt, SymVal, resolve_in_schema};
+use crate::sym::{
+    Nullable, SymBool, SymColMeta, SymInt, SymNumeric, SymNumericVal, SymVal, numeric_literal_val,
+    resolve_in_schema,
+};
 use crate::text_domain::TextDomain;
 
 pub(crate) fn infer_expr_type(
@@ -21,11 +24,11 @@ pub(crate) fn infer_expr_type(
             Ok(Some(meta.ty))
         }
         ScalarExpression::Literal(lit) => Ok(lit.sql_type()),
-        ScalarExpression::Unary { op, .. } => Ok(Some(match op {
+        ScalarExpression::Unary { op, expr: inner } => Ok(Some(match op {
             UnaryOp::IsNull | UnaryOp::IsNotNull | UnaryOp::Not => SqlType::Bool,
-            UnaryOp::Neg => SqlType::Int,
+            UnaryOp::Neg => arithmetic_type(&[inner], schema, scopes)?,
         })),
-        ScalarExpression::Binary { op, .. } => Ok(Some(match op {
+        ScalarExpression::Binary { op, left, right } => Ok(Some(match op {
             BinaryOp::And
             | BinaryOp::Or
             | BinaryOp::Eq
@@ -34,9 +37,22 @@ pub(crate) fn infer_expr_type(
             | BinaryOp::Lte
             | BinaryOp::Gt
             | BinaryOp::Gte => SqlType::Bool,
-            BinaryOp::Add | BinaryOp::Sub => SqlType::Int,
+            BinaryOp::Add | BinaryOp::Sub => arithmetic_type(&[left, right], schema, scopes)?,
         })),
     }
+}
+
+fn arithmetic_type(
+    operands: &[&ScalarExpression],
+    schema: &[SymColMeta],
+    scopes: &BTreeSet<TableQualifier>,
+) -> Result<SqlType> {
+    for operand in operands {
+        if infer_expr_type(operand, schema, scopes)? == Some(SqlType::Numeric) {
+            return Ok(SqlType::Numeric);
+        }
+    }
+    Ok(SqlType::Int)
 }
 
 pub(crate) fn eval_scalar(
@@ -100,6 +116,9 @@ fn eval_literal(lit: &Literal, text_domain: &TextDomain) -> Result<Option<SymVal
         Literal::TimestampTz(timestamp) => {
             Some(SymVal::TimestampTz(int_literal(timestamp.micros())))
         }
+        Literal::Numeric(value) => {
+            Some(SymVal::Numeric(SymNumeric::non_null(numeric_literal_val(value)?)))
+        }
     })
 }
 
@@ -121,14 +140,22 @@ fn eval_unary(op: UnaryOp, val: Option<SymVal>) -> Result<Option<SymVal>> {
             SymVal::Bool(SymBool::non_null(is_null.not()))
         }
         UnaryOp::Not => SymVal::Bool(coerce_bool(val.as_ref())?.kleene_not()),
-        UnaryOp::Neg => {
-            let sym_int = match val {
-                Some(v) => v.as_int()?.clone(),
-                None => SymInt::null(),
-            };
-            SymVal::Int(SymInt { is_null: sym_int.is_null, val: sym_int.val.unary_minus() })
-        }
+        UnaryOp::Neg => eval_negation(val)?,
     }))
+}
+
+fn eval_negation(val: Option<SymVal>) -> Result<SymVal> {
+    if let Some(SymVal::Numeric(sym)) = &val {
+        return Ok(SymVal::Numeric(Nullable {
+            is_null: sym.is_null.clone(),
+            val: sym.val.negate(),
+        }));
+    }
+    let sym_int = match val {
+        Some(v) => v.as_int()?.clone(),
+        None => SymInt::null(),
+    };
+    Ok(SymVal::Int(SymInt { is_null: sym_int.is_null, val: sym_int.val.unary_minus() }))
 }
 
 fn eval_binary(op: BinaryOp, l: Option<&SymVal>, r: Option<&SymVal>) -> Result<Option<SymVal>> {
@@ -137,35 +164,135 @@ fn eval_binary(op: BinaryOp, l: Option<&SymVal>, r: Option<&SymVal>) -> Result<O
         BinaryOp::Or => SymVal::Bool(coerce_bool(l)?.kleene_or(&coerce_bool(r)?)),
         BinaryOp::Eq => SymVal::Bool(eval_eq(l, r)?),
         BinaryOp::Neq => SymVal::Bool(eval_eq(l, r)?.kleene_not()),
-        BinaryOp::Lt => SymVal::Bool(eval_ordering(l, r, |a, b| a.lt(b))?),
-        BinaryOp::Lte => SymVal::Bool(eval_ordering(l, r, |a, b| a.le(b))?),
-        BinaryOp::Gt => SymVal::Bool(eval_ordering(l, r, |a, b| a.gt(b))?),
-        BinaryOp::Gte => SymVal::Bool(eval_ordering(l, r, |a, b| a.ge(b))?),
-        BinaryOp::Add => SymVal::Int(eval_arithmetic(l, r, |a, b| a + b)?),
-        BinaryOp::Sub => SymVal::Int(eval_arithmetic(l, r, |a, b| a - b)?),
+        BinaryOp::Lt => SymVal::Bool(eval_ordering(l, r, Comparison::Lt)?),
+        BinaryOp::Lte => SymVal::Bool(eval_ordering(l, r, Comparison::Lte)?),
+        BinaryOp::Gt => SymVal::Bool(eval_ordering(l, r, Comparison::Gt)?),
+        BinaryOp::Gte => SymVal::Bool(eval_ordering(l, r, Comparison::Gte)?),
+        BinaryOp::Add => eval_arithmetic(l, r, Arithmetic::Add)?,
+        BinaryOp::Sub => eval_arithmetic(l, r, Arithmetic::Sub)?,
     }))
+}
+
+#[derive(Clone, Copy)]
+enum Comparison {
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+}
+
+impl Comparison {
+    fn ints(self, left: &Int, right: &Int) -> Bool {
+        match self {
+            Self::Lt => left.lt(right),
+            Self::Lte => left.le(right),
+            Self::Gt => left.gt(right),
+            Self::Gte => left.ge(right),
+        }
+    }
+
+    // PostgreSQL orders numerics as -Infinity < finite values < Infinity < NaN: compare the kind
+    // first and the finite part only between values of the same kind.
+    fn numerics(self, left: &SymNumericVal, right: &SymNumericVal) -> Bool {
+        let (kind_order, finite_order) = match self {
+            Self::Lt => (left.kind.lt(&right.kind), left.finite.lt(&right.finite)),
+            Self::Lte => (left.kind.lt(&right.kind), left.finite.le(&right.finite)),
+            Self::Gt => (left.kind.gt(&right.kind), left.finite.gt(&right.finite)),
+            Self::Gte => (left.kind.gt(&right.kind), left.finite.ge(&right.finite)),
+        };
+        let same_kind = left.kind.eq(&right.kind);
+        Bool::or(&[&kind_order, &Bool::and(&[&same_kind, &finite_order])])
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Arithmetic {
+    Add,
+    Sub,
+}
+
+impl Arithmetic {
+    fn ints(self, left: &Int, right: &Int) -> Int {
+        match self {
+            Self::Add => left + right,
+            Self::Sub => left - right,
+        }
+    }
+
+    fn numerics(self, left: &SymNumericVal, right: &SymNumericVal) -> SymNumericVal {
+        match self {
+            Self::Add => left.add(right),
+            Self::Sub => left.sub(right),
+        }
+    }
+}
+
+enum NumericOperands {
+    UntypedNull,
+    Pair(SymNumeric, SymNumeric),
+}
+
+impl NumericOperands {
+    fn detect(left: Option<&SymVal>, right: Option<&SymVal>) -> Result<Option<Self>> {
+        if !left.into_iter().chain(right).any(SymVal::is_numeric) {
+            return Ok(None);
+        }
+        let (Some(left), Some(right)) = (left, right) else {
+            return Ok(Some(Self::UntypedNull));
+        };
+        Ok(Some(Self::Pair(left.to_numeric()?, right.to_numeric()?)))
+    }
+
+    // SQL comparisons and arithmetic evaluate to NULL when an operand is NULL.
+    fn combine<T>(
+        self,
+        null: fn() -> Nullable<T>,
+        op: impl FnOnce(&SymNumericVal, &SymNumericVal) -> T,
+    ) -> Nullable<T> {
+        match self {
+            Self::UntypedNull => null(),
+            Self::Pair(left, right) => Nullable {
+                is_null: Bool::or(&[&left.is_null, &right.is_null]),
+                val: op(&left.val, &right.val),
+            },
+        }
+    }
 }
 
 fn eval_ordering(
     left: Option<&SymVal>,
     right: Option<&SymVal>,
-    op: impl FnOnce(&Int, &Int) -> Bool,
+    comparison: Comparison,
 ) -> Result<SymBool> {
+    if let Some(operands) = NumericOperands::detect(left, right)? {
+        return Ok(operands.combine(SymBool::null, |l, r| comparison.numerics(l, r)));
+    }
     if let (Some(left), Some(right)) = (left, right) {
         left.require_same_type(right)?;
     }
-    eval_int_binary(left, right, SymVal::as_orderable, SymBool::null, op)
+    eval_int_binary(left, right, SymVal::as_int_orderable, SymBool::null, |l, r| {
+        comparison.ints(l, r)
+    })
 }
 
 fn eval_arithmetic(
     left: Option<&SymVal>,
     right: Option<&SymVal>,
-    op: impl FnOnce(&Int, &Int) -> Int,
-) -> Result<SymInt> {
-    eval_int_binary(left, right, SymVal::as_int, SymInt::null, op)
+    arithmetic: Arithmetic,
+) -> Result<SymVal> {
+    if let Some(operands) = NumericOperands::detect(left, right)? {
+        let result = operands.combine(SymNumeric::null, |l, r| arithmetic.numerics(l, r));
+        return Ok(SymVal::Numeric(result));
+    }
+    let result =
+        eval_int_binary(left, right, SymVal::as_int, SymInt::null, |l, r| arithmetic.ints(l, r))?;
+    Ok(SymVal::Int(result))
 }
 
 fn eval_eq(left: Option<&SymVal>, right: Option<&SymVal>) -> Result<SymBool> {
+    if let Some(operands) = NumericOperands::detect(left, right)? {
+        return Ok(operands.combine(SymBool::null, SymNumericVal::equals));
+    }
     let (Some(left), Some(right)) = (left, right) else {
         return Ok(SymBool::null());
     };

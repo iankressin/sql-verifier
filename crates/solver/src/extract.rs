@@ -1,24 +1,35 @@
 use std::collections::BTreeMap;
 
+use sqlws_ir::numeric::{MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS};
 use sqlws_ir::{
-    Catalog, CellValue, ColumnName, Counterexample, Date, OutputSchema, Row, SqlType,
-    TableInstance, Timestamp,
+    Catalog, CellValue, ColumnName, Counterexample, Date, Decimal, Numeric, NumericParseError,
+    OutputSchema, Row, SqlType, TableInstance, Timestamp,
 };
 use z3::Model;
-use z3::ast::{Bool, Int};
+use z3::ast::{Bool, Int, Real};
 
+use crate::domain::DecimalRefinement;
 use crate::error::{Result, SolverError};
-use crate::sym::{SymColMeta, SymInputs, SymTable, SymVal, lookup_table};
+use crate::sym::{
+    NumericKind, SymColMeta, SymInputs, SymNumericVal, SymTable, SymVal, lookup_table,
+};
 use crate::text_domain::{TextDecoder, TextDomain};
+
+#[derive(Debug)]
+pub(crate) enum ExtractOutcome {
+    Counterexample(Counterexample),
+    NeedsRefinement(DecimalRefinement),
+}
 
 pub(crate) struct Extractor<'a> {
     model: &'a Model,
     text_decoder: TextDecoder<'a>,
+    refinement: Option<DecimalRefinement>,
 }
 
 impl<'a> Extractor<'a> {
     pub(crate) fn new(model: &'a Model, text_domain: &'a TextDomain) -> Self {
-        Self { model, text_decoder: text_domain.decoder() }
+        Self { model, text_decoder: text_domain.decoder(), refinement: None }
     }
 
     pub(crate) fn counterexample(
@@ -27,7 +38,7 @@ impl<'a> Extractor<'a> {
         output_schema: &OutputSchema,
         inputs: &SymInputs,
         output: &SymTable,
-    ) -> Result<Counterexample> {
+    ) -> Result<ExtractOutcome> {
         let mut input_instances = BTreeMap::new();
         for (table_name, schema) in &catalog.tables {
             let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
@@ -37,7 +48,12 @@ impl<'a> Extractor<'a> {
         }
         let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
         let output = self.table(output, "output", output_columns.collect())?;
-        Ok(Counterexample { inputs: input_instances, output })
+        Ok(match self.refinement {
+            Some(refinement) => ExtractOutcome::NeedsRefinement(refinement),
+            None => {
+                ExtractOutcome::Counterexample(Counterexample { inputs: input_instances, output })
+            }
+        })
     }
 
     fn table(
@@ -89,8 +105,164 @@ impl<'a> Extractor<'a> {
                 &val_label,
                 SqlType::TimestampTz,
             )?),
+            SymVal::Numeric(sym) => self.numeric_cell(&sym.val, cell_label)?,
         })
     }
+
+    fn numeric_cell(&mut self, val: &SymNumericVal, cell_label: &str) -> Result<CellValue> {
+        let raw_kind = eval_int(self.model, &val.kind, &format!("{cell_label}.kind"))?;
+        let kind = NumericKind::from_code(raw_kind)
+            .ok_or(SolverError::NumericKindOutOfDomain { raw: raw_kind })?;
+        let value = match kind {
+            NumericKind::NegInfinity => Numeric::NegInfinity,
+            NumericKind::Infinity => Numeric::Infinity,
+            NumericKind::NaN => Numeric::NaN,
+            NumericKind::Finite => {
+                match eval_decimal(self.model, &val.finite, &format!("{cell_label}.val"))? {
+                    DecimalReading::Exact(decimal) => Numeric::Finite(decimal),
+                    DecimalReading::NotStorable(refinement) => {
+                        return Ok(self.placeholder_pending_refinement(refinement));
+                    }
+                }
+            }
+        };
+        Ok(CellValue::Numeric(value))
+    }
+
+    fn placeholder_pending_refinement(&mut self, refinement: DecimalRefinement) -> CellValue {
+        self.refinement = self.refinement.max(Some(refinement));
+        CellValue::Null
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum DecimalReading {
+    Exact(Decimal),
+    NotStorable(DecimalRefinement),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum SmtReal {
+    Plain(String),
+    Fraction { denominator: String },
+}
+
+fn eval_decimal(model: &Model, ast: &Real, symbol: &str) -> Result<DecimalReading> {
+    let evaluated = model
+        .eval(ast, true)
+        .ok_or_else(|| SolverError::ModelEvaluationFailed { symbol: symbol.to_owned() })?;
+    let raw = evaluated.to_string();
+    let plain = match parse_smt_real(&raw)? {
+        SmtReal::Plain(plain) => plain,
+        SmtReal::Fraction { denominator } => {
+            let Some(scale) = terminating_scale(&denominator) else {
+                return Ok(DecimalReading::NotStorable(DecimalRefinement::Scale));
+            };
+            let Ok(digits) = usize::try_from(scale) else {
+                return Ok(DecimalReading::NotStorable(DecimalRefinement::Scale));
+            };
+            evaluated.approx(digits).trim_end_matches('.').to_owned()
+        }
+    };
+    read_plain_decimal(&plain, &raw)
+}
+
+fn read_plain_decimal(plain: &str, raw: &str) -> Result<DecimalReading> {
+    match Decimal::from_plain_str(plain) {
+        Ok(decimal) => Ok(DecimalReading::Exact(decimal)),
+        Err(NumericParseError::Overflow) => {
+            Ok(DecimalReading::NotStorable(overflow_refinement(plain)))
+        }
+        Err(NumericParseError::InvalidSyntax) => {
+            Err(SolverError::RealParseFailed { raw: raw.to_owned() })
+        }
+    }
+}
+
+fn overflow_refinement(plain: &str) -> DecimalRefinement {
+    let unsigned = plain.trim_start_matches('-');
+    let integer_part = unsigned.split_once('.').map_or(unsigned, |(integer, _)| integer);
+    let integer_digits = integer_part.trim_start_matches('0').len();
+    if u32::try_from(integer_digits).map_or(true, |digits| digits > MAX_INTEGER_DIGITS) {
+        return DecimalRefinement::ScaleAndMagnitude;
+    }
+    DecimalRefinement::Scale
+}
+
+fn parse_smt_real(raw: &str) -> Result<SmtReal> {
+    let parse_failed = || SolverError::RealParseFailed { raw: raw.to_owned() };
+    let trimmed = raw.trim();
+    let (sign, magnitude) = match smt_application(trimmed, "-") {
+        Some(operand) => ("-", operand),
+        None => ("", trimmed),
+    };
+    let Some(fraction) = smt_application(magnitude, "/") else {
+        let is_plain = !magnitude.is_empty()
+            && magnitude.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.');
+        return if is_plain {
+            Ok(SmtReal::Plain(format!("{sign}{magnitude}")))
+        } else {
+            Err(parse_failed())
+        };
+    };
+    let (numerator, denominator) = fraction.split_once(' ').ok_or_else(parse_failed)?;
+    let (Some(_), Some(denominator)) = (integer_numeral(numerator), integer_numeral(denominator))
+    else {
+        return Err(parse_failed());
+    };
+    Ok(SmtReal::Fraction { denominator: denominator.to_owned() })
+}
+
+fn smt_application<'a>(text: &'a str, operator: &str) -> Option<&'a str> {
+    let body = text.strip_prefix('(')?.strip_suffix(')')?;
+    Some(body.strip_prefix(operator)?.strip_prefix(' ')?.trim())
+}
+
+fn integer_numeral(text: &str) -> Option<&str> {
+    let digits = text.trim().strip_suffix(".0").unwrap_or(text.trim());
+    let is_integer = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    is_integer.then_some(digits)
+}
+
+// PostgreSQL numeric stores at most 16383 fractional digits; a reduced fraction has that few
+// exactly when its denominator is 2^a * 5^b with max(a, b) <= 16383.
+fn terminating_scale(denominator: &str) -> Option<u32> {
+    let without_tens = denominator.trim_end_matches('0');
+    let tens = u32::try_from(denominator.len() - without_tens.len()).ok()?;
+    let (rest, twos) = strip_factor(without_tens, 2);
+    let (rest, fives) = strip_factor(&rest, 5);
+    let scale = tens.checked_add(twos.max(fives))?;
+    (rest == "1" && scale <= MAX_FRACTIONAL_DIGITS).then_some(scale)
+}
+
+fn strip_factor(digits: &str, factor: u32) -> (String, u32) {
+    let mut rest = digits.to_owned();
+    let mut count = 0;
+    while count <= MAX_FRACTIONAL_DIGITS {
+        let Some(quotient) = divide_exactly(&rest, factor) else {
+            break;
+        };
+        rest = quotient;
+        count += 1;
+    }
+    (rest, count)
+}
+
+fn divide_exactly(digits: &str, divisor: u32) -> Option<String> {
+    let mut quotient = String::with_capacity(digits.len());
+    let mut remainder = 0;
+    for digit in digits.chars() {
+        let current = remainder * 10 + digit.to_digit(10)?;
+        remainder = current % divisor;
+        let next = current / divisor;
+        if !quotient.is_empty() || next != 0 {
+            quotient.push(char::from_digit(next, 10)?);
+        }
+    }
+    if remainder != 0 || quotient.is_empty() {
+        return None;
+    }
+    Some(quotient)
 }
 
 fn eval_date(model: &Model, ast: &Int, symbol: &str) -> Result<Date> {
@@ -159,6 +331,9 @@ fn parse_smt_int(raw: &str) -> Result<i128> {
     }
     signed.parse().map_err(|_| parse_failed())
 }
+
+#[cfg(test)]
+mod numeric_tests;
 
 #[cfg(test)]
 mod tests {

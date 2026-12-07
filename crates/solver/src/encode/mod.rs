@@ -1,14 +1,23 @@
 use std::collections::BTreeSet;
 
-use sqlws_ir::{Axiom, Catalog, ColumnName, ColumnRef, Date, Law, SqlType, TableSchema, Timestamp};
-use z3::ast::{Bool, Int};
+use sqlws_ir::{
+    Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, Date, Law, SqlType, TableName, TableSchema,
+    Timestamp,
+};
+use z3::ast::{Bool, Int, Real};
 
 use crate::domain::InputDomain;
-use crate::error::Result;
+use crate::error::{Result, SolverError};
 use crate::sym::{
-    Nullable, SymColMeta, SymInputs, SymRow, SymTable, SymVal, lookup_table, sum_int_column,
+    Nullable, SymColMeta, SymInputs, SymNumericVal, SymRow, SymTable, SymVal, lookup_table,
+    sum_int_column, sum_numeric_column,
 };
 use crate::z3_ops::{try_and, try_or};
+
+mod numeric;
+
+use numeric::{alloc_numeric, numeric_cell_domain};
+pub(crate) use numeric::{decimal_refinement_constraints, unconstrained_numeric_cells};
 
 pub(crate) fn alloc_input_tables(
     catalog: &Catalog,
@@ -28,9 +37,9 @@ pub(crate) fn alloc_input_tables(
                 ty: col.ty,
             })
             .collect();
-        let table_prefix = format!("t{table_idx}_{name}");
+        let tbl_prefix = table_prefix(table_idx, name);
         let rows: Vec<SymRow> = (0..bound)
-            .map(|row_idx| alloc_row(&table_prefix, schema, row_idx, domain, &mut constraints))
+            .map(|row_idx| alloc_row(&tbl_prefix, schema, row_idx, domain, &mut constraints))
             .collect();
         constraints.extend(prefix_packed_symmetry_constraints(&rows));
         tables.insert(
@@ -39,6 +48,18 @@ pub(crate) fn alloc_input_tables(
         );
     }
     (tables, constraints)
+}
+
+fn table_prefix(table_idx: usize, table_name: &TableName) -> String {
+    format!("t{table_idx}_{table_name}")
+}
+
+fn row_prefix(table_prefix: &str, row_idx: usize) -> String {
+    format!("{table_prefix}__r{row_idx}")
+}
+
+fn column_prefix(row_prefix: &str, col_idx: usize, column: &ColumnName) -> String {
+    format!("{row_prefix}__c{col_idx}_{column}")
 }
 
 fn prefix_packed_symmetry_constraints(rows: &[SymRow]) -> impl Iterator<Item = Bool> + '_ {
@@ -52,24 +73,25 @@ fn alloc_row(
     domain: InputDomain,
     constraints: &mut Vec<Bool>,
 ) -> SymRow {
-    let row_prefix = format!("{table_prefix}__r{row_idx}");
+    let row_prefix = row_prefix(table_prefix, row_idx);
     let present = Bool::new_const(format!("{row_prefix}__present"));
     let mut vals = Vec::with_capacity(schema.columns.len());
     for (col_idx, col) in schema.columns.iter().enumerate() {
-        let col_prefix = format!("{row_prefix}__c{col_idx}_{}", col.name);
+        let col_prefix = column_prefix(&row_prefix, col_idx, &col.name);
         let is_null = Bool::new_const(format!("{col_prefix}__null"));
-        let val = alloc_value(col.ty, is_null, format!("{col_prefix}__val"));
+        let val = alloc_value(col, is_null, &col_prefix);
         if !col.nullable {
             constraints.push(present.implies(val.is_null().not()));
         }
-        constraints.extend(value_domain(&val, domain));
+        constraints.extend(value_domain(&val, col, &col_prefix, domain));
         vals.push(val);
     }
     SymRow { present, vals }
 }
 
-fn alloc_value(ty: SqlType, is_null: Bool, val_name: String) -> SymVal {
-    match ty {
+fn alloc_value(col: &ColumnDef, is_null: Bool, col_prefix: &str) -> SymVal {
+    let val_name = format!("{col_prefix}__val");
+    match col.ty {
         SqlType::Int => SymVal::Int(Nullable { is_null, val: Int::new_const(val_name) }),
         SqlType::Bool => SymVal::Bool(Nullable { is_null, val: Bool::new_const(val_name) }),
         SqlType::Text => SymVal::Text(Nullable { is_null, val: Int::new_const(val_name) }),
@@ -80,18 +102,23 @@ fn alloc_value(ty: SqlType, is_null: Bool, val_name: String) -> SymVal {
         SqlType::TimestampTz => {
             SymVal::TimestampTz(Nullable { is_null, val: Int::new_const(val_name) })
         }
+        SqlType::Numeric => SymVal::Numeric(Nullable { is_null, val: alloc_numeric(col_prefix) }),
     }
 }
 
-fn value_domain(val: &SymVal, domain: InputDomain) -> Option<Bool> {
+fn value_domain(val: &SymVal, col: &ColumnDef, col_prefix: &str, domain: InputDomain) -> Vec<Bool> {
     let (sym, temporal) = match val {
         SymVal::Date(sym) => (sym, TemporalDomain::date()),
         SymVal::Timestamp(sym) | SymVal::TimestampTz(sym) => {
             (sym, TemporalDomain::timestamp(domain))
         }
-        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => return None,
+        SymVal::Numeric(sym) => {
+            let numeric_domain = domain.numeric_domain();
+            return numeric_cell_domain(&sym.val, col_prefix, col.numeric_typmod, numeric_domain);
+        }
+        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => return Vec::new(),
     };
-    Some(temporal.contains(&sym.val))
+    vec![temporal.contains(&sym.val)]
 }
 
 struct TemporalDomain {
@@ -230,15 +257,47 @@ pub(crate) fn encode_law_violation(
         Law::PreservesSum { input_table, input_column, output_column } => {
             let in_total = coalesced_sum(lookup_table(inputs, input_table)?, input_column)?;
             let out_total = coalesced_sum(output, output_column)?;
-            Ok(in_total.eq(&out_total).not())
+            if let (SumTotal::Int(in_total), SumTotal::Int(out_total)) = (&in_total, &out_total) {
+                return Ok(in_total.eq(out_total).not());
+            }
+            Ok(in_total.into_numeric().equals(&out_total.into_numeric()).not())
+        }
+    }
+}
+
+enum SumTotal {
+    Int(Int),
+    Numeric(SymNumericVal),
+}
+
+impl SumTotal {
+    // PostgreSQL casts int to numeric exactly when an int total meets a numeric total.
+    fn into_numeric(self) -> SymNumericVal {
+        match self {
+            Self::Int(total) => SymNumericVal::finite(Real::from_int(&total)),
+            Self::Numeric(total) => total,
         }
     }
 }
 
 // SQL SUM ignores NULLs; PreservesSum compares COALESCE(SUM(col), 0) across input and output.
-fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<Int> {
+fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<SumTotal> {
     let col_idx = table.resolve_column(column)?;
-    Ok(sum_int_column(table.rows.iter().map(|row| (row, &row.present)), col_idx)?.val)
+    let entries = table.rows.iter().map(|row| (row, &row.present));
+    let meta = table.schema.get(col_idx).ok_or_else(|| {
+        SolverError::invariant(format!("sum column index {col_idx} out of bounds"))
+    })?;
+    match meta.ty {
+        SqlType::Int => Ok(SumTotal::Int(sum_int_column(entries, col_idx)?.val)),
+        SqlType::Numeric => Ok(SumTotal::Numeric(sum_numeric_column(entries, col_idx)?.val)),
+        ty @ (SqlType::Bool
+        | SqlType::Text
+        | SqlType::Date
+        | SqlType::Timestamp
+        | SqlType::TimestampTz) => {
+            Err(SolverError::invariant(format!("preserves_sum over non-summable {ty} column")))
+        }
+    }
 }
 
 #[cfg(test)]

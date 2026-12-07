@@ -1,40 +1,44 @@
 use std::collections::BTreeMap;
 
+use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, Date, Law, Literal, ProjectionItem,
+    Axiom, Catalog, ColumnDef, ColumnName, Date, Law, Literal, NumericTypmod, ProjectionItem,
     RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, Timestamp,
 };
-use z3::ast::{Bool, Int};
+use z3::ast::{Bool, Int, Real};
 use z3::{Config, SatResult, Solver};
 
-use crate::domain::InputDomain;
+use crate::domain::{DecimalRefinement, InputDomain};
 use crate::relational::encode_rel;
-use crate::sym::{SymTable, SymVal};
+use crate::sym::{NumericKind, SymInputs, SymNumericVal, SymTable, SymVal};
 use crate::test_support::{
-    assert_invariant_err, civil_timestamp, col_meta, int_val, sym_row, sym_table,
+    assert_invariant_err, civil_timestamp, col_meta, int_val, numeric_sym, numeric_val, sym_row,
+    sym_table,
 };
 use crate::text_domain::TextDomain;
+use crate::z3_ops::pow10_int;
 
-use super::{alloc_input_tables, encode_axioms, encode_law_violation, keys_collide};
+use super::{
+    alloc_input_tables, decimal_refinement_constraints, encode_axioms, encode_law_violation,
+    keys_collide, unconstrained_numeric_cells,
+};
+
+fn column_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
+    ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }
+}
 
 fn sample_catalog() -> Catalog {
     let mut tables = BTreeMap::new();
     tables.insert(
         TableName::public("parents"),
-        TableSchema {
-            columns: vec![ColumnDef {
-                name: ColumnName::new("code"),
-                ty: SqlType::Text,
-                nullable: false,
-            }],
-        },
+        TableSchema { columns: vec![column_def("code", SqlType::Text, false)] },
     );
     tables.insert(
         TableName::public("children"),
         TableSchema {
             columns: vec![
-                ColumnDef { name: ColumnName::new("code"), ty: SqlType::Text, nullable: true },
-                ColumnDef { name: ColumnName::new("flag"), ty: SqlType::Bool, nullable: false },
+                column_def("code", SqlType::Text, true),
+                column_def("flag", SqlType::Bool, false),
             ],
         },
     );
@@ -241,12 +245,11 @@ fn preserves_sum_rejects_unknown_table_and_non_int_column() {
 }
 
 fn temporal_catalog() -> Catalog {
-    let column = |name: &str, ty, nullable| ColumnDef { name: ColumnName::new(name), ty, nullable };
     let columns = vec![
-        column("d", SqlType::Date, true),
-        column("ts", SqlType::Timestamp, true),
-        column("tz", SqlType::TimestampTz, false),
-        column("n", SqlType::Int, true),
+        column_def("d", SqlType::Date, true),
+        column_def("ts", SqlType::Timestamp, true),
+        column_def("tz", SqlType::TimestampTz, false),
+        column_def("n", SqlType::Int, true),
     ];
     Catalog { tables: BTreeMap::from([(TableName::public("t"), TableSchema { columns })]) }
 }
@@ -254,7 +257,7 @@ fn temporal_catalog() -> Catalog {
 fn temporal_term(val: &SymVal) -> &Int {
     match val {
         SymVal::Date(sym) | SymVal::Timestamp(sym) | SymVal::TimestampTz(sym) => &sym.val,
-        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => {
+        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) | SymVal::Numeric(_) => {
             panic!("expected a temporal value, got {}", val.sql_type())
         }
     }
@@ -376,6 +379,268 @@ fn narrowed_domain_bounds_only_finite_timestamps_and_keeps_infinities_and_dates(
                     "column {col_idx} = {value}"
                 );
             }
+        }
+    });
+}
+
+fn numeric_catalog() -> Catalog {
+    let typmod_col = |name: &str, precision: u16, scale: i16| ColumnDef {
+        numeric_typmod: Some(NumericTypmod::new(precision, scale).expect("valid typmod")),
+        ..column_def(name, SqlType::Numeric, true)
+    };
+    let columns = vec![
+        column_def("free", SqlType::Numeric, true),
+        typmod_col("money", 5, 2),
+        typmod_col("thousands", 2, -3),
+        typmod_col("tiny", 3, 5),
+        typmod_col("wide", 30, 2),
+    ];
+    Catalog { tables: BTreeMap::from([(TableName::public("t"), TableSchema { columns })]) }
+}
+
+fn numeric_cell(val: &SymVal) -> &SymNumericVal {
+    &val.as_numeric().expect("numeric cell").val
+}
+
+fn admits_numeric(constraints: &[Bool], cell: &SymNumericVal, value: &str) -> bool {
+    let solver = Solver::new();
+    for constraint in constraints {
+        solver.assert(constraint);
+    }
+    solver.assert(cell.equals(&numeric_sym(value)));
+    solver.check() == SatResult::Sat
+}
+
+fn assert_numeric_domain(domain: InputDomain, column_cases: &[(usize, &[(&str, bool)])]) {
+    let (inputs, constraints) = alloc_input_tables(&numeric_catalog(), 1, domain);
+    let row = &inputs[&TableName::public("t")].rows[0];
+    for &(col_idx, cases) in column_cases {
+        let cell = numeric_cell(&row.vals[col_idx]);
+        for &(value, expected) in cases {
+            assert_eq!(
+                admits_numeric(&constraints, cell, value),
+                expected,
+                "column {col_idx} = {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn postgres_numeric_columns_admit_exactly_the_values_their_typmod_stores() {
+    z3::with_z3_config(&Config::new(), || {
+        let huge = format!("{}.{}", "9".repeat(50), "1".repeat(30));
+        let free: &[(&str, bool)] = &[
+            ("-Infinity", true),
+            ("Infinity", true),
+            ("NaN", true),
+            ("0.001", true),
+            (&huge, true),
+        ];
+        let money: &[(&str, bool)] = &[
+            ("999.99", true),
+            ("-999.99", true),
+            ("NaN", true),
+            ("0", true),
+            ("1000", false),
+            ("0.001", false),
+            ("Infinity", false),
+            ("-Infinity", false),
+        ];
+        let thousands: &[(&str, bool)] = &[
+            ("12000", true),
+            ("-99000", true),
+            ("NaN", true),
+            ("100000", false),
+            ("12500", false),
+            ("1", false),
+        ];
+        let tiny: &[(&str, bool)] =
+            &[("0.00999", true), ("-0.0012", true), ("0.01", false), ("0.000001", false)];
+        assert_numeric_domain(
+            InputDomain::POSTGRES,
+            &[(0, free), (1, money), (2, thousands), (3, tiny)],
+        );
+    });
+}
+
+#[test]
+fn unconstrained_postgres_numeric_kind_stays_in_range_and_special_values_are_canonical() {
+    z3::with_z3_config(&Config::new(), || {
+        let (inputs, constraints) =
+            alloc_input_tables(&numeric_catalog(), 1, InputDomain::POSTGRES);
+        let cell = numeric_cell(&inputs[&TableName::public("t")].rows[0].vals[0]);
+        let with = |extra: Bool| {
+            let solver = Solver::new();
+            for constraint in &constraints {
+                solver.assert(constraint);
+            }
+            solver.assert(extra);
+            solver.check()
+        };
+        assert_eq!(with(cell.kind.eq(Int::from_i64(4))), SatResult::Unsat);
+        assert_eq!(with(cell.kind.eq(Int::from_i64(-1))), SatResult::Unsat);
+        let infinite_with_payload = Bool::and(&[
+            &cell.is_kind(NumericKind::Infinity),
+            &cell.finite.eq(Real::from_rational(5, 1)),
+        ]);
+        assert_eq!(with(infinite_with_payload), SatResult::Unsat);
+        let third = Bool::and(&[
+            &cell.is_kind(NumericKind::Finite),
+            &cell.finite.eq(Real::from_rational(1, 3)),
+        ]);
+        assert_eq!(with(third), SatResult::Sat);
+    });
+}
+
+#[test]
+fn bounded_numeric_domain_is_finite_and_caps_precision() {
+    z3::with_z3_config(&Config::new(), || {
+        let domain = InputDomain::POSTGRES.with_bounded_numeric(18, 6).expect("valid domain");
+        let free: &[(&str, bool)] = &[
+            ("123456789012.123456", true),
+            ("-999999999999.999999", true),
+            ("1234567890123.123456", false),
+            ("0.0000001", false),
+            ("NaN", false),
+            ("Infinity", false),
+        ];
+        let money: &[(&str, bool)] = &[("999.99", true), ("NaN", false), ("1000", false)];
+        let wide: &[(&str, bool)] =
+            &[("9999999999999999.99", true), ("10000000000000000", false), ("0.001", false)];
+        assert_numeric_domain(domain, &[(0, free), (1, money), (4, wide)]);
+    });
+}
+
+fn numeric_sum_inputs(rows: &[(bool, Option<i64>)]) -> SymInputs {
+    let rows =
+        rows.iter().map(|&(present, value)| sym_row(present, vec![int_val(value)])).collect();
+    BTreeMap::from([(
+        TableName::public("orders"),
+        sym_table(vec![col_meta(None, "amount", SqlType::Int)], rows),
+    )])
+}
+
+fn numeric_output(values: &[Option<&str>]) -> SymTable {
+    let rows = values.iter().map(|&value| sym_row(true, vec![numeric_val(value)])).collect();
+    sym_table(vec![col_meta(None, "amount", SqlType::Numeric)], rows)
+}
+
+#[test]
+fn preserves_sum_compares_int_and_numeric_totals_exactly() {
+    z3::with_z3_config(&Config::new(), || {
+        let inputs = numeric_sum_inputs(&[(true, Some(10)), (true, None), (false, Some(99))]);
+        for (output, violated) in [
+            (numeric_output(&[Some("4.0"), Some("6"), None]), false),
+            (numeric_output(&[Some("10.5"), Some("-0.5")]), false),
+            (numeric_output(&[Some("10.01")]), true),
+            (numeric_output(&[Some("NaN")]), true),
+        ] {
+            let violation = encode_law_violation(&preserves_sum_law(), &inputs, &output)
+                .expect("mixed PreservesSum must encode");
+            assert_eq!(is_sat(&violation), violated);
+        }
+        let empty_inputs = numeric_sum_inputs(&[]);
+        let all_null_output = numeric_output(&[None, None]);
+        let violation = encode_law_violation(&preserves_sum_law(), &empty_inputs, &all_null_output)
+            .expect("empty PreservesSum must encode");
+        assert!(!is_sat(&violation));
+    });
+}
+
+#[test]
+fn preserves_sum_between_numeric_columns_treats_nan_totals_as_equal() {
+    z3::with_z3_config(&Config::new(), || {
+        let input = numeric_output(&[Some("Infinity"), Some("-Infinity")]);
+        let inputs = BTreeMap::from([(TableName::public("orders"), input)]);
+        for (output, violated) in [
+            (numeric_output(&[Some("NaN")]), false),
+            (numeric_output(&[Some("Infinity")]), true),
+            (numeric_output(&[Some("0")]), true),
+        ] {
+            let violation = encode_law_violation(&preserves_sum_law(), &inputs, &output)
+                .expect("numeric PreservesSum must encode");
+            assert_eq!(is_sat(&violation), violated);
+        }
+    });
+}
+
+#[test]
+fn unconstrained_numeric_cells_are_the_postgres_domain_cells_without_typmod() {
+    z3::with_z3_config(&Config::new(), || {
+        let (inputs, _) = alloc_input_tables(&numeric_catalog(), 2, InputDomain::POSTGRES);
+        let cells = unconstrained_numeric_cells(&numeric_catalog(), &inputs, InputDomain::POSTGRES)
+            .expect("cells resolve");
+        let names: Vec<&str> = cells.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["t0_public.t__r0__c0_free", "t0_public.t__r1__c0_free"]);
+        let bounded = InputDomain::POSTGRES.with_bounded_numeric(18, 6).expect("valid domain");
+        let cells = unconstrained_numeric_cells(&numeric_catalog(), &inputs, bounded)
+            .expect("cells resolve");
+        assert!(cells.is_empty());
+    });
+}
+
+#[test]
+fn scale_refinement_admits_exactly_the_decimals_with_at_most_16383_fractional_digits() {
+    z3::with_z3_config(&Config::new(), || {
+        let free =
+            SymNumericVal { kind: NumericKind::Finite.ast(), finite: Real::new_const("free") };
+        let cells = vec![(String::from("free"), &free)];
+        let constraints = decimal_refinement_constraints(&cells, DecimalRefinement::Scale);
+        assert_eq!(constraints.len(), 1);
+        let finest = format!("0.{}1", "0".repeat(16_382));
+        let too_fine = format!("0.{}1", "0".repeat(16_383));
+        let large = format!("1{}", "0".repeat(1_000));
+        for (value, expected) in [
+            ("0.5", true),
+            (finest.as_str(), true),
+            (too_fine.as_str(), false),
+            (large.as_str(), true),
+        ] {
+            let solver = Solver::new();
+            for constraint in &constraints {
+                solver.assert(constraint);
+            }
+            let (numerator, denominator) = decimal_parts(value);
+            let exact = Real::from_rational_str(&numerator, &denominator).expect("rational");
+            solver.assert(free.finite.eq(&exact));
+            assert_eq!(solver.check() == SatResult::Sat, expected, "{value}");
+        }
+        let solver = Solver::new();
+        for constraint in &constraints {
+            solver.assert(constraint);
+        }
+        solver.assert(free.finite.eq(Real::from_rational(1, 3)));
+        assert_eq!(solver.check(), SatResult::Unsat);
+    });
+}
+
+fn decimal_parts(text: &str) -> (String, String) {
+    let Some((integer, fraction)) = text.split_once('.') else {
+        return (text.to_owned(), String::from("1"));
+    };
+    (format!("{integer}{fraction}"), format!("1{}", "0".repeat(fraction.len())))
+}
+
+#[test]
+fn magnitude_refinement_also_bounds_integer_digits() {
+    z3::with_z3_config(&Config::new(), || {
+        let free =
+            SymNumericVal { kind: NumericKind::Finite.ast(), finite: Real::new_const("free") };
+        let cells = vec![(String::from("free"), &free)];
+        let constraints =
+            decimal_refinement_constraints(&cells, DecimalRefinement::ScaleAndMagnitude);
+        assert_eq!(constraints.len(), 2);
+        let magnitude = &constraints[1];
+        let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
+        let widest = Real::sub(&[&Real::from_rational(1, 2), &limit]);
+        for (value, expected) in
+            [(widest, true), (limit.clone(), false), (limit.unary_minus(), false)]
+        {
+            let solver = Solver::new();
+            solver.assert(magnitude);
+            solver.assert(free.finite.eq(&value));
+            assert_eq!(solver.check() == SatResult::Sat, expected);
         }
     });
 }
