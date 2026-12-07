@@ -69,6 +69,16 @@ impl CivilDate {
 }
 
 impl CivilTime {
+    /// Whether `PostgreSQL` accepts this clock reading in a timestamp literal: minute below 60,
+    /// second up to 60, and nothing past `24:00:00` (its `time_overflows` check).
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        self.minute < 60
+            && self.second <= 60
+            && i64::from(self.microsecond) < MICROS_PER_SECOND
+            && self.micros_of_day() <= MICROS_PER_DAY
+    }
+
     #[must_use]
     pub fn micros_of_day(self) -> i64 {
         let seconds =
@@ -194,8 +204,13 @@ impl Timestamp {
         Self::from_micros(micros).filter(|timestamp| timestamp.is_finite())
     }
 
+    /// Combines a calendar date with a clock reading `PostgreSQL` accepts; `24:00:00` and second
+    /// `60` roll over into the next day or minute.
     #[must_use]
     pub fn from_civil(date: CivilDate, time: CivilTime) -> Option<Self> {
+        if !time.is_valid() {
+            return None;
+        }
         Self::from_date_and_time(Date::from_civil(date)?, time.micros_of_day())
     }
 
@@ -558,6 +573,32 @@ mod tests {
         let midnight = Timestamp::from_date_and_time(date(2026, 11, 1), MICROS_PER_DAY);
         assert_eq!(midnight, Some(timestamp(2026, 11, 2, CivilTime::default())));
         assert_eq!(Timestamp::from_date_and_time(Date::INFINITY, 0), None);
+    }
+
+    #[test]
+    fn from_civil_accepts_exactly_the_clock_readings_postgres_accepts() {
+        let day = CivilDate::new(2000, 1, 1);
+        let next_midnight = timestamp(2000, 1, 2, CivilTime::default());
+        assert_eq!(Timestamp::from_civil(day, hms(24, 0, 0, 0)), Some(next_midnight));
+        assert_eq!(Timestamp::from_civil(day, hms(23, 59, 60, 0)), Some(next_midnight));
+        assert_eq!(
+            Timestamp::from_civil(day, hms(12, 30, 60, 999_999)),
+            Some(timestamp(2000, 1, 1, hms(12, 31, 0, 999_999)))
+        );
+        let rejected = [
+            hms(0, 60, 0, 0),
+            hms(0, 99, 0, 0),
+            hms(25, 0, 0, 0),
+            hms(24, 1, 0, 0),
+            hms(24, 0, 1, 0),
+            hms(24, 0, 0, 1),
+            hms(23, 59, 61, 0),
+            hms(23, 59, 60, 500_000),
+            hms(0, 0, 0, 1_000_000),
+        ];
+        for time in rejected {
+            assert_eq!(Timestamp::from_civil(day, time), None, "{time:?}");
+        }
     }
 
     #[test]
