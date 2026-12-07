@@ -1,3 +1,7 @@
+use std::sync::LazyLock;
+
+use jiff::tz::{TimeZone, TimeZoneDatabase};
+use sqlws_ir::temporal::MICROS_PER_SECOND;
 use sqlws_ir::{SqlType, Timestamp};
 
 use super::TemporalError;
@@ -6,43 +10,78 @@ use super::session::UtcOffset;
 /// IANA time zone database release bundled into sqlws through `jiff-tzdb`.
 pub(crate) const TZDB_RELEASE: &str = "2026f";
 
+const SECONDS_PER_DAY: i64 = 86_400;
+const UNIX_SECONDS_AT_2000: i64 = 946_684_800;
+// PostgreSQL's tz code extrapolates a zone past the end of its transition table by whole
+// 400-year Gregorian cycles (146 097 days), so the rules of year Y also govern year Y + 400.
+const SECONDS_PER_CYCLE: i64 = 146_097 * SECONDS_PER_DAY;
+const CYCLES_FROM_2000_TO_WINDOW_END: i64 = 17;
+const CYCLE_WINDOW_END: i64 =
+    UNIX_SECONDS_AT_2000 + CYCLES_FROM_2000_TO_WINDOW_END * SECONDS_PER_CYCLE;
+
+static BUNDLED_TZDB: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
+
 /// The UTC-offset rules of one time zone: a fixed offset, or a zone from the bundled IANA
 /// database.
 #[derive(Clone, Debug)]
 pub(crate) enum ZoneRules {
     Fixed(UtcOffset),
-    Named(jiff::tz::TimeZone),
+    Named(TimeZone),
 }
 
 impl ZoneRules {
     /// Looks a zone name up in the bundled database, case-insensitively.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        let _ = name;
-        None
+        let zone = BUNDLED_TZDB.get(name).ok().filter(|zone| !zone.is_unknown())?;
+        Some(Self::Named(zone))
     }
 
     /// The instant a local wall-clock time denotes, as `PostgreSQL` reads it: a time skipped by
     /// a forward transition or repeated by a backward one takes the later of its two instants.
     pub(crate) fn local_to_instant(&self, local: Timestamp) -> Result<Timestamp, TemporalError> {
-        match self {
-            Self::Fixed(offset) => shift(local, -offset.micros_east(), SqlType::TimestampTz),
-            Self::Named(zone) => Err(unresolved(zone)),
+        if !local.is_finite() {
+            return Ok(local);
         }
+        let offset = self.offset_of_local(local.micros());
+        shift(local, -offset.micros_east(), SqlType::TimestampTz)
     }
 
     /// The local wall-clock time of an instant.
     pub(crate) fn instant_to_local(&self, instant: Timestamp) -> Result<Timestamp, TemporalError> {
-        match self {
-            Self::Fixed(offset) => shift(instant, offset.micros_east(), SqlType::Timestamp),
-            Self::Named(zone) => Err(unresolved(zone)),
+        if !instant.is_finite() {
+            return Ok(instant);
         }
+        let offset = self.offset_at_instant(instant.micros());
+        shift(instant, offset.micros_east(), SqlType::Timestamp)
     }
 
     /// The instants in `start..=end` at which the zone's UTC offset changes, in order.
     pub(crate) fn transitions_between(&self, start: Timestamp, end: Timestamp) -> Vec<Timestamp> {
-        let _ = (start, end);
+        let Self::Named(zone) = self else {
+            return Vec::new();
+        };
+        let first = first_whole_second(start.micros().max(Timestamp::MIN.micros()));
+        let last = unix_seconds(end.micros().min(Timestamp::MAX.micros()));
+        offset_changes(zone, first, last)
+            .into_iter()
+            .filter_map(|seconds| Timestamp::from_micros(micros_since_2000(seconds)?))
+            .collect()
+    }
+
+    /// The UTC offset in effect at an instant given in microseconds since 2000-01-01 UTC.
+    pub(super) fn offset_at_instant(&self, instant_micros: i64) -> UtcOffset {
         match self {
-            Self::Fixed(_) | Self::Named(_) => Vec::new(),
+            Self::Fixed(offset) => *offset,
+            Self::Named(zone) => named_offset_at(zone, unix_seconds(instant_micros)),
+        }
+    }
+
+    /// The UTC offset `PostgreSQL` reads a local wall-clock time (microseconds since
+    /// 2000-01-01 on the local clock) with.
+    pub(super) fn offset_of_local(&self, local_micros: i64) -> UtcOffset {
+        match self {
+            Self::Fixed(offset) => *offset,
+            Self::Named(zone) => named_offset_of_local(zone, unix_seconds(local_micros)),
         }
     }
 }
@@ -53,6 +92,132 @@ fn shift(value: Timestamp, delta: i64, ty: SqlType) -> Result<Timestamp, Tempora
         .ok_or_else(|| TemporalError::OutOfRange { ty, input: value.to_string() })
 }
 
-fn unresolved(zone: &jiff::tz::TimeZone) -> TemporalError {
-    TemporalError::NamedTimeZone { zone: zone.iana_name().unwrap_or_default().to_owned() }
+fn unix_seconds(micros_since_2000: i64) -> i64 {
+    micros_since_2000.div_euclid(MICROS_PER_SECOND) + UNIX_SECONDS_AT_2000
+}
+
+fn first_whole_second(micros_since_2000: i64) -> i64 {
+    let floor = unix_seconds(micros_since_2000);
+    if micros_since_2000.rem_euclid(MICROS_PER_SECOND) == 0 { floor } else { floor + 1 }
+}
+
+fn micros_since_2000(unix_seconds: i64) -> Option<i64> {
+    (unix_seconds - UNIX_SECONDS_AT_2000).checked_mul(MICROS_PER_SECOND)
+}
+
+/// Moves a Unix time past the cycle window back by whole 400-year cycles, returning the moved
+/// time and the distance it was moved.
+const fn into_cycle_window(unix_seconds: i64) -> (i64, i64) {
+    if unix_seconds < CYCLE_WINDOW_END {
+        return (unix_seconds, 0);
+    }
+    let cycles = (unix_seconds - CYCLE_WINDOW_END) / SECONDS_PER_CYCLE + 1;
+    let distance = cycles * SECONDS_PER_CYCLE;
+    (unix_seconds - distance, distance)
+}
+
+fn jiff_timestamp(unix_seconds: i64) -> Option<jiff::Timestamp> {
+    jiff::Timestamp::from_second(unix_seconds).ok()
+}
+
+fn named_offset_at(zone: &TimeZone, unix_seconds: i64) -> UtcOffset {
+    let (moved, _) = into_cycle_window(unix_seconds);
+    let seconds_east = jiff_timestamp(moved).map_or(0, |instant| zone.to_offset(instant).seconds());
+    UtcOffset::from_seconds_east(seconds_east)
+}
+
+// PostgreSQL (DetermineTimeZoneOffset) reads a wall-clock time against the first transition
+// after that wall-clock reading minus one day taken as UTC. When the reading maps to an
+// instant before the transition under one offset and after it under the other (a skipped or a
+// repeated time), it takes the later of the two instants.
+fn named_offset_of_local(zone: &TimeZone, local_seconds: i64) -> UtcOffset {
+    let (local, _) = into_cycle_window(local_seconds);
+    let Some(day_before) = jiff_timestamp(local - SECONDS_PER_DAY) else {
+        return UtcOffset::UTC;
+    };
+    let before = zone.to_offset(day_before).seconds();
+    let Some(transition) = zone.following(day_before).next() else {
+        return UtcOffset::from_seconds_east(before);
+    };
+    let boundary = transition.timestamp().as_second();
+    let after = transition.offset().seconds();
+    let instant_before = local - i64::from(before);
+    let instant_after = local - i64::from(after);
+    let seconds_east = match (instant_before < boundary, instant_after < boundary) {
+        (true, true) => before,
+        (false, false) => after,
+        (true, false) | (false, true) => {
+            if instant_before > instant_after {
+                before
+            } else {
+                after
+            }
+        }
+    };
+    UtcOffset::from_seconds_east(seconds_east)
+}
+
+/// The Unix times in `first..=last` at which the zone's offset changes.
+fn offset_changes(zone: &TimeZone, first: i64, last: i64) -> Vec<i64> {
+    let mut changes = Vec::new();
+    let mut from = first;
+    while from <= last {
+        let (moved_from, distance) = into_cycle_window(from);
+        let window_last = (CYCLE_WINDOW_END - 1).min(last - distance);
+        changes.extend(
+            window_offset_changes(zone, moved_from, window_last).map(|moved| moved + distance),
+        );
+        from = window_last + distance + 1;
+    }
+    changes
+}
+
+fn window_offset_changes(zone: &TimeZone, first: i64, last: i64) -> impl Iterator<Item = i64> + '_ {
+    jiff_timestamp(first - 1)
+        .into_iter()
+        .flat_map(|start| zone.following(start))
+        .map(|transition| (transition.timestamp().as_second(), transition.offset()))
+        .take_while(move |(seconds, _)| *seconds <= last)
+        .filter(|(seconds, offset)| {
+            jiff_timestamp(seconds - 1).is_some_and(|instant| zone.to_offset(instant) != *offset)
+        })
+        .map(|(seconds, _)| seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::temporal::{SessionSettings, parse_timestamptz};
+
+    fn utc(literal: &str) -> Timestamp {
+        parse_timestamptz(literal, &SessionSettings::default()).unwrap()
+    }
+
+    #[test]
+    fn transitions_are_the_offset_changes_in_order() {
+        let new_york = ZoneRules::named("America/New_York").unwrap();
+        let in_2026 =
+            new_york.transitions_between(utc("2026-01-01 00:00+00"), utc("2026-12-31 00:00+00"));
+        assert_eq!(in_2026, [utc("2026-03-08 07:00+00"), utc("2026-11-01 06:00+00")]);
+        let far = new_york
+            .transitions_between(utc("100000-01-01 00:00+00"), utc("100001-01-01 00:00+00"));
+        let local: Vec<Timestamp> =
+            far.iter().map(|instant| new_york.instant_to_local(*instant).unwrap()).collect();
+        assert_eq!(local, [utc("100000-03-12 03:00+00"), utc("100000-11-05 01:00+00")]);
+        let edge = new_york.transitions_between(in_2026[0], in_2026[0]);
+        assert_eq!(edge, [in_2026[0]]);
+        let fixed = ZoneRules::Fixed(UtcOffset::from_seconds_east(3600));
+        assert!(fixed.transitions_between(Timestamp::MIN, Timestamp::MAX).is_empty());
+    }
+
+    #[test]
+    fn instants_read_back_on_the_local_clock() {
+        let kathmandu = ZoneRules::named("asia/kathmandu").unwrap();
+        let local = kathmandu.instant_to_local(utc("2026-06-01 00:00+00")).unwrap();
+        assert_eq!(local, utc("2026-06-01 05:45+00"));
+        assert_eq!(kathmandu.local_to_instant(local), Ok(utc("2026-06-01 00:00+00")));
+        assert_eq!(kathmandu.instant_to_local(Timestamp::INFINITY), Ok(Timestamp::INFINITY));
+        let overflow = kathmandu.instant_to_local(Timestamp::MAX);
+        assert!(matches!(overflow, Err(TemporalError::OutOfRange { ty: SqlType::Timestamp, .. })));
+    }
 }

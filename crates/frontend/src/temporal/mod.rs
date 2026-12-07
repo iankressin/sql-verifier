@@ -10,7 +10,7 @@ mod zones;
 #[cfg(test)]
 mod tests;
 
-use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
+use sqlws_ir::temporal::MICROS_PER_DAY;
 use sqlws_ir::{Date, SqlType, Timestamp};
 use thiserror::Error;
 
@@ -160,10 +160,9 @@ pub(crate) fn parse_timestamptz(
         Decoded::Special(special) => special_timestamp(special),
         Decoded::Civil(civil) => {
             target.reject_clock(&civil, input)?;
-            let offset = zone_offset(&civil.zone, session)?;
-            let shift = i64::from(offset.seconds_east()) * MICROS_PER_SECOND;
+            let rules = input_zone_rules(&civil.zone, session)?;
             local_micros(&civil)
-                .and_then(|local| local.checked_sub(shift))
+                .and_then(|local| local.checked_sub(rules.offset_of_local(local).micros_east()))
                 .and_then(finite_timestamp)
         }
     };
@@ -179,10 +178,15 @@ fn ignore_zone(zone: &InputZone) -> Result<(), TemporalError> {
     }
 }
 
-fn zone_offset(zone: &InputZone, session: &SessionSettings) -> Result<UtcOffset, TemporalError> {
+fn input_zone_rules(
+    zone: &InputZone,
+    session: &SessionSettings,
+) -> Result<ZoneRules, TemporalError> {
     match zone {
-        InputZone::Session => session.fixed_offset(),
-        InputZone::Fixed { seconds_east } => Ok(UtcOffset::from_seconds_east(*seconds_east)),
+        InputZone::Session => session.zone_rules(),
+        InputZone::Fixed { seconds_east } => {
+            Ok(ZoneRules::Fixed(UtcOffset::from_seconds_east(*seconds_east)))
+        }
         InputZone::Dynamic { zone } => {
             Err(TemporalError::NamedTimeZone { zone: (*zone).to_owned() })
         }

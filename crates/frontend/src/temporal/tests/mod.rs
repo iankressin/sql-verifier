@@ -142,19 +142,19 @@ fn recorded_inputs_cover_every_session_and_outcome() {
     }
 }
 
-fn named_session() -> SessionSettings {
+fn named_session(zone: &str) -> SessionSettings {
     SessionSettings {
-        time_zone: SessionTimeZone::Named("America/Sao_Paulo".to_owned()),
+        time_zone: SessionTimeZone::Named(zone.to_owned()),
         date_order: DateOrder::Mdy,
     }
 }
 
 #[test]
-fn named_session_zone_is_needed_only_for_zoneless_timestamptz() {
-    let session = named_session();
+fn named_session_zone_reads_zoneless_timestamptz() {
+    let session = named_session("America/Sao_Paulo");
     assert_eq!(
-        parse_timestamptz("2026-11-01 10:00", &session),
-        Err(TemporalError::NamedTimeZone { zone: "America/Sao_Paulo".to_owned() })
+        parse_timestamptz("2026-11-01 10:00", &session).map(Timestamp::micros),
+        Ok(846_853_200_000_000)
     );
     assert_eq!(
         parse_timestamptz("2026-11-01 10:00-03", &session).map(Timestamp::micros),
@@ -166,6 +166,30 @@ fn named_session_zone_is_needed_only_for_zoneless_timestamptz() {
     );
     assert_eq!(parse_date("2026-11-01", &session).map(Date::days), Ok(9_801));
     assert_eq!(parse_timestamptz("infinity", &session), Ok(Timestamp::INFINITY));
+}
+
+#[test]
+fn named_session_zones_resolve_gaps_and_overlaps_like_postgres() {
+    let cases = [
+        ("America/New_York", "2026-03-08 02:30", "2026-03-08 07:30+00"),
+        ("America/New_York", "2026-11-01 01:30", "2026-11-01 06:30+00"),
+        ("America/Sao_Paulo", "2018-11-04 00:30", "2018-11-04 03:30+00"),
+        ("America/New_York", "2200-07-01 12:00", "2200-07-01 16:00+00"),
+        ("America/New_York", "10000-07-01 12:00", "10000-07-01 16:00+00"),
+        ("America/New_York", "100000-07-01 12:00", "100000-07-01 16:00+00"),
+        ("America/New_York", "294276-07-01 12:00", "294276-07-01 16:00+00"),
+        ("America/New_York", "294276-12-31 18:00", "294276-12-31 23:00+00"),
+        ("America/New_York", "1800-07-01 12:00", "1800-07-01 16:56:02+00"),
+        ("america/new_york", "4714-11-23 23:00 BC", "4714-11-24 03:56:02+00 BC"),
+    ];
+    for (zone, local, utc) in cases {
+        let session = named_session(zone);
+        let expected = parse_timestamptz(utc, &SessionSettings::default());
+        assert_eq!(parse_timestamptz(local, &session), expected, "{local} in {zone}");
+    }
+    let session = named_session("America/New_York");
+    let overflow = parse_timestamptz("294276-12-31 19:30", &session);
+    assert!(matches!(overflow, Err(TemporalError::OutOfRange { .. })), "{overflow:?}");
 }
 
 #[test]
@@ -203,7 +227,11 @@ fn session_time_zone_settings() {
         SessionTimeZone::from_setting("America/Sao_Paulo"),
         Some(SessionTimeZone::Named("America/Sao_Paulo".to_owned()))
     );
-    for invalid in ["+25:00", "-5:3x", "+", "", "   "] {
+    assert_eq!(
+        SessionTimeZone::from_setting("america/new_york"),
+        Some(SessionTimeZone::Named("america/new_york".to_owned()))
+    );
+    for invalid in ["+25:00", "-5:3x", "+", "", "   ", "Mars/Olympus", "Etc/Unknown", "America/"] {
         assert_eq!(SessionTimeZone::from_setting(invalid), None, "{invalid:?}");
     }
 }
