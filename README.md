@@ -256,7 +256,7 @@ Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) an
 | `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, non-aggregate functions |
 | `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `date`, `timestamp`, `timestamptz` | `*`, `/`, `IN`, `LIKE`, `CASE`, `COALESCE`, scalar subqueries, float/decimal literals, ordering on `text` or `bool` |
 | `x [NOT] BETWEEN a AND b` | |
-| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)` | Casts to non-temporal types, casts of a column to another type, `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
+| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Casts of non-`NULL` values to non-temporal types (`'5'::int`), casts of a column to another type, `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators |
 
 ### Dates & Times

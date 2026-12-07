@@ -41,6 +41,6 @@ instant = '2026-11-01'::date::timestamptz
 event_day = 'infinity'::date AND local_ts > '-infinity'::timestamp
   => (event_day = DATE 'infinity') AND (local_ts > TIMESTAMP '-infinity')
 event_day = NULL::date AND instant = CAST(NULL AS timestamptz)
-  => (event_day = NULL) AND (instant = NULL)
+  => (event_day = NULL::DATE) AND (instant = NULL::TIMESTAMPTZ)
 event_day::date = DATE '2026-11-01' AND (instant)::timestamptz(6) IS NULL
   => (event_day = DATE '2026-11-01') AND (instant IS NULL)
