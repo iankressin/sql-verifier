@@ -2190,7 +2190,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "comfy-table",
@@ -2205,7 +2205,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-frontend"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "insta",
  "jiff",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -2226,7 +2226,7 @@ dependencies = [
 
 [[package]]
 name = "sqlws-solver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "duckdb",
  "insta",
