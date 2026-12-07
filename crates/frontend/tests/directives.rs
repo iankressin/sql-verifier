@@ -407,6 +407,33 @@ fn rejects_four_part_and_one_part_preserves_sum_with_exact_spans() {
 }
 
 #[test]
+fn rejects_trailing_dot_after_three_part_preserves_sum_as_expected_identifier() {
+    let trailing_dot_sql = "-- header\n-- @law preserves_sum(a.b.c. -> out)\nSELECT 1\n";
+    let err = parse_sql_directives(trailing_dot_sql)
+        .expect_err("trailing dot after 3-part preserves_sum should fail");
+    let FrontendError::InvalidDirectiveSyntax { message, span } = err else {
+        panic!("expected InvalidDirectiveSyntax, got {err:?}");
+    };
+    assert_eq!(message, "expected identifier");
+    assert_eq!(
+        span_slice(trailing_dot_sql, span.offset, span.len),
+        Some("@law preserves_sum(a.b.c. -> out)")
+    );
+
+    let spaced_fourth_sql = "-- @law preserves_sum(a.b.c. d -> out)\nSELECT 1\n";
+    let err = parse_sql_directives(spaced_fourth_sql)
+        .expect_err("whitespace after dot in preserves_sum should fail");
+    let FrontendError::InvalidDirectiveSyntax { message, span } = err else {
+        panic!("expected InvalidDirectiveSyntax, got {err:?}");
+    };
+    assert_eq!(message, "expected identifier");
+    assert_eq!(
+        span_slice(spaced_fourth_sql, span.offset, span.len),
+        Some("@law preserves_sum(a.b.c. d -> out)")
+    );
+}
+
+#[test]
 fn rejects_unknown_directives() {
     let cases = [
         ("-- @laws unique(id)\nSELECT id FROM orders\n", "laws", "@laws unique(id)"),

@@ -854,6 +854,67 @@ fn rejects_empty_and_nul_axiom_identifiers_with_spans() {
 }
 
 #[test]
+fn rejects_empty_and_nul_column_names_in_tables_and_axioms_with_spans() {
+    let table_cases = [
+        (
+            "[[tables]]\nname = \"orders\"\ncolumns = [{ name = \"\", type = \"int\" }]",
+            "column name cannot be empty",
+            "\"\"",
+        ),
+        (
+            "[[tables]]\nname = \"orders\"\ncolumns = [{ name = \"id\\u0000x\", type = \"int\" }]",
+            "column name cannot contain a NUL byte",
+            "\"id\\u0000x\"",
+        ),
+    ];
+    for (input, expected_fragment, expected_span_text) in table_cases {
+        let err = parse_schema_toml(input).expect_err("invalid column name should fail");
+        assert!(err.to_string().contains(expected_fragment), "{err}");
+        assert_eq!(span_text(input, &err), expected_span_text);
+    }
+
+    let base = "[[tables]]\nname = \"orders\"\ncolumns = [{ name = \"id\", type = \"int\" }]\n";
+    let axiom_cases = [
+        (
+            "[[axioms]]\nkind = \"unique\"\ntable = \"orders\"\ncolumns = [\"\"]",
+            "column name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"unique\"\ntable = \"orders\"\ncolumns = [\"id\", \"c\\u0000x\"]",
+            "column name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"not_null\"\ntable = \"orders\"\ncolumn = \"\"",
+            "column name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"not_null\"\ntable = \"orders\"\ncolumn = \"c\\u0000x\"",
+            "column name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"\"\nparent_table = \"orders\"\nparent_column = \"id\"",
+            "column name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"c\\u0000k\"\nparent_table = \"orders\"\nparent_column = \"id\"",
+            "column name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"id\"\nparent_table = \"orders\"\nparent_column = \"\"",
+            "column name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"id\"\nparent_table = \"orders\"\nparent_column = \"p\\u0000k\"",
+            "column name cannot contain a NUL byte",
+        ),
+    ];
+    for (axiom, expected_fragment) in axiom_cases {
+        let input = format!("{base}{axiom}");
+        assert_toml_parse_error_with_span(&input, expected_fragment);
+    }
+}
+
+#[test]
 fn rejects_invalid_search_path_entries_with_spans() {
     let empty_entry = with_session("[session]\nsearch_path = [\"\"]");
     let err = parse_schema_toml(&empty_entry).expect_err("empty search_path entry");

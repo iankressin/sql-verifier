@@ -236,7 +236,9 @@ impl<'a> LawParser<'a> {
         let (input_table, input_column) = if let Some(rest) = self.rest.strip_prefix('.') {
             self.rest = rest;
             let third = self.adjacent_ident()?;
-            if self.rest.starts_with('.') {
+            if let Some(after_third_dot) = self.rest.strip_prefix('.') {
+                self.rest = after_third_dot;
+                let _ = self.adjacent_ident()?;
                 return Err(self.err(
                     "catalog-qualified table name is not supported; expected table.column or schema.table.column",
                 ));

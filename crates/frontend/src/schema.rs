@@ -70,6 +70,7 @@ struct RawTable {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawColumn {
+    #[serde(deserialize_with = "deserialize_column_name")]
     name: ColumnName,
     #[serde(rename = "type", with = "RawSqlType")]
     ty: SqlType,
@@ -149,6 +150,28 @@ where
     Ok(RelationName::new(name))
 }
 
+fn deserialize_column_name<'de, D>(deserializer: D) -> Result<ColumnName, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let name = String::deserialize(deserializer)?;
+    validate_identifier("column name", &name)?;
+    Ok(ColumnName::new(name))
+}
+
+fn deserialize_column_names<'de, D>(deserializer: D) -> Result<Vec<ColumnName>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw_columns = Vec::<String>::deserialize(deserializer)?;
+    let mut columns = Vec::with_capacity(raw_columns.len());
+    for name in raw_columns {
+        validate_identifier("column name", &name)?;
+        columns.push(ColumnName::new(name));
+    }
+    Ok(columns)
+}
+
 fn deserialize_search_path<'de, D>(deserializer: D) -> Result<Vec<SchemaName>, D::Error>
 where
     D: Deserializer<'de>,
@@ -211,6 +234,7 @@ enum RawAxiomSpec {
         schema: SchemaName,
         #[serde(deserialize_with = "deserialize_relation_name")]
         table: RelationName,
+        #[serde(deserialize_with = "deserialize_column_names")]
         columns: Vec<ColumnName>,
         #[serde(default)]
         nulls_distinct: bool,
@@ -220,6 +244,7 @@ enum RawAxiomSpec {
         schema: SchemaName,
         #[serde(deserialize_with = "deserialize_relation_name")]
         table: RelationName,
+        #[serde(deserialize_with = "deserialize_column_name")]
         column: ColumnName,
     },
     ForeignKey {
@@ -227,11 +252,13 @@ enum RawAxiomSpec {
         child_schema: SchemaName,
         #[serde(deserialize_with = "deserialize_relation_name")]
         child_table: RelationName,
+        #[serde(deserialize_with = "deserialize_column_name")]
         child_column: ColumnName,
         #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
         parent_schema: SchemaName,
         #[serde(deserialize_with = "deserialize_relation_name")]
         parent_table: RelationName,
+        #[serde(deserialize_with = "deserialize_column_name")]
         parent_column: ColumnName,
     },
 }
