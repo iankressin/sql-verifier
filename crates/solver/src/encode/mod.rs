@@ -3,13 +3,18 @@ use sqlws_ir::{
 };
 use z3::ast::{Bool, Int};
 
+use crate::domain::InputDomain;
 use crate::error::Result;
 use crate::sym::{
     Nullable, SymColMeta, SymInputs, SymRow, SymTable, SymVal, lookup_table, sum_int_column,
 };
 use crate::z3_ops::{try_and, try_or};
 
-pub(crate) fn alloc_input_tables(catalog: &Catalog, bound: usize) -> (SymInputs, Vec<Bool>) {
+pub(crate) fn alloc_input_tables(
+    catalog: &Catalog,
+    bound: usize,
+    domain: InputDomain,
+) -> (SymInputs, Vec<Bool>) {
     let mut constraints = Vec::new();
     let mut tables = SymInputs::new();
     for (name, schema) in &catalog.tables {
@@ -22,8 +27,9 @@ pub(crate) fn alloc_input_tables(catalog: &Catalog, bound: usize) -> (SymInputs,
                 ty: col.ty,
             })
             .collect();
-        let rows: Vec<SymRow> =
-            (0..bound).map(|row_idx| alloc_row(name, schema, row_idx, &mut constraints)).collect();
+        let rows: Vec<SymRow> = (0..bound)
+            .map(|row_idx| alloc_row(name, schema, row_idx, domain, &mut constraints))
+            .collect();
         constraints.extend(prefix_packed_symmetry_constraints(&rows));
         tables.insert(name.clone(), SymTable { schema: col_meta, rows });
     }
@@ -38,6 +44,7 @@ fn alloc_row(
     table_name: &TableName,
     schema: &TableSchema,
     row_idx: usize,
+    domain: InputDomain,
     constraints: &mut Vec<Bool>,
 ) -> SymRow {
     let row_prefix = format!("t_{table_name}__r{row_idx}");
@@ -50,7 +57,7 @@ fn alloc_row(
         if !col.nullable {
             constraints.push(present.implies(val.is_null().not()));
         }
-        constraints.extend(value_domain(&val));
+        constraints.extend(value_domain(&val, domain));
         vals.push(val);
     }
     SymRow { present, vals }
@@ -71,13 +78,15 @@ fn alloc_value(ty: SqlType, is_null: Bool, val_name: String) -> SymVal {
     }
 }
 
-fn value_domain(val: &SymVal) -> Option<Bool> {
-    let (sym, domain) = match val {
+fn value_domain(val: &SymVal, domain: InputDomain) -> Option<Bool> {
+    let (sym, temporal) = match val {
         SymVal::Date(sym) => (sym, TemporalDomain::date()),
-        SymVal::Timestamp(sym) | SymVal::TimestampTz(sym) => (sym, TemporalDomain::timestamp()),
+        SymVal::Timestamp(sym) | SymVal::TimestampTz(sym) => {
+            (sym, TemporalDomain::timestamp(domain))
+        }
         SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => return None,
     };
-    Some(domain.contains(&sym.val))
+    Some(temporal.contains(&sym.val))
 }
 
 struct TemporalDomain {
@@ -97,11 +106,11 @@ impl TemporalDomain {
         }
     }
 
-    const fn timestamp() -> Self {
+    const fn timestamp(domain: InputDomain) -> Self {
         Self {
             neg_infinity: Timestamp::NEG_INFINITY.micros(),
-            min: Timestamp::MIN.micros(),
-            max: Timestamp::MAX.micros(),
+            min: domain.finite_timestamp_min().micros(),
+            max: domain.finite_timestamp_max().micros(),
             infinity: Timestamp::INFINITY.micros(),
         }
     }
