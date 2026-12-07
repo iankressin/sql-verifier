@@ -364,7 +364,12 @@ fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
         }
         let columns = columns
             .into_iter()
-            .map(|RawColumn { name, ty, nullable }| ColumnDef { name, ty, nullable })
+            .map(|RawColumn { name, ty, nullable }| ColumnDef {
+                name,
+                ty,
+                nullable,
+                numeric_typmod: None,
+            })
             .collect();
         tables.insert(table, TableSchema { columns });
     }

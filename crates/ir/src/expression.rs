@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::names::{ColumnName, ColumnRef};
+use crate::numeric::Numeric;
 use crate::schema::SqlType;
 use crate::temporal::{Date, Timestamp};
 
@@ -14,6 +15,7 @@ pub enum Literal {
     Date(Date),
     Timestamp(Timestamp),
     TimestampTz(#[serde(with = "crate::temporal::utc_text")] Timestamp),
+    Numeric(Numeric),
 }
 
 impl Literal {
@@ -29,6 +31,7 @@ impl Literal {
             Self::Date(_) => Some(SqlType::Date),
             Self::Timestamp(_) => Some(SqlType::Timestamp),
             Self::TimestampTz(_) => Some(SqlType::TimestampTz),
+            Self::Numeric(_) => Some(SqlType::Numeric),
         }
     }
 
@@ -41,7 +44,8 @@ impl Literal {
             | Self::Text(_)
             | Self::Date(_)
             | Self::Timestamp(_)
-            | Self::TimestampTz(_) => false,
+            | Self::TimestampTz(_)
+            | Self::Numeric(_) => false,
         }
     }
 }

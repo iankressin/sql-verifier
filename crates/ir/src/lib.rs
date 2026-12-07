@@ -8,6 +8,7 @@ pub mod error;
 pub mod expression;
 pub mod law;
 pub mod names;
+pub mod numeric;
 pub mod relational;
 pub mod result;
 pub mod schema;
@@ -18,6 +19,9 @@ pub use error::{IrError, TypeContext};
 pub use expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
 pub use law::{Law, VerificationBound, VerificationSpec};
 pub use names::{ColumnName, ColumnRef, RelationName, SchemaName, TableName, TableQualifier};
+pub use numeric::{
+    Decimal, Numeric, NumericFieldOverflow, NumericParseError, NumericTypmod, NumericTypmodError,
+};
 pub use relational::{JoinKind, ProjectionItem, RelationalExpression};
 pub use result::{CellValue, Counterexample, LawResult, Row, TableInstance, VerificationOutcome};
 pub use schema::{Axiom, Catalog, ColumnDef, OutputColumn, OutputSchema, SqlType, TableSchema};

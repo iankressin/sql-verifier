@@ -62,6 +62,14 @@ impl CastType {
             SqlType::Int => self.cast_from_integer(),
             SqlType::Bool => self.cast_from_boolean(),
             SqlType::Date | SqlType::Timestamp | SqlType::TimestampTz => self.cast_from_temporal(),
+            SqlType::Numeric => self.cast_from_numeric(),
+        }
+    }
+
+    const fn cast_from_numeric(self) -> ExplicitCast {
+        match self {
+            Self::SmallInt | Self::Int | Self::BigInt | Self::Text => ExplicitCast::Exists,
+            Self::Bool | Self::Date | Self::Timestamp | Self::TimestampTz => ExplicitCast::Missing,
         }
     }
 

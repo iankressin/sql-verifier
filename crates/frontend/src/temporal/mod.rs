@@ -51,6 +51,7 @@ const fn postgres_type_name(ty: SqlType) -> &'static str {
         SqlType::Date => "date",
         SqlType::Timestamp => "timestamp",
         SqlType::TimestampTz => "timestamp with time zone",
+        SqlType::Numeric => "numeric",
     }
 }
 
@@ -58,7 +59,7 @@ const fn range_subject(ty: SqlType) -> &'static str {
     match ty {
         SqlType::Date => "date",
         SqlType::Timestamp | SqlType::TimestampTz => "timestamp",
-        SqlType::Int | SqlType::Bool | SqlType::Text => postgres_type_name(ty),
+        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric => postgres_type_name(ty),
     }
 }
 

@@ -21,6 +21,7 @@ macro_rules! display_keywords {
 display_keywords!(SqlType {
     Int => "INT", Bool => "BOOL", Text => "TEXT",
     Date => "DATE", Timestamp => "TIMESTAMP", TimestampTz => "TIMESTAMPTZ",
+    Numeric => "NUMERIC",
 });
 display_keywords!(JoinKind { Inner => "INNER", Left => "LEFT" });
 display_keywords!(UnaryOp {
@@ -52,6 +53,7 @@ impl fmt::Display for Literal {
             Self::Date(date) => write!(f, "DATE '{date}'"),
             Self::Timestamp(timestamp) => write!(f, "TIMESTAMP '{timestamp}'"),
             Self::TimestampTz(timestamp) => write!(f, "TIMESTAMPTZ '{}'", timestamp.display_utc()),
+            Self::Numeric(value) => write!(f, "NUMERIC '{value}'"),
         }
     }
 }
@@ -494,6 +496,19 @@ mod tests {
             "TIMESTAMPTZ '2026-11-01 12:00:00.25+00'"
         );
         assert_eq!(Literal::TimestampTz(Timestamp::INFINITY).to_string(), "TIMESTAMPTZ 'infinity'");
+    }
+
+    #[test]
+    fn formats_numeric_type_and_literals() {
+        use crate::numeric::{Decimal, Numeric};
+
+        assert_eq!(SqlType::Numeric.to_string(), "NUMERIC");
+        assert_eq!(Literal::TypedNull(SqlType::Numeric).to_string(), "NULL::NUMERIC");
+        let val = Decimal::from_plain_str("12.5").expect("valid");
+        assert_eq!(Literal::Numeric(Numeric::Finite(val)).to_string(), "NUMERIC '12.5'");
+        assert_eq!(Literal::Numeric(Numeric::NaN).to_string(), "NUMERIC 'NaN'");
+        assert_eq!(Literal::Numeric(Numeric::Infinity).to_string(), "NUMERIC 'Infinity'");
+        assert_eq!(Literal::Numeric(Numeric::NegInfinity).to_string(), "NUMERIC '-Infinity'");
     }
 
     #[test]

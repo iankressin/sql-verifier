@@ -41,7 +41,7 @@ impl TemporalType {
             SqlType::Date => Some(Self::Date),
             SqlType::Timestamp => Some(Self::Timestamp),
             SqlType::TimestampTz => Some(Self::TimestampTz),
-            SqlType::Int | SqlType::Bool | SqlType::Text => None,
+            SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Numeric => None,
         }
     }
 
@@ -101,7 +101,8 @@ impl TemporalValue {
             | Literal::TypedNull(_)
             | Literal::Int(_)
             | Literal::Bool(_)
-            | Literal::Text(_) => None,
+            | Literal::Text(_)
+            | Literal::Numeric(_) => None,
         }
     }
 

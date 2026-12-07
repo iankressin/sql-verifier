@@ -11,7 +11,7 @@ use sqlws_ir::{
 };
 
 fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable }
+    ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }
 }
 
 fn table(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
