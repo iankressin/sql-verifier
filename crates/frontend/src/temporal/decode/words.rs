@@ -2,6 +2,7 @@ use super::clock::TimeOfDay;
 use super::mask::FieldMask;
 use super::{DecodeError, Decoder, Prefix, SpecialValue, ZoneName};
 use crate::temporal::keywords::{self, Keyword, Reserved, Unit};
+use crate::temporal::rules::ZoneRules;
 use crate::temporal::zones::{self, ZoneAbbreviation};
 
 const DST_SHIFT_SECONDS: i32 = 3_600;
@@ -11,31 +12,36 @@ impl Decoder {
     /// `None` for filler words that claim nothing.
     pub(super) fn word_field(&mut self, word: &str) -> Result<Option<FieldMask>, DecodeError> {
         if let Some(abbreviation) = zones::abbreviation(word) {
-            return Ok(Some(self.zone_abbreviation(abbreviation)));
+            return self.zone_abbreviation(word, abbreviation).map(Some);
         }
-        match keywords::lookup(word) {
-            Some(keyword) => self.keyword(keyword),
-            None if zones::is_alphabetic_zone_name(word) => {
-                self.zone_name = Some(ZoneName::Unverified(word.to_owned()));
-                Ok(Some(FieldMask::ZONE))
-            }
-            None => Err(DecodeError::Malformed),
+        if let Some(keyword) = keywords::lookup(word) {
+            return self.keyword(keyword);
         }
+        let zone = ZoneRules::named(word).ok_or(DecodeError::Malformed)?;
+        self.zone_name = Some(ZoneName::Named(zone));
+        Ok(Some(FieldMask::ZONE))
     }
 
-    fn zone_abbreviation(&mut self, abbreviation: ZoneAbbreviation) -> FieldMask {
+    fn zone_abbreviation(
+        &mut self,
+        word: &str,
+        abbreviation: ZoneAbbreviation,
+    ) -> Result<FieldMask, DecodeError> {
         match abbreviation {
             ZoneAbbreviation::Standard(seconds_east) => {
                 self.offset_east = seconds_east;
-                FieldMask::ZONE
+                Ok(FieldMask::ZONE)
             }
             ZoneAbbreviation::Daylight(seconds_east) => {
                 self.offset_east = seconds_east;
-                FieldMask::DAYLIGHT_ZONE | FieldMask::ZONE
+                Ok(FieldMask::DAYLIGHT_ZONE | FieldMask::ZONE)
             }
-            ZoneAbbreviation::Dynamic(zone) => {
-                self.zone_name = Some(ZoneName::Dynamic(zone));
-                FieldMask::DYNAMIC_ZONE | FieldMask::ZONE
+            ZoneAbbreviation::Dynamic(name) => {
+                let zone = ZoneRules::named(name)
+                    .ok_or_else(|| DecodeError::UnknownTimeZone { name: name.to_owned() })?;
+                let abbreviation = word.to_owned();
+                self.zone_name = Some(ZoneName::Abbreviated { abbreviation, zone });
+                Ok(FieldMask::DYNAMIC_ZONE | FieldMask::ZONE)
             }
         }
     }

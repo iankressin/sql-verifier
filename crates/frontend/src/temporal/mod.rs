@@ -3,19 +3,22 @@ mod decode;
 mod fields;
 mod keywords;
 mod numbers;
+mod posix;
+mod rules;
 mod session;
 mod zones;
 
 #[cfg(test)]
 mod tests;
 
-use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
+use sqlws_ir::temporal::MICROS_PER_DAY;
 use sqlws_ir::{Date, SqlType, Timestamp};
 use thiserror::Error;
 
 use calendar::{JULIAN_DAY_OF_2000_01_01, YearMonthDay};
 use decode::{CivilInput, DecodeError, Decoded, InputZone, SpecialValue};
 use fields::FieldBuffer;
+pub(crate) use rules::{TZDB_RELEASE, ZoneRules};
 pub use session::{DateOrder, SessionSettings, SessionTimeZone, UtcOffset};
 
 const UNIX_EPOCH: YearMonthDay = YearMonthDay { year: 1970, month: 1, day: 1 };
@@ -36,7 +39,7 @@ pub enum TemporalError {
         postgres_type_name(*.ty)
     )]
     ClockDependent { ty: SqlType, input: String },
-    #[error("time zone \"{zone}\" needs a time-zone database, which sqlws does not bundle yet")]
+    #[error("time zone \"{zone}\" not recognized")]
     NamedTimeZone { zone: String },
 }
 
@@ -90,6 +93,7 @@ impl Target {
             DecodeError::OffsetOutOfRange => {
                 TemporalError::TimeZoneDisplacementOutOfRange { ty, input }
             }
+            DecodeError::UnknownTimeZone { name } => TemporalError::NamedTimeZone { zone: name },
         }
     }
 
@@ -123,7 +127,6 @@ pub(crate) fn parse_date(input: &str, session: &SessionSettings) -> Result<Date,
         Decoded::Special(SpecialValue::NegativeInfinity) => Some(Date::NEG_INFINITY),
         Decoded::Civil(civil) => {
             target.reject_clock(&civil, input)?;
-            ignore_zone(&civil.zone)?;
             date_value(civil.date)
         }
     };
@@ -140,7 +143,6 @@ pub(crate) fn parse_timestamp(
         Decoded::Special(special) => special_timestamp(special),
         Decoded::Civil(civil) => {
             target.reject_clock(&civil, input)?;
-            ignore_zone(&civil.zone)?;
             local_micros(&civil).and_then(finite_timestamp)
         }
     };
@@ -158,34 +160,29 @@ pub(crate) fn parse_timestamptz(
         Decoded::Special(special) => special_timestamp(special),
         Decoded::Civil(civil) => {
             target.reject_clock(&civil, input)?;
-            let offset = zone_offset(&civil.zone, session)?;
-            let shift = i64::from(offset.seconds_east()) * MICROS_PER_SECOND;
-            local_micros(&civil)
-                .and_then(|local| local.checked_sub(shift))
-                .and_then(finite_timestamp)
+            let local = local_micros(&civil).ok_or_else(|| target.out_of_range(input))?;
+            let offset = input_offset(&civil.zone, session, local)?;
+            local.checked_sub(offset.micros_east()).and_then(finite_timestamp)
         }
     };
     timestamp.ok_or_else(|| target.out_of_range(input))
 }
 
-// PostgreSQL's date and timestamp (without time zone) input accepts and then ignores any time
-// zone in the literal; only a zone name sqlws cannot check is refused.
-fn ignore_zone(zone: &InputZone) -> Result<(), TemporalError> {
-    match zone {
-        InputZone::Unverified { name } => Err(TemporalError::NamedTimeZone { zone: name.clone() }),
-        InputZone::Session | InputZone::Fixed { .. } | InputZone::Dynamic { .. } => Ok(()),
-    }
-}
-
-fn zone_offset(zone: &InputZone, session: &SessionSettings) -> Result<UtcOffset, TemporalError> {
-    match zone {
-        InputZone::Session => session.fixed_offset(),
-        InputZone::Fixed { seconds_east } => Ok(UtcOffset::from_seconds_east(*seconds_east)),
-        InputZone::Dynamic { zone } => {
-            Err(TemporalError::NamedTimeZone { zone: (*zone).to_owned() })
+// A literal's own zone overrides the session time zone. PostgreSQL's date and timestamp
+// (without time zone) input checks that zone and then ignores it.
+fn input_offset(
+    zone: &InputZone,
+    session: &SessionSettings,
+    local: i64,
+) -> Result<UtcOffset, TemporalError> {
+    Ok(match zone {
+        InputZone::Session => session.zone_rules()?.offset_of_local(local),
+        InputZone::Fixed { seconds_east } => UtcOffset::from_seconds_east(*seconds_east),
+        InputZone::Named { zone } => zone.offset_of_local(local),
+        InputZone::Abbreviated { abbreviation, zone } => {
+            zone.offset_of_local_abbreviation(local, abbreviation)
         }
-        InputZone::Unverified { name } => Err(TemporalError::NamedTimeZone { zone: name.clone() }),
-    }
+    })
 }
 
 fn special_timestamp(special: SpecialValue) -> Option<Timestamp> {

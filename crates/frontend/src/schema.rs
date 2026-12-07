@@ -10,7 +10,7 @@ use sqlws_ir::{
 
 use crate::error::FrontendError;
 use crate::span::from_byte_range;
-use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone};
+use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, TZDB_RELEASE};
 
 const DEFAULT_MAX_BOUND: usize = 3;
 
@@ -101,15 +101,22 @@ impl From<RawSession> for SessionSettings {
     }
 }
 
-// PostgreSQL rejects an empty TimeZone setting; any other text is a UTC offset or a zone name.
+// PostgreSQL rejects an empty TimeZone setting and a zone name its time zone database lacks;
+// any other text is a UTC offset or a zone name.
 fn deserialize_time_zone<'de, D>(deserializer: D) -> Result<SessionTimeZone, D::Error>
 where
     D: Deserializer<'de>,
 {
     let setting = String::deserialize(deserializer)?;
     SessionTimeZone::from_setting(&setting).ok_or_else(|| {
+        let trimmed = setting.trim();
+        if trimmed.is_empty() || trimmed.starts_with(['+', '-']) {
+            return de::Error::custom(format!(
+                "invalid time_zone \"{setting}\": expected \"UTC\", a UTC offset such as \"+05:30\", or a time zone name"
+            ));
+        }
         de::Error::custom(format!(
-            "invalid time_zone \"{setting}\": expected \"UTC\", a UTC offset such as \"+05:30\", or a time zone name"
+            "invalid time_zone \"{setting}\": unknown time zone name; sqlws knows the zones of the IANA time zone database release {TZDB_RELEASE}"
         ))
     })
 }
@@ -250,6 +257,28 @@ mod tests {
     use super::parse_schema_toml;
     use crate::error::FrontendError;
     use crate::span::TextSpan;
+    use crate::temporal::TZDB_RELEASE;
+
+    #[test]
+    fn unknown_time_zone_names_report_the_bundled_tzdb_release() {
+        let toml = "[session]\n\
+                    time_zone = \"Europe/Atlantis\"\n\
+                    [[tables]]\n\
+                    name = \"t\"\n\
+                    columns = [{ name = \"id\", type = \"int\" }]";
+        let err = parse_schema_toml(toml).expect_err("unknown zone name");
+        let FrontendError::TomlParse { message, span } = err else {
+            panic!("expected TomlParse, got {err:?}");
+        };
+        assert_eq!(
+            message,
+            format!(
+                "invalid time_zone \"Europe/Atlantis\": unknown time zone name; sqlws knows the \
+                 zones of the IANA time zone database release {TZDB_RELEASE}"
+            )
+        );
+        assert_eq!(span, Some(TextSpan { offset: 22, len: 17 }));
+    }
 
     #[test]
     fn array_form_axiom_reports_user_facing_table_error_without_rust_names() {

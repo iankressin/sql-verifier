@@ -46,9 +46,15 @@ time_zone = "UTC"   # default "UTC"; also "+05:30" style ISO-8601 offsets (east 
 date_order = "MDY"  # default "MDY"; also "DMY", "YMD" (DateStyle field order for 01/02/03)
 ```
 
-`time_zone` also accepts any other string (an IANA name such as `America/Sao_Paulo`), resolved
-lazily: a literal that needs a named zone fails with a diagnostic until a time-zone database is
-approved as a dependency. Resolution sits behind one function so adding it is local.
+`time_zone` also accepts a bare number of hours east, an IANA zone name such as
+`America/Sao_Paulo`, or a POSIX zone spec with PostgreSQL's west-positive sign. Zone names resolve
+through the IANA database bundled with `jiff` (`tzdb-bundle-always`, release 2026f; the host's
+zoneinfo is never read), so verdicts do not depend on the machine. Unknown names fail when the
+schema loads. A wall-clock time skipped or repeated by a transition denotes the later of its two
+instants, as PostgreSQL resolves it; past the last transition a zone's rules repeat every 400
+years. When PostgreSQL would convert a `date` or `timestamp` column through a named zone, the
+frontend lowers the comparison to the exact union of wall-clock intervals whose instant satisfies
+it, since that conversion is not monotonic across a spring-forward gap.
 
 ### Literal syntax
 
@@ -124,7 +130,7 @@ narrowed to DuckDB's; `verify` keeps PostgreSQL's full domain, so proofs are una
 
 Intervals and date arithmetic, `now()`/`CURRENT_*`, casts of columns to other types,
 `date_trunc`/`extract`, `time`/`timetz`, range-typed columns and range-to-range operators, and
-named time zones until a time-zone database dependency is approved.
+POSIX zone specs with explicit transition rules.
 
 ## Consequences
 

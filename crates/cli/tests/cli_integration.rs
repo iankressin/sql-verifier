@@ -22,6 +22,10 @@ const EVENTS_SCHEMA_PATH: &str = "tests/fixtures/schema_events.toml";
 const EVENTS_DMY_SCHEMA_PATH: &str = "tests/fixtures/schema_events_dmy.toml";
 const EVENTS_KOLKATA_SCHEMA_PATH: &str = "tests/fixtures/schema_events_kolkata.toml";
 const EVENTS_SAO_PAULO_SCHEMA_PATH: &str = "tests/fixtures/schema_events_sao_paulo.toml";
+const EVENTS_NEW_YORK_SCHEMA_PATH: &str = "tests/fixtures/schema_events_new_york.toml";
+const EVENTS_UNKNOWN_ZONE_SCHEMA_PATH: &str = "tests/fixtures/schema_events_unknown_zone.toml";
+const SESSION_DST_GAP_QUERY_PATH: &str = "tests/fixtures/session_dst_gap.sql";
+const UNKNOWN_ZONE_LITERAL_QUERY_PATH: &str = "tests/fixtures/temporal_unknown_zone_literal.sql";
 const BTC_WEEK_QUERY_PATH: &str = "tests/fixtures/temporal_btc_week.sql";
 const EVENTS_WEEK_QUERY_PATH: &str = "tests/fixtures/temporal_events_week.sql";
 const SESSION_DATE_ORDER_QUERY_PATH: &str = "tests/fixtures/session_date_order.sql";
@@ -497,17 +501,49 @@ fn session_time_zone_shifts_date_to_timestamptz_coercion() {
 }
 
 #[test]
-fn session_named_time_zone_fails_only_where_a_literal_needs_it() {
+fn session_named_time_zone_resolves_through_the_bundled_tzdb() {
     let (date_status, _) =
         run_check_json(EVENTS_SAO_PAULO_SCHEMA_PATH, SESSION_DATE_ORDER_QUERY_PATH);
     assert_eq!(date_status, ExitStatus::Pass);
 
-    let stderr = check_error_stderr(
-        EVENTS_SAO_PAULO_SCHEMA_PATH,
+    let (zone_status, zone_report) =
+        run_check_json(EVENTS_SAO_PAULO_SCHEMA_PATH, SESSION_TIME_ZONE_QUERY_PATH);
+    assert_eq!(zone_status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&zone_report), ["ProvenUpToBound"]);
+}
+
+#[test]
+fn session_dst_gap_keeps_both_local_windows_postgres_maps_into_the_instant_range() {
+    let (status, report) = run_check_json(EVENTS_NEW_YORK_SCHEMA_PATH, SESSION_DST_GAP_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Violated);
+    let [unique_event_day] = law_results(&report) else {
+        panic!("expected one law result, got: {report}");
+    };
+    let gap_window = "2026-03-08 02:00:00".."2026-03-08 02:30:00";
+    let daylight_window = "2026-03-08 03:00:00".."2026-03-08 03:30:00";
+    for logged_at in violated_output_column(unique_event_day, "logged_at", "Timestamp") {
+        let value = logged_at.as_str();
+        assert!(
+            gap_window.contains(&value) || daylight_window.contains(&value),
+            "`{logged_at}` should be a New York wall clock that PostgreSQL maps into \
+             [07:00, 07:30) UTC"
+        );
+    }
+}
+
+#[test]
+fn unknown_session_time_zone_is_rejected_when_the_schema_loads() {
+    let run = run_cli(&[
+        "sqlws",
+        "check",
+        "--schema",
+        EVENTS_UNKNOWN_ZONE_SCHEMA_PATH,
         SESSION_TIME_ZONE_QUERY_PATH,
-        "time zone \"America/Sao_Paulo\" needs a time-zone database",
-    );
-    insta::assert_snapshot!("session_named_time_zone_stderr", stderr);
+    ]);
+    assert_eq!(run.status, ExitStatus::Error);
+    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
+    assert!(run.stderr.contains("invalid time_zone \"Mars/Olympus_Mons\""), "{}", run.stderr);
+    insta::assert_snapshot!("session_unknown_time_zone_stderr", run.stderr);
 }
 
 #[test]
@@ -531,13 +567,20 @@ fn inverted_tstzrange_bounds_report_span_on_range() {
 }
 
 #[test]
-fn named_time_zone_literal_reports_missing_time_zone_database() {
+fn named_time_zone_literal_resolves_through_the_bundled_tzdb() {
+    let (status, report) = run_check_json(TEMPORAL_SCHEMA_PATH, NAMED_ZONE_LITERAL_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&report), ["ProvenUpToBound"]);
+}
+
+#[test]
+fn unknown_time_zone_literal_reports_span_on_literal() {
     let stderr = check_error_stderr(
         TEMPORAL_SCHEMA_PATH,
-        NAMED_ZONE_LITERAL_QUERY_PATH,
-        "time zone \"america/sao_paulo\" needs a time-zone database",
+        UNKNOWN_ZONE_LITERAL_QUERY_PATH,
+        "time zone \"mars/olympus_mons\" not recognized",
     );
-    insta::assert_snapshot!("temporal_named_zone_literal_stderr", stderr);
+    insta::assert_snapshot!("temporal_unknown_zone_literal_stderr", stderr);
 }
 
 #[test]

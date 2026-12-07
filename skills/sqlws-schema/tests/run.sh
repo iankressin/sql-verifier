@@ -149,6 +149,7 @@ for image in "${images[@]}"; do
   done
   if [[ $temporal != 0 ]]; then
     expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ Etc/GMT+3
+    expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ America/Sao_Paulo
     expect_session_flip "$here/cases/temporal-session-date-order.sql" PGDATESTYLE 'ISO, DMY'
     expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ -5.504166666666667
   fi

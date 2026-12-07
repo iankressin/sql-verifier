@@ -435,7 +435,7 @@ note AS (
 session_note AS (
   SELECT 1 AS ord, 'TimeZone and DateStyle as this connection started: the server, database or role defaults, or PGTZ, PGDATESTYLE or PGOPTIONS where psql ran. A client may set others. Change [session] to the settings the queries run under.' AS text
   UNION ALL
-  SELECT 2, format('time_zone "%s" is a named zone. sqlws resolves named zones only once it has a time-zone database. Until then it rejects literals that need the zone, such as a timestamptz written without an offset.', s.time_zone)
+  SELECT 2, format('time_zone "%s" is a named zone. sqlws reads its rules from the IANA time zone database it bundles, which can differ from this server''s copy for recent or future changes. If sqlws reports the name as unknown, write the zone''s offset or a name sqlws knows.', s.time_zone)
   FROM session_value s WHERE s.zone_is_named
 ),
 notes_block AS (

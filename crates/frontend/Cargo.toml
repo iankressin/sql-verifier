@@ -9,6 +9,7 @@ repository.workspace = true
 readme.workspace = true
 
 [dependencies]
+jiff = { workspace = true }
 serde = { workspace = true }
 sqlparser = { workspace = true }
 sqlws-ir = { workspace = true }
