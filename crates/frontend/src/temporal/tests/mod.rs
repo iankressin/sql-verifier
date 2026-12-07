@@ -313,6 +313,13 @@ fn session_time_zone_settings() {
         SessionTimeZone::from_setting("america/new_york"),
         Some(SessionTimeZone::Named("america/new_york".to_owned()))
     );
+    assert_eq!(
+        SessionTimeZone::from_setting(":Europe/Moscow"),
+        Some(SessionTimeZone::Named(":Europe/Moscow".to_owned()))
+    );
+    for invalid in ["::Europe/Moscow", ":UTC+05", ":"] {
+        assert_eq!(SessionTimeZone::from_setting(invalid), None, "{invalid:?}");
+    }
     for invalid in ["+25:00", "-5:3x", "+", "", "   ", "Mars/Olympus", "Etc/Unknown", "America/"] {
         assert_eq!(SessionTimeZone::from_setting(invalid), None, "{invalid:?}");
     }

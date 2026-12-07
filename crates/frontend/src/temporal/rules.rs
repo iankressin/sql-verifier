@@ -36,7 +36,10 @@ impl ZoneRules {
     /// (case-insensitively), else a POSIX `TZ` specification such as `UTC+05` (five hours WEST
     /// of UTC) or `EST5EDT`.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        if let Some(zone) = BUNDLED_TZDB.get(name).ok().filter(|zone| !zone.is_unknown()) {
+        // PostgreSQL's tzload drops one leading colon (the POSIX `TZ=:name` form), but a
+        // colon-prefixed name never falls back to a POSIX specification.
+        let database_name = name.strip_prefix(':').unwrap_or(name);
+        if let Some(zone) = BUNDLED_TZDB.get(database_name).ok().filter(|zone| !zone.is_unknown()) {
             return Some(Self::Named(zone));
         }
         let spec = posix::parse(name)?;
