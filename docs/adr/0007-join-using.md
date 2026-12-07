@@ -38,9 +38,11 @@ PostgreSQL 16 behaviour this ADR relies on, checked against `postgres:16`:
   `USING`, then `L`'s remaining visible columns in `L`'s order, then `R`'s remaining visible
   columns in `R`'s order. Chaining `(a JOIN d USING (x)) JOIN c USING (y, z)` therefore outputs
   `y, z, x, ...`.
-* Unqualified references to `c` resolve to the merged column (`l.c`) across `SELECT`, `WHERE`,
-  `GROUP BY`, aggregate arguments, casts, ranges, `BETWEEN`, and subsequent `ON` clauses, unless a
-  later `ON` join introduces another column named `c` (making unqualified `c` ambiguous again).
+* Unqualified references to `c` resolve to the merged column (`l.c` for equal-width `INNER` and
+  all `LEFT` joins, or `r.c` for a mixed-width `INNER JOIN` where `l.c` widens to `r.c`) across
+  `SELECT`, `WHERE`, `GROUP BY`, aggregate arguments, casts, ranges, `BETWEEN`, and subsequent `ON`
+  clauses, unless a later `ON` join introduces another column named `c` (making unqualified `c`
+  ambiguous again).
 * Qualified references (`l.c`, `r.c`, `l.*`, `r.*`) stay bound to their original tables or CTEs in
   original schema order. On a `LEFT JOIN`, `r.c` is `NULL` on unmatched rows while unqualified `c`
   and `l.c` retain the left value, preserving anti-join filters such as `WHERE p.order_id IS NULL`.
