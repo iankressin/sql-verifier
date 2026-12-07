@@ -11,7 +11,7 @@ use sqlws_ir::{
 
 use super::expr::{
     RefStyle, any_proj_expr_strategy, col_ref_choices, column_ref_for, int_expr_strategy,
-    join_on_strategy, predicate_strategy,
+    join_on_strategy, numeric_expr_strategy, numeric_weight, predicate_strategy,
 };
 use super::schema::JoinSetup;
 use super::{JoinShape, single_and_pair_subsets, weighted_union};
@@ -212,13 +212,15 @@ fn build_aggregate_node(
 
 fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
     let all_cols = col_ref_choices(schema, None);
-    let int_cols = col_ref_choices(schema, Some(SqlType::Int));
     let mut arms = vec![
         (1, Just(AggOp::CountStar).boxed()),
         (1, select(all_cols).prop_map(AggOp::CountColumn).boxed()),
     ];
-    if !int_cols.is_empty() {
-        arms.push((2, select(int_cols).prop_map(AggOp::Sum).boxed()));
+    for summable in [SqlType::Int, SqlType::Numeric] {
+        let cols = col_ref_choices(schema, Some(summable));
+        if !cols.is_empty() {
+            arms.push((2, select(cols).prop_map(AggOp::Sum).boxed()));
+        }
     }
     weighted_union(arms)
 }
@@ -226,6 +228,7 @@ fn agg_op_strategy(schema: &OutputSchema) -> BoxedStrategy<AggOp> {
 fn project_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
     let first_item = prop_oneof![
         4 => int_expr_strategy(&input.schema, 2),
+        numeric_weight(&input.schema) => numeric_expr_strategy(&input.schema, 2),
         1 => any_proj_expr_strategy(&input.schema),
     ];
     let rest_items = vec(any_proj_expr_strategy(&input.schema), 0..=2);

@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, CivilDate, ColumnRef, Date, JoinKind, Literal,
+    AggOp, AggregateExpression, BinaryOp, CivilDate, ColumnRef, Date, JoinKind, Literal, Numeric,
     ProjectionItem, RelationName, RelationalExpression, ScalarExpression, TableName,
     TableQualifier, Timestamp, UnaryOp,
 };
 
-use crate::oracle::{quote_ident, quote_table, sql_type_name};
+use crate::oracle::{duckdb_decimal_type_name, quote_ident, quote_table, sql_type_name};
 
 type QualifierRewrites = BTreeMap<TableQualifier, RelationName>;
 
@@ -257,10 +257,7 @@ fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> S
     let op_sql = match &agg.op {
         AggOp::CountStar => String::from("COUNT(*)"),
         AggOp::CountColumn(col_ref) => format!("COUNT({})", render_column_ref(col_ref, scope)),
-        AggOp::Sum(col_ref) => {
-            // DuckDB SUM(HUGEINT) yields DECIMAL(38,0), which can promote to DOUBLE with HUGEINT.
-            format!("CAST(SUM({}) AS HUGEINT)", render_column_ref(col_ref, scope))
-        }
+        AggOp::Sum(col_ref) => format!("SUM({})", render_column_ref(col_ref, scope)),
     };
     format!("{op_sql} AS {alias}")
 }
@@ -406,7 +403,16 @@ fn render_literal(literal: &Literal) -> String {
         Literal::TimestampTz(timestamp) => {
             format!("TIMESTAMPTZ '{}'", duckdb_timestamp_text(*timestamp, "+00"))
         }
+        Literal::Numeric(numeric) => render_numeric_literal(numeric),
     }
+}
+
+fn render_numeric_literal(numeric: &Numeric) -> String {
+    let scale = match numeric {
+        Numeric::Finite(decimal) => decimal.fractional_digits(),
+        Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN => 0,
+    };
+    format!("CAST('{numeric}' AS {})", duckdb_decimal_type_name(scale))
 }
 
 fn duckdb_date_text(date: Date) -> String {

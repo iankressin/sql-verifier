@@ -1,6 +1,7 @@
 mod bag;
 mod db;
 mod eval;
+mod numeric;
 mod temporal;
 mod verify;
 

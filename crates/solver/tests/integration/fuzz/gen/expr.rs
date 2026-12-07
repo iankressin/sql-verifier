@@ -2,13 +2,16 @@ use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::select;
 use sqlws_ir::{
-    BinaryOp, ColumnRef, Literal, OutputColumn, OutputSchema, ScalarExpression, SqlType, UnaryOp,
+    BinaryOp, ColumnRef, Literal, Numeric, OutputColumn, OutputSchema, ScalarExpression, SqlType,
+    UnaryOp,
 };
 
 use super::weighted_union;
 use crate::fuzz::temporal_pool::{date_pool, timestamp_pool};
 
 const TEMPORAL_TYPES: [SqlType; 3] = [SqlType::Date, SqlType::Timestamp, SqlType::TimestampTz];
+
+const NUMERIC_LITERAL_TEXTS: [&str; 8] = ["0", "1", "-1", "0.5", "-0.5", "1.25", "-2.001", "10"];
 
 type OperandPair = (ScalarExpression, ScalarExpression);
 
@@ -54,6 +57,7 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> BoxedStrategy<Sca
     prop_oneof![
         4 => select(col_choices).prop_map(ScalarExpression::Column),
         3 => int_expr_strategy(schema, 2),
+        numeric_weight(schema) => numeric_expr_strategy(schema, 2),
         2 => bool_expr_strategy(schema, 1),
         1 => literal_strategy(SqlType::Int),
         1 => literal_strategy(SqlType::Bool),
@@ -62,6 +66,10 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> BoxedStrategy<Sca
         1 => Just(ScalarExpression::Literal(Literal::Null)),
     ]
     .boxed()
+}
+
+pub(super) fn numeric_weight(schema: &OutputSchema) -> u32 {
+    if col_ref_choices(schema, Some(SqlType::Numeric)).is_empty() { 1 } else { 3 }
 }
 
 fn temporal_literal_strategy() -> BoxedStrategy<ScalarExpression> {
@@ -101,7 +109,14 @@ fn value_literal_strategy(ty: SqlType) -> BoxedStrategy<ScalarExpression> {
         SqlType::TimestampTz => select(timestamp_pool())
             .prop_map(|value| ScalarExpression::Literal(Literal::TimestampTz(value)))
             .boxed(),
+        SqlType::Numeric => select(numeric_literal_pool())
+            .prop_map(|value| ScalarExpression::Literal(Literal::Numeric(value)))
+            .boxed(),
     }
+}
+
+fn numeric_literal_pool() -> Vec<Numeric> {
+    NUMERIC_LITERAL_TEXTS.iter().filter_map(|text| Numeric::parse_output(text).ok()).collect()
 }
 
 fn typed_leaf_strategy(schema: &OutputSchema, ty: SqlType) -> BoxedStrategy<ScalarExpression> {
@@ -136,6 +151,36 @@ pub(super) fn int_expr_strategy(
         right: Box::new(right),
     });
     prop_oneof![4 => leaf, 1 => neg, 1 => add, 1 => sub].boxed()
+}
+
+pub(super) fn numeric_expr_strategy(
+    schema: &OutputSchema,
+    depth: u8,
+) -> BoxedStrategy<ScalarExpression> {
+    let leaf = typed_leaf_strategy(schema, SqlType::Numeric);
+    if depth == 0 {
+        return leaf;
+    }
+    let child = numeric_expr_strategy(schema, depth - 1);
+    let neg = child
+        .clone()
+        .prop_map(|expr| ScalarExpression::Unary { op: UnaryOp::Neg, expr: Box::new(expr) });
+    let op = prop_oneof![Just(BinaryOp::Add), Just(BinaryOp::Sub)];
+    let binary = (op, child, int_or_numeric_operand(schema, depth - 1), any::<bool>()).prop_map(
+        |(op, numeric, other, swap)| {
+            let (left, right) = if swap { (other, numeric) } else { (numeric, other) };
+            ScalarExpression::Binary { op, left: Box::new(left), right: Box::new(right) }
+        },
+    );
+    prop_oneof![4 => leaf, 1 => neg, 2 => binary].boxed()
+}
+
+fn int_or_numeric_operand(schema: &OutputSchema, depth: u8) -> BoxedStrategy<ScalarExpression> {
+    prop_oneof![
+        2 => numeric_expr_strategy(schema, depth),
+        1 => int_expr_strategy(schema, depth),
+    ]
+    .boxed()
 }
 
 fn with_optional_null(inner: BoxedStrategy<ScalarExpression>) -> BoxedStrategy<ScalarExpression> {
@@ -195,7 +240,7 @@ fn ordering_comparison_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarEx
         Just(BinaryOp::Gte),
     ];
     let int_pair = (int_expr_strategy(schema, 1), with_optional_null(int_expr_strategy(schema, 1)));
-    let mut arms = vec![(3, int_pair.boxed())];
+    let mut arms = vec![(3, int_pair.boxed()), numeric_pair_arm(schema)];
     arms.extend(temporal_pair_arms(schema));
     (op, weighted_union(arms), any::<bool>())
         .prop_map(|(op, (a, b), swap)| {
@@ -216,7 +261,12 @@ fn equality_comparison_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarEx
         typed_leaf_strategy(schema, SqlType::Bool),
         with_optional_null(typed_leaf_strategy(schema, SqlType::Bool)),
     );
-    let mut arms = vec![(3, int_pair.boxed()), (2, text_pair.boxed()), (2, bool_pair.boxed())];
+    let mut arms = vec![
+        (3, int_pair.boxed()),
+        (2, text_pair.boxed()),
+        (2, bool_pair.boxed()),
+        numeric_pair_arm(schema),
+    ];
     arms.extend(temporal_pair_arms(schema));
     (eq_op, weighted_union(arms), any::<bool>())
         .prop_map(|(op, (a, b), swap)| {
@@ -224,6 +274,12 @@ fn equality_comparison_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarEx
             ScalarExpression::Binary { op, left: Box::new(lhs), right: Box::new(rhs) }
         })
         .boxed()
+}
+
+fn numeric_pair_arm(schema: &OutputSchema) -> (u32, BoxedStrategy<OperandPair>) {
+    let pair =
+        (numeric_expr_strategy(schema, 1), with_optional_null(int_or_numeric_operand(schema, 1)));
+    (numeric_weight(schema), pair.boxed())
 }
 
 fn temporal_pair_arms(schema: &OutputSchema) -> Vec<(u32, BoxedStrategy<OperandPair>)> {
@@ -246,6 +302,7 @@ fn null_check_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarExpression>
     let target = prop_oneof![
         4 => select(cols).prop_map(ScalarExpression::Column),
         1 => int_expr_strategy(schema, 1),
+        1 => numeric_expr_strategy(schema, 1),
         1 => Just(ScalarExpression::Literal(Literal::Null)),
     ];
     (op, target).prop_map(|(op, expr)| ScalarExpression::Unary { op, expr: Box::new(expr) }).boxed()

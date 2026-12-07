@@ -4,10 +4,13 @@ use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
 use proptest::sample::select;
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, Law, OutputSchema, SqlType, TableName, TableSchema,
+    Axiom, Catalog, ColumnDef, ColumnName, Law, NumericTypmod, OutputSchema, SqlType, TableName,
+    TableSchema,
 };
 
 use super::{dedup_ordered, single_and_pair_subsets, weighted_union};
+
+const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;
 
 #[derive(Clone, Debug)]
 pub(super) struct JoinSetup {
@@ -27,18 +30,40 @@ fn sql_type_strategy() -> BoxedStrategy<SqlType> {
     .boxed()
 }
 
+fn column_type_strategy() -> BoxedStrategy<(SqlType, Option<NumericTypmod>)> {
+    let numeric = of(numeric_typmod_strategy()).prop_map(|typmod| (SqlType::Numeric, typmod));
+    prop_oneof![
+        9 => sql_type_strategy().prop_map(|ty| (ty, None)),
+        3 => numeric,
+    ]
+    .boxed()
+}
+
+fn numeric_typmod_strategy() -> BoxedStrategy<NumericTypmod> {
+    (1_i16..=MAX_FUZZ_NUMERIC_PRECISION)
+        .prop_flat_map(|precision| (Just(precision), 0..=precision))
+        .prop_filter_map("valid numeric typmod", |(precision, scale)| {
+            NumericTypmod::new(u16::try_from(precision).ok()?, scale).ok()
+        })
+        .boxed()
+}
+
 fn column_def_strategy(
     name: &'static str,
     fixed_type: Option<SqlType>,
 ) -> BoxedStrategy<ColumnDef> {
-    match fixed_type {
-        Some(ty) => any::<bool>()
-            .prop_map(move |nullable| ColumnDef { name: ColumnName::new(name), ty, nullable })
-            .boxed(),
-        None => (sql_type_strategy(), any::<bool>())
-            .prop_map(move |(ty, nullable)| ColumnDef { name: ColumnName::new(name), ty, nullable })
-            .boxed(),
-    }
+    let column_type = match fixed_type {
+        Some(ty) => Just((ty, None)).boxed(),
+        None => column_type_strategy(),
+    };
+    (column_type, any::<bool>())
+        .prop_map(move |((ty, numeric_typmod), nullable)| ColumnDef {
+            name: ColumnName::new(name),
+            ty,
+            nullable,
+            numeric_typmod,
+        })
+        .boxed()
 }
 
 fn table_schema_strategy(
@@ -189,16 +214,27 @@ fn not_null_law_strategy(output: &OutputSchema) -> BoxedStrategy<Law> {
     select(candidates).boxed()
 }
 
+const fn is_summable(ty: SqlType) -> bool {
+    match ty {
+        SqlType::Int | SqlType::Numeric => true,
+        SqlType::Bool
+        | SqlType::Text
+        | SqlType::Date
+        | SqlType::Timestamp
+        | SqlType::TimestampTz => false,
+    }
+}
+
 fn preserves_sum_law_candidates(catalog: &Catalog, output: &OutputSchema) -> Vec<Law> {
-    let output_int_cols: Vec<&ColumnName> =
-        output.columns.iter().filter(|col| col.ty == SqlType::Int).map(|col| &col.name).collect();
+    let output_summable_cols: Vec<&ColumnName> =
+        output.columns.iter().filter(|col| is_summable(col.ty)).map(|col| &col.name).collect();
     let mut out = Vec::new();
     for (table_name, table) in &catalog.tables {
         for input_col in &table.columns {
-            if input_col.ty != SqlType::Int {
+            if !is_summable(input_col.ty) {
                 continue;
             }
-            for &output_col in &output_int_cols {
+            for &output_col in &output_summable_cols {
                 out.push(Law::PreservesSum {
                     input_table: table_name.clone(),
                     input_column: input_col.name.clone(),

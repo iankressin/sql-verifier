@@ -10,8 +10,9 @@ use super::sql_render::render_sql;
 use super::temporal_pool::{date_pool, timestamp_pool};
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::dsl::{
-    agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, proj_item, qcol, qref, rename,
-    row, scan, table_rows, table_schema, ucol, unary, uref,
+    agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_cell, numeric_col,
+    numeric_lit, numeric_typmod_col, proj_item, qcol, qref, rename, row, scan, table_rows,
+    table_schema, ucol, unary, uref,
 };
 
 fn assert_rendered_sql_matches_bag(
@@ -157,7 +158,7 @@ fn renders_project_over_grouped_aggregate() {
         concat!(
             r#"SELECT "cust" AS "customer", (("total") - (1)) AS "adj" FROM ("#,
             r#"SELECT "orders"."cust" AS "cust", COUNT(*) AS "cnt", "#,
-            r#"COUNT("orders"."amt") AS "nn", CAST(SUM("orders"."amt") AS HUGEINT) AS "total" "#,
+            r#"COUNT("orders"."amt") AS "nn", SUM("orders"."amt") AS "total" "#,
             r#"FROM "public"."orders" WHERE (("orders"."amt") >= (0)) GROUP BY "orders"."cust""#,
             r#") AS "__sub0""#,
         )
@@ -180,7 +181,7 @@ fn renders_project_over_global_aggregate() {
         render_sql(&global_plan),
         concat!(
             r#"SELECT "total" AS "total" FROM ("#,
-            r#"SELECT CAST(SUM("orders"."amt") AS HUGEINT) AS "total" FROM "public"."orders""#,
+            r#"SELECT SUM("orders"."amt") AS "total" FROM "public"."orders""#,
             r#") AS "__sub0""#,
         )
     );
@@ -495,7 +496,7 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
         concat!(
             r#"SELECT "c"."id" AS "id", "t"."total" AS "total" FROM "public"."customers" AS "c" "#,
             r#"LEFT JOIN (SELECT "orders"."customer_id" AS "customer_id", "#,
-            r#"CAST(SUM("orders"."amount") AS HUGEINT) AS "total" FROM "public"."orders" "#,
+            r#"SUM("orders"."amount") AS "total" FROM "public"."orders" "#,
             r#"GROUP BY "orders"."customer_id") AS "t" ON ((("c"."id") = ("t"."customer_id")))"#,
         )
     );
@@ -562,13 +563,14 @@ fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     assert_rendered_sql_matches_bag(&cat, &plan, &one_row, &expected);
 }
 
-const ALL_TYPES: [SqlType; 6] = [
+const ALL_TYPES: [SqlType; 7] = [
     SqlType::Int,
     SqlType::Bool,
     SqlType::Text,
     SqlType::Date,
     SqlType::Timestamp,
     SqlType::TimestampTz,
+    SqlType::Numeric,
 ];
 
 fn typed_null(ty: SqlType) -> ScalarExpression {
@@ -593,6 +595,7 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
     validate_plan(&cat, &plan).expect("typed NULL projection must validate");
     let rendered = render_sql(&plan);
     assert!(rendered.contains(r#"CAST(NULL AS TIMESTAMPTZ) AS "nc5""#), "{rendered}");
+    assert!(rendered.contains(r#"CAST(NULL AS DECIMAL(38, 6)) AS "nc6""#), "{rendered}");
 
     let typeofs = columns
         .iter()
@@ -600,7 +603,7 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("SELECT {typeofs} FROM ({rendered})");
-    let nulls = row([0, 1, 2, 3, 4, 5].map(|_| CellValue::Null));
+    let nulls = row(ALL_TYPES.map(|_| CellValue::Null));
     let one_row = inputs([(
         "t",
         table_rows(&columns.iter().map(String::as_str).collect::<Vec<_>>(), vec![nulls]),
@@ -923,4 +926,136 @@ fn renders_and_replays_nested_filtered_unaliased_join_with_mixed_qualifiers() {
         vec![row([CellValue::Int(1), CellValue::Text(String::from("widget"))])],
     );
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+}
+
+#[test]
+fn renders_numeric_literals_and_typed_nulls_with_explicit_decimal_scales() {
+    let plan = RelationalExpression::Project {
+        input: Box::new(scan("t", None)),
+        items: vec![
+            proj_item(numeric_lit("12.5"), "a"),
+            proj_item(numeric_lit("-0.001"), "b"),
+            proj_item(numeric_lit("7"), "c"),
+            proj_item(typed_null(SqlType::Numeric), "d"),
+        ],
+    };
+    assert_eq!(
+        render_sql(&plan),
+        concat!(
+            r#"SELECT CAST('12.5' AS DECIMAL(38, 1)) AS "a", CAST('-0.001' AS DECIMAL(38, 3)) AS "b", "#,
+            r#"CAST('7' AS DECIMAL(38, 0)) AS "c", CAST(NULL AS DECIMAL(38, 6)) AS "d" FROM "public"."t""#,
+        )
+    );
+}
+
+fn mixed_numeric_catalog() -> Catalog {
+    catalog(vec![table_schema(
+        "t",
+        vec![
+            null_col("i", SqlType::Int),
+            numeric_typmod_col("n", true, 10, 2),
+            numeric_col("u", true),
+        ],
+    )])
+}
+
+fn mixed_numeric_inputs() -> BTreeMap<TableName, TableInstance> {
+    inputs([(
+        "t",
+        table_rows(
+            &["i", "n", "u"],
+            vec![
+                row([CellValue::Int(2), numeric_cell("1.5"), numeric_cell("-0.000001")]),
+                row([CellValue::Int(2), numeric_cell("1.5"), numeric_cell("-0.000001")]),
+                row([CellValue::Null, numeric_cell("-12345678.99"), CellValue::Null]),
+                row([CellValue::Int(-3), CellValue::Null, numeric_cell("999999999999.999999")]),
+            ],
+        ),
+    )])
+}
+
+#[test]
+fn duckdb_evaluates_rendered_mixed_int_numeric_arithmetic_exactly() {
+    let plan = RelationalExpression::Project {
+        input: Box::new(scan("t", None)),
+        items: vec![
+            proj_item(bin(BinaryOp::Add, ucol("i"), ucol("n")), "i_plus_n"),
+            proj_item(bin(BinaryOp::Sub, ucol("u"), ucol("i")), "u_minus_i"),
+            proj_item(bin(BinaryOp::Add, ucol("n"), ucol("u")), "n_plus_u"),
+            proj_item(
+                unary(UnaryOp::Neg, bin(BinaryOp::Sub, ucol("n"), numeric_lit("0.25"))),
+                "neg",
+            ),
+            proj_item(bin(BinaryOp::Eq, ucol("n"), numeric_lit("1.50")), "n_eq"),
+            proj_item(bin(BinaryOp::Lt, ucol("i"), ucol("n")), "i_lt_n"),
+        ],
+    };
+    let expected_duplicate = row([
+        numeric_cell("3.5"),
+        numeric_cell("-2.000001"),
+        numeric_cell("1.499999"),
+        numeric_cell("-1.25"),
+        CellValue::Bool(true),
+        CellValue::Bool(false),
+    ]);
+    let expected = table_rows(
+        &["i_plus_n", "u_minus_i", "n_plus_u", "neg", "n_eq", "i_lt_n"],
+        vec![
+            expected_duplicate.clone(),
+            expected_duplicate,
+            row([
+                CellValue::Null,
+                CellValue::Null,
+                CellValue::Null,
+                numeric_cell("12345679.24"),
+                CellValue::Bool(false),
+                CellValue::Null,
+            ]),
+            row([
+                CellValue::Null,
+                numeric_cell("1000000000002.999999"),
+                CellValue::Null,
+                CellValue::Null,
+                CellValue::Null,
+                CellValue::Null,
+            ]),
+        ],
+    );
+    assert_rendered_sql_matches_bag(
+        &mixed_numeric_catalog(),
+        &plan,
+        &mixed_numeric_inputs(),
+        &expected,
+    );
+}
+
+#[test]
+fn duckdb_sums_rendered_numeric_columns_exactly_and_null_over_no_values() {
+    let plan = RelationalExpression::Aggregate {
+        input: Box::new(scan("t", None)),
+        group_by: Vec::new(),
+        aggregates: vec![
+            agg_item(AggOp::Sum(uref("n")), "sum_n"),
+            agg_item(AggOp::Sum(uref("u")), "sum_u"),
+            agg_item(AggOp::Sum(uref("i")), "sum_i"),
+        ],
+    };
+    let cat = mixed_numeric_catalog();
+    let totals = table_rows(
+        &["sum_n", "sum_u", "sum_i"],
+        vec![row([
+            numeric_cell("-12345675.99"),
+            numeric_cell("999999999999.999997"),
+            CellValue::Int(1),
+        ])],
+    );
+    assert_rendered_sql_matches_bag(&cat, &plan, &mixed_numeric_inputs(), &totals);
+
+    let empty = inputs([("t", table_rows(&["i", "n", "u"], Vec::new()))]);
+    // SQL SUM over zero non-NULL rows returns NULL for numeric and int columns alike.
+    let all_null = table_rows(
+        &["sum_n", "sum_u", "sum_i"],
+        vec![row([CellValue::Null, CellValue::Null, CellValue::Null])],
+    );
+    assert_rendered_sql_matches_bag(&cat, &plan, &empty, &all_null);
 }

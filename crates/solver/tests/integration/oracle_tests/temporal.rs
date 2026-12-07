@@ -80,7 +80,11 @@ fn is_finite_temporal(cell: &CellValue) -> bool {
         CellValue::Timestamp(timestamp) | CellValue::TimestampTz(timestamp) => {
             timestamp.is_finite()
         }
-        CellValue::Null | CellValue::Int(_) | CellValue::Bool(_) | CellValue::Text(_) => false,
+        CellValue::Null
+        | CellValue::Int(_)
+        | CellValue::Bool(_)
+        | CellValue::Text(_)
+        | CellValue::Numeric(_) => false,
     }
 }
 

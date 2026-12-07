@@ -25,9 +25,12 @@ fn twentieth_and_twenty_first_centuries() -> InputDomain {
 fn lit_of(ty: SqlType, value: Timestamp) -> ScalarExpression {
     match ty {
         SqlType::TimestampTz => timestamptz_lit(value),
-        SqlType::Int | SqlType::Bool | SqlType::Text | SqlType::Date | SqlType::Timestamp => {
-            timestamp_lit(value)
-        }
+        SqlType::Int
+        | SqlType::Bool
+        | SqlType::Text
+        | SqlType::Date
+        | SqlType::Timestamp
+        | SqlType::Numeric => timestamp_lit(value),
     }
 }
 
@@ -79,7 +82,8 @@ fn event_instants(cx: &Counterexample) -> Vec<Timestamp> {
             | CellValue::Int(_)
             | CellValue::Bool(_)
             | CellValue::Text(_)
-            | CellValue::Date(_)) => panic!("unexpected `at` cell {other:?}"),
+            | CellValue::Date(_)
+            | CellValue::Numeric(_)) => panic!("unexpected `at` cell {other:?}"),
         })
         .collect()
 }

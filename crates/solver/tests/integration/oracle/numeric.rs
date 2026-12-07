@@ -1,0 +1,89 @@
+use duckdb::types::{Decimal as DuckDbDecimal, Value};
+use sqlws_ir::{CellValue, Decimal, Numeric, NumericTypmod, SqlType};
+
+use super::error::OracleError;
+
+const DUCKDB_DECIMAL_WIDTH: u8 = 38;
+
+pub(super) const BOUNDED_NUMERIC_PRECISION: u16 = 18;
+pub(super) const UNCONSTRAINED_NUMERIC_SCALE: u8 = 6;
+
+pub(crate) const UNCONSTRAINED_NUMERIC_TYPE: &str = "DECIMAL(38, 6)";
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScaledDecimal {
+    units: i128,
+    scale: u32,
+}
+
+impl ScaledDecimal {
+    pub(crate) const ZERO: Self = Self { units: 0, scale: 0 };
+
+    pub(crate) const fn from_int(value: i128) -> Self {
+        Self { units: value, scale: 0 }
+    }
+
+    pub(crate) fn from_decimal(decimal: &Decimal) -> Option<Self> {
+        let (numerator, denominator) = decimal.to_rational_parts();
+        let units = numerator.parse::<i128>().ok()?;
+        let scale = u32::try_from(denominator.len().checked_sub(1)?).ok()?;
+        Some(Self { units, scale })
+    }
+
+    pub(crate) fn units_at_scale(self, scale: u32) -> Option<i128> {
+        let extra_digits = scale.checked_sub(self.scale)?;
+        self.units.checked_mul(10_i128.checked_pow(extra_digits)?)
+    }
+
+    pub(crate) fn checked_add(self, other: Self) -> Option<Self> {
+        let scale = self.scale.max(other.scale);
+        let units = self.units_at_scale(scale)?.checked_add(other.units_at_scale(scale)?)?;
+        Some(Self { units, scale })
+    }
+
+    pub(crate) fn numerically_eq(self, other: Self) -> Option<bool> {
+        let scale = self.scale.max(other.scale);
+        Some(self.units_at_scale(scale)? == other.units_at_scale(scale)?)
+    }
+}
+
+// DuckDB reads a bare NUMERIC as DECIMAL(18,3) and rounds silently, so every numeric column is
+// declared at DuckDB's full width with the PostgreSQL scale; a negative scale stores integers.
+pub(crate) fn duckdb_numeric_scale(typmod: Option<NumericTypmod>) -> Result<u8, OracleError> {
+    let Some(typmod) = typmod else {
+        return Ok(UNCONSTRAINED_NUMERIC_SCALE);
+    };
+    u8::try_from(typmod.scale().max(0))
+        .ok()
+        .filter(|scale| *scale <= DUCKDB_DECIMAL_WIDTH)
+        .ok_or(OracleError::UnsupportedNumericTypmod(typmod))
+}
+
+pub(crate) fn duckdb_decimal_type_name(scale: u32) -> String {
+    format!("DECIMAL({DUCKDB_DECIMAL_WIDTH}, {scale})")
+}
+
+pub(crate) fn numeric_value(numeric: &Numeric, column_scale: u8) -> Option<Value> {
+    match numeric {
+        Numeric::Finite(decimal) => finite_decimal_value(decimal, column_scale),
+        Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN => None,
+    }
+}
+
+fn finite_decimal_value(decimal: &Decimal, column_scale: u8) -> Option<Value> {
+    let units = ScaledDecimal::from_decimal(decimal)?.units_at_scale(u32::from(column_scale))?;
+    DuckDbDecimal::new(DUCKDB_DECIMAL_WIDTH, column_scale, units).ok().map(Value::Decimal)
+}
+
+pub(crate) fn decimal_cell(
+    decimal: DuckDbDecimal,
+    expected: Option<SqlType>,
+) -> Result<CellValue, OracleError> {
+    if decimal.scale() == 0 && expected == Some(SqlType::Int) {
+        return Ok(CellValue::Int(decimal.value()));
+    }
+    let text = decimal.to_string();
+    Decimal::from_plain_str(&text)
+        .map(|value| CellValue::Numeric(Numeric::Finite(value)))
+        .map_err(|_| OracleError::UnsupportedDuckDbValue(format!("DECIMAL text `{text}`")))
+}

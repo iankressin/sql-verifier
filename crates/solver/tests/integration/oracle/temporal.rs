@@ -4,6 +4,7 @@ use sqlws_ir::{CellValue, Date, SqlType, Timestamp};
 use sqlws_solver::InputDomain;
 
 use super::error::OracleError;
+use super::numeric::{BOUNDED_NUMERIC_PRECISION, UNCONSTRAINED_NUMERIC_SCALE};
 
 const UNIX_EPOCH_DAYS_BEFORE_2000: i64 = 10_957;
 const UNIX_EPOCH_MICROS_BEFORE_2000: i64 = 946_684_800_000_000;
@@ -22,9 +23,17 @@ pub(crate) fn duckdb_max_timestamp() -> Timestamp {
 }
 
 pub(crate) fn duckdb_input_domain() -> InputDomain {
-    InputDomain::with_finite_timestamp_range(Timestamp::MIN, duckdb_max_timestamp()).expect(
-        "DuckDB represents every finite timestamp from PostgreSQL's minimum to its own maximum",
-    )
+    InputDomain::with_finite_timestamp_range(Timestamp::MIN, duckdb_max_timestamp())
+        .and_then(|domain| {
+            domain.with_bounded_numeric(
+                BOUNDED_NUMERIC_PRECISION,
+                u16::from(UNCONSTRAINED_NUMERIC_SCALE),
+            )
+        })
+        .expect(
+            "DuckDB represents every finite timestamp from PostgreSQL's minimum to its own maximum \
+             and every bounded decimal",
+        )
 }
 
 pub(super) fn date_value(date: Date) -> Option<Value> {
