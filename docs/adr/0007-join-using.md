@@ -25,11 +25,14 @@ PostgreSQL 16 behaviour this ADR relies on, checked against `postgres:16`:
   `l.c_1 = r.c_1 AND ... AND l.c_k = r.c_k` under SQL 3-valued logic (`NULL = NULL` is `UNKNOWN`,
   so `NULL` keys never match; `LEFT JOIN` emits unmatched left rows with `NULL`-padded right
   columns).
-* When both sides have the same column type, PostgreSQL represents each merged output column of an
-  `INNER` or `LEFT` `JOIN USING` directly as the left input's column (`l.c`), rather than
-  `COALESCE(l.c, r.c)`. For `INNER`, every surviving row satisfies `l.c = r.c`; for `LEFT`, the
-  left input is never `NULL`-padded, and when `l.c` is `NULL`, no right row matches so `r.c` is
-  `NULL` as well. Only `RIGHT` and `FULL` joins require the right column or `COALESCE`.
+* When both sides have the exact same PostgreSQL column type (same type OID and width), PostgreSQL
+  represents each merged output column of an `INNER` or `LEFT` `JOIN USING` directly as the left
+  input's column (`l.c`), rather than `COALESCE(l.c, r.c)`. For `INNER`, every surviving row
+  satisfies `l.c = r.c`; for `LEFT`, the left input is never `NULL`-padded, and when `l.c` is
+  `NULL`, no right row matches so `r.c` is `NULL` as well. When an `INNER JOIN` widens the left
+  operand to the right operand's type (such as `integer` joined to `bigint`), PostgreSQL binds the
+  merged column to `r.c` instead. Only `RIGHT` and `FULL` joins require the right column or
+  `COALESCE` for same-typed keys.
 * Output column visibility and `SELECT *` column order are defined recursively on the `FROM` join
   tree: `L JOIN R USING (c_1, ..., c_k)` emits `c_1, ..., c_k` first in the order listed in
   `USING`, then `L`'s remaining visible columns in `L`'s order, then `R`'s remaining visible
@@ -46,10 +49,12 @@ PostgreSQL 16 behaviour this ADR relies on, checked against `postgres:16`:
   to `SELECT *` or unqualified lookup. `j` shares the `FROM` table-scope namespace and cannot
   collide with any table, CTE, table alias, or other `USING` alias; referencing a non-`USING`
   column through `j` (`j.a_only`) is an unknown-column error.
-* In `GROUP BY` on same-typed `INNER` or `LEFT` `USING`, the merged column `c` (and `j.c`) is
-  interchangeable with `l.c` (`SELECT l.c, COUNT(*) ... GROUP BY c` and `SELECT c, COUNT(*) ...
-  GROUP BY l.c` both succeed), while `r.c` is distinct and rejected as ungrouped when only `c` is
-  grouped.
+* In `GROUP BY` on equal-width same-typed `INNER` or `LEFT` `USING`, the merged column `c` (and
+  `j.c`) is interchangeable with `l.c` (`SELECT l.c, COUNT(*) ... GROUP BY c` and
+  `SELECT c, COUNT(*) ... GROUP BY l.c` both succeed), while `r.c` is distinct and rejected as
+  ungrouped when only `c` is grouped. On a mixed-width `INNER JOIN` where `l.c` widens to `r.c`
+  (for example `integer` joined to `bigint`), PostgreSQL instead treats `c` as interchangeable with
+  `r.c`.
 * Validation: each `USING` entry must be a bare column identifier (not qualified), no column name
   may repeat in one `USING` clause, each column must exist on both sides, and each column must
   appear at most once in the left (or right) input's visible columns. Consequently,
@@ -91,9 +96,10 @@ expression is added, and no SMT2 encoding changes.
 ### Scope tracking, column resolution, and wildcards
 
 We will replace `Vec<TableScope>` in `crates/frontend/src/lower/from.rs` with a `FromScope`
-constructed incrementally along the `FROM` join chain. Each leaf table or CTE is validated with
-`validate_plan` when lowered so missing tables report `IrError::UnknownTable` at the table
-identifier's span before `USING` checks run.
+constructed incrementally along the `FROM` join chain. Each leaf catalog table is validated with
+`validate_plan` when lowered (while CTE references reuse their already-validated `output_schema`)
+so missing tables report `IrError::UnknownTable` at the table identifier's span before `USING`
+checks run.
 
 `FromScope` maintains two structures (using deterministic `Vec` and `BTreeMap` only):
 
@@ -119,8 +125,9 @@ identifier's span before `USING` checks run.
   IR and snapshots, and ambiguous or unknown columns continue to produce `IrError::AmbiguousColumn`
   or `IrError::UnknownColumn`.
 * Qualified `t.c`: if `t` is in `qualified` with `ScopeOrigin::UsingAlias` and contains `c`,
-  rewrite to `entry.target`; otherwise return `t.c` unchanged (so `a.c` and `b.c` stay distinct,
-  and `j.non_using_col` fails `validate_plan` with `IrError::UnknownColumn(j.non_using_col)`).
+  rewrite to `entry.target`; if `t` is a `USING` alias that does not contain `c`, return
+  `IrError::UnknownColumn(t.c)` immediately at the reference's span; otherwise return `t.c`
+  unchanged (so `a.c` and `b.c` stay distinct).
 
 Rewriting applies uniformly at every column-reference entry point in `crates/frontend`:
 
@@ -146,9 +153,15 @@ Wildcard expansion reads `FromScope` directly:
   columns in order, preserving full schema order for `a.*`/`b.*` and `USING` order for `j.*`.
 
 Because `c` and `j.c` rewrite to `l.c`, `GROUP BY` accepts interchangeable `c`, `l.c`, and `j.c`
-while rejecting `r.c` as ungrouped, matching PostgreSQL 16. Repeating both `c` and `l.c` in the
-same `GROUP BY` clause fails with `IrError::DuplicateColumnName`, matching sqlws's existing
-rejection of duplicate group keys such as `GROUP BY l.c, l.c`.
+while rejecting `r.c` as ungrouped. This matches PostgreSQL 16 for equal-width keys and for all
+`LEFT JOIN`s. Because `SqlType::Int` does not distinguish `smallint`, `integer`, and `bigint`
+widths, a mixed-width `INNER JOIN` where `l.c` is narrower than `r.c` (such as `integer` joined to
+`bigint`) diverges conservatively on `GROUP BY`: PostgreSQL accepts `SELECT r.c, COUNT(*) ... GROUP
+BY c` (binding the merged column to `r.c`), whereas sqlws rejects `r.c` as ungrouped with exit 2
+(and accepts `SELECT l.c, COUNT(*) ... GROUP BY c`, which is still sound because `l.c = r.c` on
+every surviving row). Repeating both `c` and `l.c` in the same `GROUP BY` clause fails with
+`IrError::DuplicateColumnName`, matching sqlws's existing rejection of duplicate group keys such as
+`GROUP BY l.c, l.c`.
 
 ### Validation errors and type checking
 
@@ -220,8 +233,9 @@ the merged column from silently taking `left_ty` where PostgreSQL widens it via 
 * Laws over `INNER JOIN ... USING (...)`, `LEFT [OUTER] JOIN ... USING (...)`, chained `USING`/`ON`
   joins, self-joins, CTEs, `USING (...) AS alias`, and `SELECT *` over `USING` joins become
   verifiable without touching human-owned `crates/ir` or `crates/solver`.
-* `crates/frontend` validates base-table and CTE leaves eagerly inside `lower_from`, reporting
-  `IrError::UnknownTable` at the table identifier's span before `USING` resolution runs.
+* `crates/frontend` validates base-table leaves eagerly inside `lower_from` (while reusing
+  already-validated CTE output schemas), reporting `IrError::UnknownTable` at the table
+  identifier's span before `USING` resolution runs.
 * All existing solver SMT2 snapshots and all existing non-`USING` frontend snapshots stay
   byte-identical; only the test asserting `JOIN USING` is rejected is updated.
 * Mechanical enforcement:
