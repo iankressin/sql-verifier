@@ -967,7 +967,7 @@ fn numeric_value_equality_and_int_promotion_verify_cleanly() {
 
 #[test]
 fn unconstrained_numeric_rejects_non_decimal_models() {
-    // A PostgreSQL numeric is a finite decimal, so no x has x + x + x = 1, while 0.5 + 0.5 = 1.
+    // A finite PostgreSQL numeric is a terminating decimal, so no x has x + x + x = 1, while 0.5 + 0.5 = 1.
     let (third_status, third_report) =
         run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, ONE_THIRD_QUERY_PATH);
     assert_eq!(third_status, ExitStatus::Pass);
