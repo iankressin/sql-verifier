@@ -72,4 +72,4 @@ If the user knows an invariant the database does not enforce and wants sqlws to 
 
 PostgreSQL only, tested on 14, 16 and 18. `CHECK` constraints have no sqlws axiom. A table name that contains a dot or a comma cannot be passed in `tables` or `include`.
 
-After changing `introspect.sql`, run `bash tests/run.sh` (needs Docker): it loads a database of traps and checks sqlws verdicts against real rows. While the installed sqlws predates `[session]` and the date and time types, run `SQLWS_TEMPORAL=0 bash tests/run.sh`: it skips the `temporal-*` cases and gives sqlws a copy of each file with those columns as `text` and no `[session]`.
+After changing `introspect.sql`, run `bash tests/run.sh` (needs Docker): it loads a database of traps and checks sqlws verdicts against real rows.

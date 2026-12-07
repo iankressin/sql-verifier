@@ -4,7 +4,6 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/../introspect.sql"
 sqlws_bin="${SQLWS:-sqlws}"
-temporal="${SQLWS_TEMPORAL:-1}"
 unset PGTZ PGDATESTYLE PGOPTIONS
 images=("$@")
 if [[ ${#images[@]} -eq 0 ]]; then
@@ -15,15 +14,8 @@ failures=0
 fail() { echo "  FAIL $1"; failures=$((failures + 1)); }
 pass() { echo "  ok   $1"; }
 
-without_temporal() {
-  local out="${1%.toml}.pre-temporal.toml"
-  sed -E -e 's/type = "(date|timestamp|timestamptz)"/type = "text"/' -e '/^\[session\]$/,/^$/d' "$1" >"$out"
-  echo "$out"
-}
-
 expect_exit() {
   local label="$1" expected="$2" schema="$3" query="$4" actual=0
-  if [[ $temporal == 0 ]]; then schema="$(without_temporal "$schema")"; fi
   "$sqlws_bin" check --schema "$schema" "$query" >/dev/null 2>&1 || actual=$?
   if [[ $actual -eq $expected ]]; then pass "$label"; else fail "$label: sqlws exit $actual, expected $expected"; fi
 }
@@ -140,13 +132,9 @@ for image in "${images[@]}"; do
   schema="$work/schema.toml"
   psql "$url" -X -f "$script" -o "$schema"
 
-  sound=("$here"/cases/sound-*.sql)
-  precise=("$here"/cases/precise-*.sql)
+  sound=("$here"/cases/sound-*.sql "$here"/cases/temporal-sound-*.sql)
+  precise=("$here"/cases/precise-*.sql "$here"/cases/temporal-precise-*.sql)
   if [[ $major -ge 18 ]]; then sound+=("$here"/cases/pg18-sound-*.sql); fi
-  if [[ $temporal != 0 ]]; then
-    sound+=("$here"/cases/temporal-sound-*.sql)
-    precise+=("$here"/cases/temporal-precise-*.sql)
-  fi
   for query in "${sound[@]}"; do
     expect_database "$(basename "$query") breaks on real rows" t "$query"
     expect_exit "$(basename "$query") reports a counterexample" 1 "$schema" "$query"
@@ -156,12 +144,10 @@ for image in "${images[@]}"; do
     expect_database "$(basename "$query") holds on real rows" f "$query"
     expect_exit "$(basename "$query") is proven" 0 "$schema" "$query"
   done
-  if [[ $temporal != 0 ]]; then
-    expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ Etc/GMT+3
-    expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ America/Sao_Paulo
-    expect_session_flip "$here/cases/temporal-session-date-order.sql" PGDATESTYLE 'ISO, DMY'
-    expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ -5.504166666666667
-  fi
+  expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ Etc/GMT+3
+  expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ America/Sao_Paulo
+  expect_session_flip "$here/cases/temporal-session-date-order.sql" PGDATESTYLE 'ISO, DMY'
+  expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ -5.504166666666667
 
   expect_note "partial unique index is reported" 'public\.orders: unique index "orders_open_per_customer" covers only' "$schema"
   expect_note "expression unique index is reported" 'public\.customers: unique index "customers_email_lower_key" is on an expression' "$schema"
@@ -229,11 +215,15 @@ for image in "${images[@]}"; do
   psql "$url" -X -v tables='public.orders,billing.orders' -f "$script" -o "$same_name"
   expect_multiline "same name from two schemas writes billing.orders" $'[[tables]]\nschema = "billing"\nname = "orders"' "$same_name"
   expect_multiline "same name from two schemas writes public.orders" $'[[tables]]\nschema = "public"\nname = "orders"' "$same_name"
+  expect_exit "same-name schema loads in sqlws" 0 "$same_name" "$here/cases/precise-primary-key.sql"
 
   empty_path="$work/empty-path.toml"
   PGOPTIONS='-c search_path=' psql "$url" -X -v tables='public.orders' -f "$script" -o "$empty_path"
   expect_text "empty search_path is written as empty list" 'search_path = []' "$empty_path"
   expect_multiline "empty search_path still writes qualified table" $'[[tables]]\nschema = "public"\nname = "orders"' "$empty_path"
+  printf -- '-- @law unique(order_id)\nSELECT order_id FROM public.orders;\n' >"$work/qualified-probe.sql"
+  expect_exit "empty search_path loads qualified query in sqlws" 0 "$empty_path" "$work/qualified-probe.sql"
+  expect_exit "empty search_path rejects unqualified query in sqlws" 2 "$empty_path" "$here/cases/precise-primary-key.sql"
 
   expect_zone UTC UTC fixed
   expect_zone GMT UTC fixed
