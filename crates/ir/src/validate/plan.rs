@@ -222,16 +222,10 @@ fn typecheck_expression(schema: &OutputSchema, expr: &ScalarExpression) -> Resul
 }
 
 const fn typecheck_literal(lit: &Literal) -> Typed {
-    let ty = match lit {
-        Literal::Null => return Typed::UNTYPED_NULL,
-        Literal::Int(_) => SqlType::Int,
-        Literal::Bool(_) => SqlType::Bool,
-        Literal::Text(_) => SqlType::Text,
-        Literal::Date(_) => SqlType::Date,
-        Literal::Timestamp(_) => SqlType::Timestamp,
-        Literal::TimestampTz(_) => SqlType::TimestampTz,
-    };
-    Typed::known(ty, false)
+    match lit.sql_type() {
+        Some(ty) => Typed::known(ty, lit.is_null()),
+        None => Typed::UNTYPED_NULL,
+    }
 }
 
 fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {

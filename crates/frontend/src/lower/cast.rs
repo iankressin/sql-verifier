@@ -5,7 +5,7 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, ScalarExpression};
 
-use super::compare::{literal_type, single_quoted, single_quoted_value};
+use super::compare::{single_quoted, single_quoted_value};
 use super::expr::{ExprCx, unwrap_nested};
 use super::range::RangeType;
 use super::temporal::{TemporalType, TemporalValue, rounding_precision};
@@ -128,7 +128,7 @@ impl Lowerer<'_> {
             return Ok(ScalarExpression::Literal(Literal::Null));
         }
         let Some(value) = TemporalValue::from_literal(literal) else {
-            let source = literal_type(literal).map_or_else(String::new, |ty| format!(" {ty}"));
+            let source = literal.sql_type().map_or_else(String::new, |ty| format!(" {ty}"));
             let construct = format!("cast of{source} literal to {}", target.ty.sql_type());
             return Err(self.unsupported(construct, span));
         };

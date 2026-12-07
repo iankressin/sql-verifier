@@ -5,7 +5,7 @@ use sqlws_ir::{
     ProjectionItem, RelationalExpression, ScalarExpression, TableName, Timestamp, UnaryOp,
 };
 
-use crate::oracle::quote_ident;
+use crate::oracle::{quote_ident, sql_type_name};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SelectDistinct {
@@ -333,6 +333,7 @@ fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope) -> String {
 fn render_literal(literal: &Literal) -> String {
     match literal {
         Literal::Null => String::from("NULL"),
+        Literal::TypedNull(ty) => format!("CAST(NULL AS {})", sql_type_name(*ty)),
         Literal::Int(value) => value.to_string(),
         Literal::Bool(true) => String::from("TRUE"),
         Literal::Bool(false) => String::from("FALSE"),

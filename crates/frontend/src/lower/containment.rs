@@ -6,7 +6,7 @@ use sqlparser::tokenizer::Span;
 use sqlws_ir::{Literal, ScalarExpression};
 
 use super::cast::{ConstantOperand, TypedConstant, range_type_named, range_type_of};
-use super::compare::{literal_type, single_quoted, single_quoted_value, static_type};
+use super::compare::{single_quoted, single_quoted_value, static_type};
 use super::expr::{ExprCx, unwrap_nested};
 use super::range::{
     BoundFlags, ConstRange, RangeBound, RangeBuildError, RangeError, RangeText, RangeType,
@@ -170,7 +170,7 @@ impl Lowerer<'_> {
         let value = TemporalValue::from_literal(&literal)
             .filter(|value| value.ty() == subtype || value.ty().is_narrower_than(subtype));
         let Some(value) = value else {
-            let bound = literal_type(&literal).unwrap_or(range_type.subtype());
+            let bound = literal.sql_type().unwrap_or(range_type.subtype());
             return Err(
                 self.range_error(RangeError::BoundType { range: range_type, bound }, arg.span())
             );

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use sqlws_ir::{Catalog, Counterexample, Law, TableInstance, TableName, VerificationSpec};
 
 pub(crate) use bag::assert_bag_eq;
-pub(crate) use db::{DuckDbSession, execute_in_duckdb, quote_ident};
+pub(crate) use db::{DuckDbSession, execute_in_duckdb, quote_ident, sql_type_name};
 pub(crate) use error::OracleError;
 pub(crate) use eval::{check_schema_and_axioms, evaluate_law};
 

@@ -361,7 +361,7 @@ fn cell_to_duckdb_value(cell: &CellValue) -> Result<Value, OracleError> {
     value.ok_or_else(|| OracleError::UnrepresentableInDuckDb { value: cell.clone() })
 }
 
-fn sql_type_name(ty: SqlType) -> &'static str {
+pub(crate) fn sql_type_name(ty: SqlType) -> &'static str {
     match ty {
         SqlType::Int => "HUGEINT",
         SqlType::Bool => "BOOLEAN",

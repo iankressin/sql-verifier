@@ -88,6 +88,7 @@ fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) 
         ScalarExpression::Column(_)
         | ScalarExpression::Literal(
             Literal::Null
+            | Literal::TypedNull(_)
             | Literal::Int(_)
             | Literal::Bool(_)
             | Literal::Date(_)

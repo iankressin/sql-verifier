@@ -17,7 +17,7 @@ pub(crate) fn infer_expr_type(
             })?;
             Ok(Some(meta.ty))
         }
-        ScalarExpression::Literal(lit) => Ok(literal_type(lit)),
+        ScalarExpression::Literal(lit) => Ok(lit.sql_type()),
         ScalarExpression::Unary { op, .. } => Ok(Some(match op {
             UnaryOp::IsNull | UnaryOp::IsNotNull | UnaryOp::Not => SqlType::Bool,
             UnaryOp::Neg => SqlType::Int,
@@ -33,18 +33,6 @@ pub(crate) fn infer_expr_type(
             | BinaryOp::Gte => SqlType::Bool,
             BinaryOp::Add | BinaryOp::Sub => SqlType::Int,
         })),
-    }
-}
-
-const fn literal_type(lit: &Literal) -> Option<SqlType> {
-    match lit {
-        Literal::Null => None,
-        Literal::Int(_) => Some(SqlType::Int),
-        Literal::Bool(_) => Some(SqlType::Bool),
-        Literal::Text(_) => Some(SqlType::Text),
-        Literal::Date(_) => Some(SqlType::Date),
-        Literal::Timestamp(_) => Some(SqlType::Timestamp),
-        Literal::TimestampTz(_) => Some(SqlType::TimestampTz),
     }
 }
 
@@ -93,6 +81,7 @@ pub(crate) fn eval_predicate(
 fn eval_literal(lit: &Literal, text_domain: &TextDomain) -> Result<Option<SymVal>> {
     Ok(match lit {
         Literal::Null => None,
+        Literal::TypedNull(ty) => Some(SymVal::null_of_type(*ty)),
         Literal::Int(value) => Some(SymVal::Int(SymInt::non_null(Int::from_i64(*value)))),
         Literal::Bool(value) => Some(SymVal::Bool(SymBool::non_null(Bool::from_bool(*value)))),
         Literal::Text(text) => {

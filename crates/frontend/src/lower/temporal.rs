@@ -91,7 +91,11 @@ impl TemporalValue {
             Literal::Date(date) => Some(Self::Date(*date)),
             Literal::Timestamp(timestamp) => Some(Self::Timestamp(*timestamp)),
             Literal::TimestampTz(timestamp) => Some(Self::TimestampTz(*timestamp)),
-            Literal::Null | Literal::Int(_) | Literal::Bool(_) | Literal::Text(_) => None,
+            Literal::Null
+            | Literal::TypedNull(_)
+            | Literal::Int(_)
+            | Literal::Bool(_)
+            | Literal::Text(_) => None,
         }
     }
 

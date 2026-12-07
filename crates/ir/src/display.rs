@@ -44,6 +44,7 @@ impl fmt::Display for Literal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Null => f.write_str("NULL"),
+            Self::TypedNull(ty) => write!(f, "NULL::{ty}"),
             Self::Int(value) => write!(f, "{value}"),
             Self::Bool(true) => f.write_str("TRUE"),
             Self::Bool(false) => f.write_str("FALSE"),
@@ -462,6 +463,8 @@ mod tests {
     #[test]
     fn formats_literals_and_escapes_sql_strings() {
         assert_eq!(Literal::Null.to_string(), "NULL");
+        assert_eq!(Literal::TypedNull(SqlType::Date).to_string(), "NULL::DATE");
+        assert_eq!(Literal::TypedNull(SqlType::Int).to_string(), "NULL::INT");
         assert_eq!(Literal::Int(0).to_string(), "0");
         assert_eq!(Literal::Int(-42).to_string(), "-42");
         assert_eq!(Literal::Bool(true).to_string(), "TRUE");

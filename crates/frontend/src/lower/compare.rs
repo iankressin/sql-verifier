@@ -210,7 +210,7 @@ pub(super) fn single_quoted_value(value: &ValueWithSpan) -> Option<&str> {
 pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Option<SqlType> {
     match expr {
         ScalarExpression::Column(col_ref) => scope.resolve(col_ref).ok().map(|column| column.ty),
-        ScalarExpression::Literal(literal) => literal_type(literal),
+        ScalarExpression::Literal(literal) => literal.sql_type(),
         ScalarExpression::Unary { op, .. } => Some(match op {
             UnaryOp::Not | UnaryOp::IsNull | UnaryOp::IsNotNull => SqlType::Bool,
             UnaryOp::Neg => SqlType::Int,
@@ -226,18 +226,6 @@ pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Opti
             | BinaryOp::Or => SqlType::Bool,
             BinaryOp::Add | BinaryOp::Sub => SqlType::Int,
         }),
-    }
-}
-
-pub(super) const fn literal_type(literal: &Literal) -> Option<SqlType> {
-    match literal {
-        Literal::Null => None,
-        Literal::Int(_) => Some(SqlType::Int),
-        Literal::Bool(_) => Some(SqlType::Bool),
-        Literal::Text(_) => Some(SqlType::Text),
-        Literal::Date(_) => Some(SqlType::Date),
-        Literal::Timestamp(_) => Some(SqlType::Timestamp),
-        Literal::TimestampTz(_) => Some(SqlType::TimestampTz),
     }
 }
 
