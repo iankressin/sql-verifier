@@ -430,3 +430,15 @@ fn numeric_operands_still_type_check_against_other_types() {
         assert_eq!(source, &expected, "`{sql}`");
     }
 }
+
+#[test]
+fn parses_scientific_underscored_and_inf_numeric_literals() {
+    assert_where_cases(&[
+        ("fee = 1e3", "fee = NUMERIC '1000'"),
+        ("fee = 1.5E-3", "fee = NUMERIC '0.0015'"),
+        ("fee = 1_000.5", "fee = NUMERIC '1000.5'"),
+        ("fee = '1_000.5'::numeric", "fee = NUMERIC '1000.5'"),
+        ("fee = ' inf '::numeric", "fee = NUMERIC 'Infinity'"),
+        ("fee = '0x1F'::numeric", "fee = NUMERIC '31'"),
+    ]);
+}

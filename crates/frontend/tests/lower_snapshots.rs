@@ -780,6 +780,9 @@ fn lowers_decimal_literals_as_numeric() {
         schema_summary(&projected.output_schema.columns),
         vec![("ratio", SqlType::Numeric, false)]
     );
+
+    let scientific = lower_ok("SELECT 1e5 AS sci FROM orders");
+    assert_eq!(format!("{}", scientific.plan), "Project [NUMERIC '100000' AS sci]\n  Scan orders");
 }
 
 #[test]
