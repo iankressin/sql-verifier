@@ -370,22 +370,18 @@ fn timestamptz_casts_to_a_local_date_past_the_timestamp_range() {
 }
 
 #[test]
-fn named_time_zones_fail_only_when_a_literal_needs_the_zone() {
-    let utc_literal = "SELECT instant FROM events WHERE instant > '2026-11-01 00:00+00'";
-    assert!(lower_with(NAMED_ZONE_SCHEMA_TOML, utc_literal).is_ok());
-    let sql = "SELECT instant FROM events WHERE event_day < TIMESTAMPTZ '2026-11-01 00:00+00'";
-    let err = lower_with(NAMED_ZONE_SCHEMA_TOML, sql).expect_err("named zones are not resolved");
-    assert!(
-        matches!(
-            &err,
-            FrontendError::InvalidTemporalLiteral {
-                source: TemporalError::NamedTimeZone { .. },
-                ..
-            }
-        ),
-        "{err:?}"
-    );
-    assert_eq!(span_text(sql, &err), "event_day < TIMESTAMPTZ '2026-11-01 00:00+00'");
+fn named_time_zones_resolve_literals_and_comparisons_through_the_bundled_tzdb() {
+    let cases = [
+        ("instant > '2026-11-01 00:00+00'", "instant > TIMESTAMPTZ '2026-11-01 00:00:00+00'"),
+        ("instant > '2026-11-01 00:00'", "instant > TIMESTAMPTZ '2026-11-01 03:00:00+00'"),
+        ("event_day < TIMESTAMPTZ '2026-11-01 00:00+00'", "event_day <= DATE '2026-10-31'"),
+    ];
+    for (condition, expected) in cases {
+        let sql = format!("SELECT instant FROM events WHERE {condition}");
+        let lowered = lower_with(NAMED_ZONE_SCHEMA_TOML, &sql)
+            .unwrap_or_else(|err| panic!("`{sql}` should lower, got {err:?}"));
+        assert_eq!(filter_predicate(&lowered.plan), expected, "`{sql}`");
+    }
 }
 
 #[test]

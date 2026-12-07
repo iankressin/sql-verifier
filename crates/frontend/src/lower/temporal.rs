@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use sqlws_ir::{Date, Literal, SqlType, Timestamp};
 
 use crate::temporal::{
@@ -200,6 +202,33 @@ impl TemporalValue {
             }
         }
     }
+
+    /// Orders this value against `instant` as `PostgreSQL`'s cross-type comparison operators do,
+    /// converting it to `timestamptz` in the session time zone.
+    pub(super) fn cmp_as_instant(
+        self,
+        instant: Timestamp,
+        session: &SessionSettings,
+    ) -> Result<Ordering, TemporalError> {
+        let position = match self {
+            Self::Date(date) => instant_position(date_position(date), session)?,
+            Self::Timestamp(timestamp) => instant_position(Position::At(timestamp), session)?,
+            Self::TimestampTz(value) => Position::At(value),
+        };
+        Ok(position.cmp_instant(instant))
+    }
+}
+
+impl Position {
+    fn cmp_instant(self, instant: Timestamp) -> Ordering {
+        match self {
+            Self::BelowFinite if instant == Timestamp::NEG_INFINITY => Ordering::Greater,
+            Self::BelowFinite => Ordering::Less,
+            Self::At(timestamp) => timestamp.cmp(&instant),
+            Self::AboveFinite if instant == Timestamp::INFINITY => Ordering::Less,
+            Self::AboveFinite => Ordering::Greater,
+        }
+    }
 }
 
 // PostgreSQL caps a timestamp(p) type modifier at 6 fractional digits (with a WARNING), the
@@ -381,10 +410,44 @@ mod tests {
             first.cast(TemporalType::TimestampTz, &zone(5)),
             Err(TemporalError::OutOfRange { ty: SqlType::TimestampTz, .. })
         ));
-        assert!(matches!(
-            TemporalValue::Date(date(2026, 11, 1)).cast(TemporalType::TimestampTz, &named_zone()),
-            Err(TemporalError::NamedTimeZone { .. })
-        ));
+    }
+
+    #[test]
+    fn casts_through_named_zones_take_the_later_instant_of_skipped_and_repeated_times() {
+        let named = |zone: &str| SessionSettings {
+            time_zone: SessionTimeZone::Named(zone.into()),
+            date_order: DateOrder::Mdy,
+        };
+        let new_york = named("America/New_York");
+        let cast = |value: TemporalValue, ty, session: &SessionSettings| {
+            value.cast(ty, session).expect("castable")
+        };
+        let skipped = TemporalValue::Timestamp(at(2026, 3, 8, 2, 0));
+        assert_eq!(
+            cast(skipped, TemporalType::TimestampTz, &new_york),
+            TemporalValue::TimestampTz(at(2026, 3, 8, 7, 0))
+        );
+        let repeated = TemporalValue::Timestamp(at(2026, 11, 1, 1, 0));
+        assert_eq!(
+            cast(repeated, TemporalType::TimestampTz, &new_york),
+            TemporalValue::TimestampTz(at(2026, 11, 1, 6, 0))
+        );
+        let sao_paulo = named("America/Sao_Paulo");
+        let skipped_midnight = TemporalValue::Date(date(2018, 11, 4));
+        assert_eq!(
+            cast(skipped_midnight, TemporalType::TimestampTz, &sao_paulo),
+            TemporalValue::TimestampTz(at(2018, 11, 4, 3, 0))
+        );
+        let before_gap = TemporalValue::TimestampTz(at(2018, 11, 4, 2, 999_999));
+        assert_eq!(
+            cast(before_gap, TemporalType::Date, &sao_paulo),
+            TemporalValue::Date(date(2018, 11, 3))
+        );
+        let after_gap = TemporalValue::TimestampTz(at(2018, 11, 4, 3, 0));
+        assert_eq!(
+            cast(after_gap, TemporalType::Timestamp, &sao_paulo),
+            TemporalValue::Timestamp(at(2018, 11, 4, 1, 0))
+        );
     }
 
     #[test]

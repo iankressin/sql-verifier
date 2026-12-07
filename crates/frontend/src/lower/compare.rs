@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use sqlparser::ast::{Expr, Value, ValueWithSpan};
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{BinaryOp, Literal, OutputSchema, ScalarExpression, SqlType, UnaryOp};
@@ -5,6 +7,7 @@ use sqlws_ir::{BinaryOp, Literal, OutputSchema, ScalarExpression, SqlType, Unary
 use crate::temporal::TemporalError;
 
 use super::expr::{ExprCx, unwrap_nested};
+use super::preimage::Preimage;
 use super::temporal::{Placement, TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 
@@ -82,11 +85,23 @@ impl ComparisonOp {
         }
     }
 
-    fn apply(self, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
+    pub(super) fn apply(self, left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
         ScalarExpression::Binary {
             op: self.binary_op(),
             left: Box::new(left),
             right: Box::new(right),
+        }
+    }
+
+    /// Whether `left OP right` holds for operands ordered as `ordering`.
+    pub(super) const fn holds(self, ordering: Ordering) -> bool {
+        match self {
+            Self::Eq => ordering.is_eq(),
+            Self::Neq => ordering.is_ne(),
+            Self::Lt => ordering.is_lt(),
+            Self::Lte => ordering.is_le(),
+            Self::Gt => ordering.is_gt(),
+            Self::Gte => ordering.is_ge(),
         }
     }
 }
@@ -183,17 +198,36 @@ impl Lowerer<'_> {
             return Ok(op.apply(left, right));
         };
         let placement = conversion.value.place_in(conversion.target, self.session)?;
-        let rewritten = match conversion.literal_side {
-            Side::Right => {
-                let (op, bound) = comparison_bound(op, placement);
-                op.apply(left, ScalarExpression::Literal(bound.literal()))
-            }
-            Side::Left => {
-                let (op, bound) = comparison_bound(op.flipped(), placement);
-                op.flipped().apply(ScalarExpression::Literal(bound.literal()), right)
-            }
+        let (column, column_op) = match conversion.literal_side {
+            Side::Right => (&left, op),
+            Side::Left => (&right, op.flipped()),
         };
-        Ok(rewritten)
+        let (bound_op, bound) = comparison_bound(column_op, placement);
+        if let Some(preimage) = self.zone_conversion_preimage(conversion, column_op)?
+            && !preimage.matches_comparison(bound_op, bound)
+        {
+            return Ok(preimage.predicate(column));
+        }
+        let bound = ScalarExpression::Literal(bound.literal());
+        Ok(match conversion.literal_side {
+            Side::Right => bound_op.apply(left, bound),
+            Side::Left => bound_op.flipped().apply(bound, right),
+        })
+    }
+
+    // PostgreSQL converts a date or timestamp operand compared with a timestamptz to timestamptz
+    // in the session time zone. Across a daylight-saving transition that conversion skips or
+    // repeats instants, so the operand values satisfying the comparison need not be those on one
+    // side of the literal's wall-clock time.
+    fn zone_conversion_preimage(
+        &self,
+        conversion: LiteralConversion,
+        column_op: ComparisonOp,
+    ) -> Result<Option<Preimage>, TemporalError> {
+        let TemporalValue::TimestampTz(instant) = conversion.value else {
+            return Ok(None);
+        };
+        Preimage::of_zone_conversion(conversion.target, column_op, instant, self.session)
     }
 }
 
@@ -294,7 +328,10 @@ fn literal_conversion(left: TemporalOperand, right: TemporalOperand) -> Option<L
 // A literal that falls strictly between two consecutive values of the kept operand's type equals
 // none of them: `=` is FALSE and `<>` TRUE for every non-NULL operand, which comparing with
 // -infinity expresses while keeping the NULL result for a NULL operand.
-fn comparison_bound(op: ComparisonOp, placement: Placement) -> (ComparisonOp, TemporalValue) {
+pub(super) fn comparison_bound(
+    op: ComparisonOp,
+    placement: Placement,
+) -> (ComparisonOp, TemporalValue) {
     let (below, above) = match placement {
         Placement::Exact(value) => return (op, value),
         Placement::Between { below, above } => (below, above),
