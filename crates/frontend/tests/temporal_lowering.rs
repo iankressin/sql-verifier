@@ -378,6 +378,23 @@ fn named_time_zones_fail_only_when_a_literal_needs_the_zone() {
 }
 
 #[test]
+fn infinities_need_no_offset_from_a_named_session_zone() {
+    let utc_schema = NAMED_ZONE_SCHEMA_TOML.replace("America/Sao_Paulo", "UTC");
+    let sql = "SELECT instant FROM events \
+               WHERE instant = DATE 'infinity'::timestamptz \
+               AND event_day = TIMESTAMPTZ '-infinity'::date \
+               AND instant > TIMESTAMPTZ '-infinity'::timestamp \
+               AND event_day < TIMESTAMPTZ 'infinity' \
+               AND instant > DATE '-infinity'";
+    let lower_predicate = |schema_toml: &str| {
+        let lowered = lower_with(schema_toml, sql)
+            .unwrap_or_else(|err| panic!("`{sql}` should lower, got {err:?}"));
+        filter_predicate(&lowered.plan)
+    };
+    assert_eq!(lower_predicate(NAMED_ZONE_SCHEMA_TOML), lower_predicate(&utc_schema));
+}
+
+#[test]
 fn range_errors_report_postgres_messages_and_spans() {
     let cases: [(&str, RangeError, &str); 6] = [
         (

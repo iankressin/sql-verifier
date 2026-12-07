@@ -315,6 +315,13 @@ mod tests {
         }
     }
 
+    fn named_zone() -> SessionSettings {
+        SessionSettings {
+            time_zone: SessionTimeZone::Named("America/Sao_Paulo".into()),
+            date_order: DateOrder::Mdy,
+        }
+    }
+
     fn between(below: TemporalValue, above: TemporalValue) -> Placement {
         Placement::Between { below, above }
     }
@@ -366,14 +373,36 @@ mod tests {
             first.cast(TemporalType::TimestampTz, &zone(5)),
             Err(TemporalError::OutOfRange { ty: SqlType::TimestampTz, .. })
         ));
-        let named = SessionSettings {
-            time_zone: SessionTimeZone::Named("America/Sao_Paulo".into()),
-            date_order: DateOrder::Mdy,
-        };
         assert!(matches!(
-            TemporalValue::Date(date(2026, 11, 1)).cast(TemporalType::TimestampTz, &named),
+            TemporalValue::Date(date(2026, 11, 1)).cast(TemporalType::TimestampTz, &named_zone()),
             Err(TemporalError::NamedTimeZone { .. })
         ));
+    }
+
+    #[test]
+    fn infinities_cast_and_compare_without_resolving_a_named_session_zone() {
+        let named = named_zone();
+        let cast = |value: TemporalValue, ty| value.cast(ty, &named).expect("castable");
+        let place = |value: TemporalValue, ty| value.place_in(ty, &named).expect("placeable");
+        let infinity_tz = TemporalValue::TimestampTz(Timestamp::INFINITY);
+        let neg_infinity_tz = TemporalValue::TimestampTz(Timestamp::NEG_INFINITY);
+        let infinity_day = TemporalValue::Date(Date::INFINITY);
+        let neg_infinity_day = TemporalValue::Date(Date::NEG_INFINITY);
+        let neg_infinity_local = TemporalValue::Timestamp(Timestamp::NEG_INFINITY);
+        assert_eq!(cast(infinity_day, TemporalType::TimestampTz), infinity_tz);
+        assert_eq!(cast(neg_infinity_local, TemporalType::TimestampTz), neg_infinity_tz);
+        assert_eq!(cast(neg_infinity_tz, TemporalType::Timestamp), neg_infinity_local);
+        assert_eq!(cast(neg_infinity_tz, TemporalType::Date), neg_infinity_day);
+        assert_eq!(place(infinity_day, TemporalType::TimestampTz), Placement::Exact(infinity_tz));
+        assert_eq!(
+            place(neg_infinity_local, TemporalType::TimestampTz),
+            Placement::Exact(neg_infinity_tz)
+        );
+        assert_eq!(place(neg_infinity_tz, TemporalType::Date), Placement::Exact(neg_infinity_day));
+        assert_eq!(
+            place(infinity_tz, TemporalType::Timestamp),
+            Placement::Exact(TemporalValue::Timestamp(Timestamp::INFINITY))
+        );
     }
 
     #[test]

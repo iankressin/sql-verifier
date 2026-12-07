@@ -58,6 +58,9 @@ impl UtcOffset {
 
 impl SessionSettings {
     pub(crate) fn local_to_instant(&self, local: Timestamp) -> Result<Timestamp, TemporalError> {
+        if !local.is_finite() {
+            return Ok(local);
+        }
         let offset = self.fixed_offset()?;
         local.checked_add_micros(-offset.micros_east()).ok_or_else(|| TemporalError::OutOfRange {
             ty: SqlType::TimestampTz,
@@ -66,6 +69,9 @@ impl SessionSettings {
     }
 
     pub(crate) fn instant_to_local(&self, instant: Timestamp) -> Result<Timestamp, TemporalError> {
+        if !instant.is_finite() {
+            return Ok(instant);
+        }
         let offset = self.fixed_offset()?;
         instant.checked_add_micros(offset.micros_east()).ok_or_else(|| TemporalError::OutOfRange {
             ty: SqlType::Timestamp,
