@@ -48,11 +48,16 @@ impl ScaledDecimal {
 }
 
 // DuckDB reads a bare NUMERIC as DECIMAL(18,3) and rounds silently, so every numeric column is
-// declared at DuckDB's full width with the PostgreSQL scale; a negative scale stores integers.
+// declared at DuckDB's full width with the PostgreSQL scale when the bounded domain fits 38 digits.
 pub(crate) fn duckdb_numeric_scale(typmod: Option<NumericTypmod>) -> Result<u8, OracleError> {
     let Some(typmod) = typmod else {
         return Ok(UNCONSTRAINED_NUMERIC_SCALE);
     };
+    let eff_precision = i32::from(typmod.precision().min(BOUNDED_NUMERIC_PRECISION));
+    let max_total_digits = eff_precision - i32::from(typmod.scale().min(0));
+    if max_total_digits > i32::from(DUCKDB_DECIMAL_WIDTH) {
+        return Err(OracleError::UnsupportedNumericTypmod(typmod));
+    }
     u8::try_from(typmod.scale().max(0))
         .ok()
         .filter(|scale| *scale <= DUCKDB_DECIMAL_WIDTH)

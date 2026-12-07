@@ -7,7 +7,7 @@ use crate::z3_ops::{real_zero, z3_or, z3_sum_reals};
 use super::{Nullable, SymInt, SymRow};
 
 // PostgreSQL numeric values are -Infinity, a finite decimal, Infinity or NaN, ordered in that
-// sequence; the codes follow the same order so comparing codes compares the categories.
+// sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NumericKind {
     NegInfinity,
@@ -70,7 +70,6 @@ impl SymNumericVal {
     }
 
     // PostgreSQL numeric equality compares values: NaN = NaN, Infinity = Infinity and 1.0 = 1.00.
-    // `finite` is 0 for every non-finite value, so equal kinds and equal finite parts suffice.
     pub(crate) fn equals(&self, other: &Self) -> Bool {
         Bool::and(&[&self.kind.eq(&other.kind), &self.finite.eq(&other.finite)])
     }

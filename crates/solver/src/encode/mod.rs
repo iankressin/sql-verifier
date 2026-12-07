@@ -17,7 +17,9 @@ use crate::z3_ops::{try_and, try_or};
 mod numeric;
 
 use numeric::{alloc_numeric, numeric_cell_domain};
-pub(crate) use numeric::{decimal_refinement_constraints, unconstrained_numeric_cells};
+pub(crate) use numeric::{
+    decimal_refinement_constraints, output_magnitude_constraints, unconstrained_numeric_cells,
+};
 
 pub(crate) fn alloc_input_tables(
     catalog: &Catalog,

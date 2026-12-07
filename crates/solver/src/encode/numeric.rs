@@ -4,7 +4,7 @@ use z3::ast::{Ast, Bool, Int, Real};
 
 use crate::domain::{DecimalRefinement, InputDomain, NumericDomain};
 use crate::error::Result;
-use crate::sym::{NumericKind, SymInputs, SymNumericVal, lookup_table};
+use crate::sym::{NumericKind, SymInputs, SymNumericVal, SymTable, lookup_table};
 use crate::z3_ops::{pow10_int, real_zero};
 
 use super::{column_prefix, row_prefix, table_prefix};
@@ -120,4 +120,23 @@ pub(crate) fn decimal_refinement_constraints(
         }
     }
     constraints
+}
+
+pub(crate) fn output_magnitude_constraints(output: &SymTable) -> Result<Vec<Bool>> {
+    let limit = Real::from_int(&pow10_int(MAX_INTEGER_DIGITS));
+    let neg_limit = limit.unary_minus();
+    let mut constraints = Vec::new();
+    for (col_idx, meta) in output.schema.iter().enumerate() {
+        if meta.ty != SqlType::Numeric {
+            continue;
+        }
+        for row in &output.rows {
+            let sym_num = row.val(col_idx)?.as_numeric()?;
+            let active = Bool::and(&[&row.present, &sym_num.is_null.not()]);
+            let within =
+                Bool::and(&[&sym_num.val.finite.gt(&neg_limit), &sym_num.val.finite.lt(&limit)]);
+            constraints.push(active.implies(&within));
+        }
+    }
+    Ok(constraints)
 }

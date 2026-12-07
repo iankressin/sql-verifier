@@ -191,8 +191,7 @@ impl Comparison {
         }
     }
 
-    // PostgreSQL orders numerics as -Infinity < finite values < Infinity < NaN: compare the kind
-    // first and the finite part only between values of the same kind.
+    // PostgreSQL orders numerics as -Infinity < finite values < Infinity < NaN.
     fn numerics(self, left: &SymNumericVal, right: &SymNumericVal) -> Bool {
         let (kind_order, finite_order) = match self {
             Self::Lt => (left.kind.lt(&right.kind), left.finite.lt(&right.finite)),

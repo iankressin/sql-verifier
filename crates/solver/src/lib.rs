@@ -25,7 +25,7 @@ use z3::{Config, SatResult, Solver};
 use crate::domain::DecimalRefinement;
 use crate::encode::{
     alloc_input_tables, decimal_refinement_constraints, encode_axioms, encode_law_violation,
-    unconstrained_numeric_cells,
+    output_magnitude_constraints, unconstrained_numeric_cells,
 };
 use crate::extract::{ExtractOutcome, Extractor};
 use crate::relational::encode_rel;
@@ -146,12 +146,16 @@ impl<'a> Problem<'a> {
                 )));
             }
             let cells = unconstrained_numeric_cells(&self.spec.catalog, inputs, self.input_domain)?;
-            if cells.is_empty() {
+            let mut constraints = decimal_refinement_constraints(&cells, needed);
+            if needed == DecimalRefinement::ScaleAndMagnitude {
+                constraints.extend(output_magnitude_constraints(output)?);
+            }
+            if constraints.is_empty() {
                 return Err(SolverError::invariant(
                     "non-decimal value without unconstrained numeric inputs",
                 ));
             }
-            for constraint in decimal_refinement_constraints(&cells, needed) {
+            for constraint in constraints {
                 solver.assert(&constraint);
             }
             applied = Some(needed);
