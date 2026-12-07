@@ -393,7 +393,7 @@ Every base table gets `k` symbolic row slots, and each slot has a boolean `prese
 
 | IR Operator | Output Slots | Encoding |
 | :--- | :--- | :--- |
-| `Scan` | `k` | Reuses base table slots, re-qualifying columns under the table alias. |
+| `Scan` | `k` | Reuses base table slots, qualifying columns under the table alias when aliased or `schema.table` otherwise. |
 | `Filter` | `n` | `present' = present ∧ is_true(pred)`. |
 | `Project` | `n` | Same `present` flags; evaluates each projection expression per slot (no deduplication). |
 | `Inner Join` | `n × m` | Cross product with `present = l.present ∧ r.present ∧ is_true(on)`. |
@@ -412,7 +412,7 @@ Aggregate functions over a member mask `m_i`:
 
 * `¬NotNull(col)`: `⋁ (present ∧ col.is_null)`
 * `¬Unique(cols)`: `⋁_{i < j} (present_i ∧ present_j ∧ keys_collide(i, j, nulls_distinct))`
-* `¬PreservesSum(table.in_col -> out_col)`: `COALESCE(SUM(table.in_col), 0) ≠ COALESCE(SUM(out_col), 0)`
+* `¬PreservesSum([schema.]table.in_col -> out_col)`: `COALESCE(SUM(table.in_col), 0) ≠ COALESCE(SUM(out_col), 0)`
 
 ### Guarantees, Limitations & Oracle Testing
 

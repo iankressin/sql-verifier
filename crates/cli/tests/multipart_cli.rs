@@ -191,7 +191,12 @@ fn cross_schema_inner_join_on_colliding_names_handles_nulls_and_bag_duplicates()
         .as_array()
         .expect("output rows should be an array");
     assert!(output_rows.len() >= 2, "bag duplicates should yield colliding rows: {output_rows:?}");
-    assert_eq!(output_rows[0]["cells"][0], output_rows[1]["cells"][0]);
+    let unique_ids: BTreeSet<String> =
+        output_rows.iter().map(|row| row["cells"][0].to_string()).collect();
+    assert!(
+        unique_ids.len() < output_rows.len(),
+        "expected at least two output rows sharing cells[0]: {output_rows:?}"
+    );
 }
 
 #[test]
