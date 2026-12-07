@@ -4,8 +4,8 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, RelationName, SchemaName, SqlType, TableName,
-    TableSchema, VerificationBound, validate_axiom, validate_catalog,
+    Axiom, Catalog, ColumnDef, ColumnName, NumericTypmod, RelationName, SchemaName, SqlType,
+    TableName, TableSchema, VerificationBound, validate_axiom, validate_catalog,
 };
 
 use crate::error::FrontendError;
@@ -13,6 +13,9 @@ use crate::span::from_byte_range;
 use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, TZDB_RELEASE};
 
 const DEFAULT_MAX_BOUND: usize = 3;
+
+const COLUMN_TYPE_NAMES: &[&str] =
+    &["int", "bool", "text", "date", "timestamp", "timestamptz", "numeric"];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchemaSpec {
@@ -72,22 +75,87 @@ struct RawTable {
 struct RawColumn {
     #[serde(deserialize_with = "deserialize_column_name")]
     name: ColumnName,
-    #[serde(rename = "type", with = "RawSqlType")]
-    ty: SqlType,
+    #[serde(rename = "type", deserialize_with = "deserialize_column_type")]
+    ty: ColumnType,
     #[serde(default = "default_nullable")]
     nullable: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(remote = "SqlType", rename_all = "snake_case")]
-enum RawSqlType {
-    Int,
-    Bool,
-    Text,
-    Date,
-    Timestamp,
-    #[serde(rename = "timestamptz")]
-    TimestampTz,
+#[derive(Debug)]
+struct ColumnType {
+    ty: SqlType,
+    numeric_typmod: Option<NumericTypmod>,
+}
+
+impl ColumnType {
+    const fn plain(ty: SqlType) -> Self {
+        Self { ty, numeric_typmod: None }
+    }
+
+    fn parse<E: de::Error>(raw: &str) -> Result<Self, E> {
+        match raw {
+            "int" => Ok(Self::plain(SqlType::Int)),
+            "bool" => Ok(Self::plain(SqlType::Bool)),
+            "text" => Ok(Self::plain(SqlType::Text)),
+            "date" => Ok(Self::plain(SqlType::Date)),
+            "timestamp" => Ok(Self::plain(SqlType::Timestamp)),
+            "timestamptz" => Ok(Self::plain(SqlType::TimestampTz)),
+            "numeric" => Ok(Self::plain(SqlType::Numeric)),
+            _ => Self::parse_numeric_with_typmod(raw),
+        }
+    }
+
+    fn parse_numeric_with_typmod<E: de::Error>(raw: &str) -> Result<Self, E> {
+        let Some(modifiers) = raw.strip_prefix("numeric(").and_then(|rest| rest.strip_suffix(')'))
+        else {
+            return Err(E::unknown_variant(raw, COLUMN_TYPE_NAMES));
+        };
+        let Some((precision, scale)) = parse_typmod_numbers(modifiers) else {
+            return Err(E::custom(format!(
+                "invalid type \"{raw}\": expected \"numeric(p)\" or \"numeric(p,s)\" with an \
+                 unsigned integer precision p and an integer scale s"
+            )));
+        };
+        let typmod = NumericTypmod::from_raw(precision, scale)
+            .map_err(|err| E::custom(format!("invalid type \"{raw}\": {err}")))?;
+        Ok(Self { ty: SqlType::Numeric, numeric_typmod: Some(typmod) })
+    }
+}
+
+fn deserialize_column_type<'de, D>(deserializer: D) -> Result<ColumnType, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    ColumnType::parse(&raw)
+}
+
+// PostgreSQL's numeric(p) means numeric(p,0); the scale may be negative.
+fn parse_typmod_numbers(modifiers: &str) -> Option<(u64, i64)> {
+    let Some((precision, scale)) = modifiers.split_once(',') else {
+        return Some((parse_unsigned(modifiers)?, 0));
+    };
+    let scale = trim_ascii_whitespace(scale);
+    if !is_ascii_digits(scale.strip_prefix('-').unwrap_or(scale)) {
+        return None;
+    }
+    Some((parse_unsigned(precision)?, scale.parse().ok()?))
+}
+
+fn trim_ascii_whitespace(text: &str) -> &str {
+    text.trim_matches(|ch: char| ch.is_ascii_whitespace())
+}
+
+fn parse_unsigned(text: &str) -> Option<u64> {
+    let digits = trim_ascii_whitespace(text);
+    if !is_ascii_digits(digits) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn is_ascii_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 #[derive(Debug, Deserialize)]
@@ -362,15 +430,13 @@ fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
         if tables.contains_key(&table) {
             return Err(FrontendError::DuplicateTableName(table));
         }
-        let columns = columns
-            .into_iter()
-            .map(|RawColumn { name, ty, nullable }| ColumnDef {
-                name,
-                ty,
-                nullable,
-                numeric_typmod: None,
-            })
-            .collect();
+        let columns =
+            columns
+                .into_iter()
+                .map(|RawColumn { name, ty: ColumnType { ty, numeric_typmod }, nullable }| {
+                    ColumnDef { name, ty, nullable, numeric_typmod }
+                })
+                .collect();
         tables.insert(table, TableSchema { columns });
     }
     Ok(Catalog { tables })

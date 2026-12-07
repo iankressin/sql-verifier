@@ -6,7 +6,8 @@ use sqlws_frontend::{
     DateOrder, FrontendError, SessionSettings, SessionTimeZone, UtcOffset, parse_schema_toml,
 };
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, SchemaName, SqlType, TableName,
+    Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, NumericTypmod, SchemaName, SqlType,
+    TableName,
     TableSchema,
 };
 
@@ -126,8 +127,81 @@ columns = [{ name = "at", type = "timestamp_tz" }]
 "#;
     assert_toml_parse_error_with_span(
         schema,
-        "unknown variant `timestamp_tz`, expected one of `int`, `bool`, `text`, `date`, `timestamp`, `timestamptz`",
+        "unknown variant `timestamp_tz`, expected one of `int`, `bool`, `text`, `date`, `timestamp`, `timestamptz`, `numeric`",
     );
+}
+
+fn numeric_column_schema(ty: &str) -> String {
+    format!("[[tables]]\nname = \"items\"\ncolumns = [{{ name = \"price\", type = \"{ty}\" }}]\n")
+}
+
+fn parsed_price_column(ty: &str) -> ColumnDef {
+    let spec = parse_schema_toml(&numeric_column_schema(ty))
+        .unwrap_or_else(|err| panic!("`{ty}` should parse: {err:?}"));
+    let table = spec.catalog().table(&TableName::new("items")).expect("items table");
+    table.column(&ColumnName::new("price")).expect("price column").clone()
+}
+
+#[test]
+fn parses_numeric_columns_with_and_without_typmods() {
+    let typmod = |precision, scale| Some(NumericTypmod::new(precision, scale).expect("valid"));
+    let cases = [
+        ("numeric", None),
+        ("numeric(10)", typmod(10, 0)),
+        ("numeric(10,2)", typmod(10, 2)),
+        ("numeric(3,5)", typmod(3, 5)),
+        ("numeric(2,-3)", typmod(2, -3)),
+        ("numeric( 10 , 2 )", typmod(10, 2)),
+        ("numeric(\\t7,\\n-1 )", typmod(7, -1)),
+        ("numeric(1000,1000)", typmod(1000, 1000)),
+        ("numeric(1,-1000)", typmod(1, -1000)),
+    ];
+    for (ty, numeric_typmod) in cases {
+        let expected = ColumnDef {
+            name: ColumnName::new("price"),
+            ty: SqlType::Numeric,
+            nullable: true,
+            numeric_typmod,
+        };
+        assert_eq!(parsed_price_column(ty), expected, "`{ty}`");
+    }
+}
+
+#[test]
+fn rejects_invalid_numeric_typmods_with_postgres_messages_and_spans() {
+    let cases = [
+        ("numeric(0)", "NUMERIC precision 0 must be between 1 and 1000"),
+        ("numeric(1001,2)", "NUMERIC precision 1001 must be between 1 and 1000"),
+        ("numeric(5,1001)", "NUMERIC scale 1001 must be between -1000 and 1000"),
+        ("numeric(5,-1001)", "NUMERIC scale -1001 must be between -1000 and 1000"),
+        ("numeric(x)", "expected \"numeric(p)\" or \"numeric(p,s)\""),
+        ("numeric()", "expected \"numeric(p)\" or \"numeric(p,s)\""),
+        ("numeric(5,)", "expected \"numeric(p)\" or \"numeric(p,s)\""),
+        ("numeric(-5,2)", "expected \"numeric(p)\" or \"numeric(p,s)\""),
+        ("numeric(+5,2)", "expected \"numeric(p)\" or \"numeric(p,s)\""),
+        ("numeric(5,2,1)", "expected \"numeric(p)\" or \"numeric(p,s)\""),
+        ("numeric(5.5)", "expected \"numeric(p)\" or \"numeric(p,s)\""),
+    ];
+    for (ty, fragment) in cases {
+        let input = numeric_column_schema(ty);
+        let err = parse_schema_toml(&input).expect_err("invalid numeric typmod");
+        let FrontendError::TomlParse { message, .. } = &err else {
+            panic!("expected TomlParse for `{ty}`, got {err:?}");
+        };
+        assert!(message.contains(&format!("invalid type \"{ty}\": ")), "`{ty}`: {message}");
+        assert!(message.contains(fragment), "`{ty}`: {message}");
+        assert_eq!(span_text(&input, &err), format!("\"{ty}\""), "`{ty}`");
+    }
+}
+
+#[test]
+fn rejects_misspelled_numeric_type_names_as_unknown_variants() {
+    for ty in ["NUMERIC", "decimal", "numeric (10,2)", "numeric(10,2) ", "numeric10"] {
+        let input = numeric_column_schema(ty);
+        let err = parse_schema_toml(&input).expect_err("unknown column type");
+        assert!(err.to_string().contains(&format!("unknown variant `{ty}`")), "{err}");
+        assert_eq!(span_text(&input, &err), format!("\"{ty}\""), "`{ty}`");
+    }
 }
 
 #[test]
@@ -410,7 +484,7 @@ fn with_session(session: &str) -> String {
 }
 
 fn span_text(input: &str, err: &FrontendError) -> String {
-    let span = err.span().expect("session error should carry a span");
+    let span = err.span().expect("schema error should carry a span");
     input[span.offset..span.offset + span.len].to_owned()
 }
 
