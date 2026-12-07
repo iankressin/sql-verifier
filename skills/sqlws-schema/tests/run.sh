@@ -5,6 +5,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/../introspect.sql"
 sqlws_bin="${SQLWS:-sqlws}"
 numeric="${SQLWS_NUMERIC:-1}"
+opaque="${SQLWS_OPAQUE:-1}"
 unset PGTZ PGDATESTYLE PGOPTIONS
 images=("$@")
 if [[ ${#images[@]} -eq 0 ]]; then
@@ -21,9 +22,16 @@ without_numeric() {
   echo "$out"
 }
 
+without_opaque() {
+  local out="${1%.toml}.pre-opaque.toml"
+  sed -E 's/type = "opaque"/type = "text"/' "$1" >"$out"
+  echo "$out"
+}
+
 expect_exit() {
   local label="$1" expected="$2" schema="$3" query="$4" actual=0
   if [[ $numeric == 0 ]]; then schema="$(without_numeric "$schema")"; fi
+  if [[ $opaque == 0 ]]; then schema="$(without_opaque "$schema")"; fi
   "$sqlws_bin" check --schema "$schema" "$query" >/dev/null 2>&1 || actual=$?
   if [[ $actual -eq $expected ]]; then pass "$label"; else fail "$label: sqlws exit $actual, expected $expected"; fi
 }
@@ -170,6 +178,12 @@ for image in "${images[@]}"; do
     expect_database "$(basename "$query") holds on real rows" f "$query"
     expect_exit "$(basename "$query") is proven" 0 "$schema" "$query"
   done
+  if [[ $opaque != 0 ]]; then
+    for query in "$here"/cases/opaque-refused-*.sql; do
+      expect_database "$(basename "$query") breaks on real rows" t "$query"
+      expect_exit "$(basename "$query") is refused" 2 "$schema" "$query"
+    done
+  fi
   expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ Etc/GMT+3
   expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ America/Sao_Paulo
   expect_session_flip "$here/cases/temporal-session-date-order.sql" PGDATESTYLE 'ISO, DMY'
@@ -180,15 +194,27 @@ for image in "${images[@]}"; do
   expect_note "composite foreign key is reported" 'public\.shipments: foreign key .* spans several columns' "$schema"
   expect_note "NOT VALID foreign key is reported" 'public\.shipments: foreign key "shipments_warehouse_fk" is NOT VALID' "$schema"
   expect_note "inheritance parent is reported" 'public\.vehicles: has child tables' "$schema"
-  expect_note "opaque column carries its real type" 'name = "id", type = "text", nullable = false }, # uuid$' "$schema"
+  expect_note "opaque column carries its real type" 'name = "id", type = "opaque", nullable = false }, # uuid$' "$schema"
+  expect_note "enum is written as opaque" 'name = "status", type = "opaque", nullable = false }, # order_status$' "$schema"
+  expect_note "text array is written as opaque" 'name = "tags", type = "opaque", nullable = true }, # text\[\]$' "$schema"
+  expect_note "jsonb is written as opaque" 'name = "meta", type = "opaque", nullable = true }, # jsonb$' "$schema"
+  expect_note "json is written as opaque" 'name = "payload", type = "opaque", nullable = true }, # json$' "$schema"
+  expect_note "domain over uuid is written as opaque" 'name = "referrer", type = "opaque", nullable = true }, # customer_ref$' "$schema"
+  expect_note "text stays text" 'name = "email", type = "text", nullable = false },$' "$schema"
+  expect_note "varchar is written as text" 'name = "referral_code", type = "text", nullable = true },$' "$schema"
+  expect_note "opaque columns are explained" '^#   type = "opaque": =, <>, IS NULL, GROUP BY, DISTINCT and COUNT between columns' "$schema"
+  expect_note "foreign key between uuid columns is written" '^child_column = "customer_id"$' "$schema"
+  expect_note "foreign key through a uuid domain is written" '^child_column = "referrer"$' "$schema"
+  expect_note "foreign key from cidr to inet is reported" 'public\.routes: foreign key "routes_net_fkey" joins cidr to inet\. sqlws writes both as opaque' "$schema"
+  expect_absent "foreign key from cidr to inet is not written" '^child_column = "net"$' "$schema"
   for column in created_at:timestamptz happened_on:date open_time:timestamptz close_time:timestamptz \
     local_open:timestamp local_close:timestamp listed_on:date settles_on:date last_tick:timestamptz; do
     expect_note "${column%%:*} is written as ${column#*:}" "name = \"${column%%:*}\", type = \"${column#*:}\", nullable = (true|false) },\$" "$schema"
   done
-  expect_note "timestamptz array stays opaque" 'name = "ticks", type = "text", nullable = true }, # timestamp with time zone\[\]$' "$schema"
-  expect_note "domain over a timestamptz array stays opaque" 'name = "tick_batch", type = "text", nullable = true }, # tick_list$' "$schema"
-  expect_note "time stays opaque" 'name = "open_clock", type = "text", nullable = true }, # time without time zone$' "$schema"
-  expect_note "interval stays opaque" 'name = "bar_length", type = "text", nullable = true }, # interval$' "$schema"
+  expect_note "timestamptz array stays opaque" 'name = "ticks", type = "opaque", nullable = true }, # timestamp with time zone\[\]$' "$schema"
+  expect_note "domain over a timestamptz array stays opaque" 'name = "tick_batch", type = "opaque", nullable = true }, # tick_list$' "$schema"
+  expect_note "time stays opaque" 'name = "open_clock", type = "opaque", nullable = true }, # time without time zone$' "$schema"
+  expect_note "interval stays opaque" 'name = "bar_length", type = "opaque", nullable = true }, # interval$' "$schema"
   expect_note "foreign key from date to timestamp is reported" 'public\.candles: foreign key "candles_trade_day_fkey" joins columns that map to different sqlws types' "$schema"
   expect_note "foreign key through a date domain is written" '^child_column = "listed_on"$' "$schema"
   expect_note "numeric(20,0) is written as numeric(20,0), not int" 'name = "total", type = "numeric\(20,0\)", nullable = false },$' "$schema"
@@ -196,7 +222,7 @@ for image in "${images[@]}"; do
   expect_note "unconstrained numeric is written as numeric" 'name = "ratio", type = "numeric", nullable = true },$' "$schema"
   expect_note "domain over numeric(10,2) is written as numeric(10,2)" 'name = "fee", type = "numeric\(10,2\)", nullable = true },$' "$schema"
   expect_note "domain over a domain over numeric(10,2) is written as numeric(10,2)" 'name = "extra_fee", type = "numeric\(10,2\)", nullable = true },$' "$schema"
-  expect_note "numeric array stays opaque" 'name = "legs", type = "text", nullable = true }, # numeric\[\]$' "$schema"
+  expect_note "numeric array stays opaque" 'name = "legs", type = "opaque", nullable = true }, # numeric\[\]$' "$schema"
   expect_note "foreign key from numeric(10,2) to numeric(12,4) is written" '^child_column = "price"$' "$schema"
   expect_note "foreign key from int to numeric is reported" 'public\.fills: foreign key "fills_lots_fkey" joins columns that map to different sqlws types' "$schema"
   expect_note "session time zone is written" '^time_zone = "UTC"$' "$schema"

@@ -165,3 +165,16 @@ INSERT INTO fills (fill_id, price, lots, fee, ratio, legs) VALUES
   (1, 1.5, 1, 0.25, '1.0', '{1.5}'),
   (2, 'NaN', 10, 0.5, '1.00', '{NaN}'),
   (3, NULL, NULL, NULL, NULL, NULL);
+
+INSERT INTO customers (id, email, referral_code, tax_id) VALUES
+  ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', 'c@example.com', NULL, 'T-3');
+CREATE DOMAIN customer_ref AS uuid;
+CREATE TABLE referrals (
+  referral_id integer PRIMARY KEY,
+  referrer customer_ref REFERENCES customers (id)
+);
+CREATE TABLE subnets (net inet PRIMARY KEY);
+CREATE TABLE routes (
+  route_id integer PRIMARY KEY,
+  net cidr REFERENCES subnets (net)
+);
