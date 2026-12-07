@@ -30,6 +30,10 @@ pub(crate) fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
     RelationalExpression::Scan { table: TableName::new(table), alias: alias.map(TableName::new) }
 }
 
+pub(crate) fn rename(input: RelationalExpression, alias: &str) -> RelationalExpression {
+    RelationalExpression::Rename { input: Box::new(input), alias: TableName::new(alias) }
+}
+
 pub(crate) fn qref(table: &str, column: &str) -> ColumnRef {
     ColumnRef::qualified(TableName::new(table), ColumnName::new(column))
 }

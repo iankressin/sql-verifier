@@ -43,4 +43,8 @@ pub enum RelationalExpression {
     Distinct {
         input: Box<RelationalExpression>,
     },
+    Rename {
+        input: Box<RelationalExpression>,
+        alias: TableName,
+    },
 }

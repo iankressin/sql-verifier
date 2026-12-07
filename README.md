@@ -249,7 +249,8 @@ Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) an
 
 | Supported | Explicitly Rejected (Exit 2) |
 | :--- | :--- |
-| Single `SELECT` statement with `FROM` | `WITH` (CTEs), `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT` |
+| Single `SELECT` statement with `FROM` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT` |
+| `WITH` CTEs, including chained, nested, and self-joined CTEs; a CTE shadows a table of the same name; `[NOT] MATERIALIZED` is accepted and ignored | `WITH RECURSIVE`, CTE column lists `name(a, b)`, a CTE name declared twice in one `WITH` |
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON` (including chained and self-joins with aliases) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `JOIN USING`, `NATURAL JOIN`, subqueries in `FROM` |
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*`, expressions with `AS alias` | `ORDER BY`, `LIMIT`/`OFFSET`, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
 | `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, non-aggregate functions |

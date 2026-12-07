@@ -1,3 +1,3 @@
 -- @law unique(order_id)
-WITH cte AS (SELECT order_id, amount FROM orders)
+WITH RECURSIVE cte AS (SELECT order_id, amount FROM orders)
 SELECT order_id FROM cte

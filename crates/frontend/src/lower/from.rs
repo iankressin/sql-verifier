@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
+
 use sqlparser::ast::{
-    Expr, Join, JoinConstraint, JoinOperator, Spanned, TableAlias, TableFactor, TableWithJoins,
+    Cte, Expr, Join, JoinConstraint, JoinOperator, Spanned, TableAlias, TableFactor,
+    TableWithJoins, With,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{IrError, JoinKind, RelationalExpression, TableName};
@@ -9,10 +12,34 @@ use super::{Lowerer, Result, normalize_ident};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TableScope {
     pub(super) scope_name: TableName,
-    pub(super) table: TableName,
+    pub(super) relation: RelationalExpression,
 }
 
 impl Lowerer<'_> {
+    pub(super) fn lower_with(&self, with: &With) -> Result<Self> {
+        let With { with_token: _, recursive, cte_tables } = with;
+        if *recursive {
+            return Err(self.unsupported("WITH RECURSIVE", with.span()));
+        }
+        let mut scope = self.clone();
+        let mut declared = BTreeSet::new();
+        for cte in cte_tables {
+            // [NOT] MATERIALIZED is a planner hint and never changes the rows a query returns.
+            let Cte { alias, query, from, materialized: _, closing_paren_token: _ } = cte;
+            let (name, name_span) = self.lower_table_alias(alias)?;
+            // PostgreSQL rejects a WITH clause that declares the same query name twice.
+            if !declared.insert(name.clone()) {
+                return Err(self.ir_error(IrError::DuplicateTableScope(name), name_span));
+            }
+            if let Some(from) = from {
+                return Err(self.unsupported("CTE FROM clause", from.span));
+            }
+            // A non-recursive CTE sees outer CTEs and earlier siblings, never itself or later ones.
+            scope.ctes.insert(name, scope.lower_query(query)?);
+        }
+        Ok(scope)
+    }
+
     pub(super) fn lower_from(
         &self,
         from: &[TableWithJoins],
@@ -124,8 +151,15 @@ impl Lowerer<'_> {
             }
             None => (None, table.clone(), table_ident.span),
         };
-        let plan = RelationalExpression::Scan { table: table.clone(), alias: alias_name };
-        Ok((plan, TableScope { scope_name, table }, scope_span))
+        // A CTE name shadows a catalog table of the same name.
+        let plan = match self.ctes.get(&table) {
+            Some(cte) => RelationalExpression::Rename {
+                input: Box::new(cte.plan.clone()),
+                alias: scope_name.clone(),
+            },
+            None => RelationalExpression::Scan { table, alias: alias_name },
+        };
+        Ok((plan.clone(), TableScope { scope_name, relation: plan }, scope_span))
     }
 
     fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(TableName, Span)> {

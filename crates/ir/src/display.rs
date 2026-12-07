@@ -256,6 +256,10 @@ fn write_node(
             writeln!(f, "Distinct")?;
             write_node(input, f, depth + 1)
         }
+        RelationalExpression::Rename { input, alias } => {
+            writeln!(f, "Rename AS {alias}")?;
+            write_node(input, f, depth + 1)
+        }
     }
 }
 
@@ -336,6 +340,15 @@ mod tests {
         .join("\n");
 
         assert_eq!(project.to_string(), expected);
+    }
+
+    #[test]
+    fn formats_rename_above_its_input() {
+        let rename = RelationalExpression::Rename {
+            input: Box::new(scan("orders", None)),
+            alias: TableName::new("recent"),
+        };
+        assert_eq!(rename.to_string(), "Rename AS recent\n  Scan orders");
     }
 
     #[test]

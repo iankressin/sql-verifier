@@ -1,6 +1,6 @@
 use sqlws_ir::{
     AggOp, AggregateExpression, ColumnRef, JoinKind, ProjectionItem, RelationalExpression,
-    ScalarExpression, SqlType,
+    ScalarExpression, SqlType, TableName,
 };
 use z3::ast::{Bool, Int};
 
@@ -26,12 +26,7 @@ pub(crate) fn encode_rel(
     let encode_input = |input: &RelationalExpression| encode_rel(input, inputs, text_domain);
     match plan {
         RelationalExpression::Scan { table, alias } => {
-            let mut scanned = lookup_table(inputs, table)?.clone();
-            let qualifier = Some(alias.as_ref().unwrap_or(table).clone());
-            for meta in &mut scanned.schema {
-                meta.qualifier.clone_from(&qualifier);
-            }
-            Ok(scanned)
+            Ok(requalify(lookup_table(inputs, table)?.clone(), alias.as_ref().unwrap_or(table)))
         }
         RelationalExpression::Filter { input, predicate } => {
             let table = encode_input(input)?;
@@ -76,7 +71,15 @@ pub(crate) fn encode_rel(
             encode_aggregate(&encode_input(input)?, group_by, aggregates)
         }
         RelationalExpression::Distinct { input } => encode_distinct(&encode_input(input)?),
+        RelationalExpression::Rename { input, alias } => Ok(requalify(encode_input(input)?, alias)),
     }
+}
+
+fn requalify(mut table: SymTable, qualifier: &TableName) -> SymTable {
+    for meta in &mut table.schema {
+        meta.qualifier = Some(qualifier.clone());
+    }
+    table
 }
 
 fn project_item(

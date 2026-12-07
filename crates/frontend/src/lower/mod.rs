@@ -2,6 +2,8 @@ mod aggregate;
 mod expr;
 mod from;
 
+use std::collections::BTreeMap;
+
 use sqlparser::ast::{
     Distinct, Expr, GroupByExpr, Ident, ObjectName, ObjectNamePart, Query, Select, SelectFlavor,
     SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Spanned, Statement,
@@ -38,7 +40,7 @@ pub struct LoweredQuery {
 pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery, FrontendError> {
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
         .map_err(|err| FrontendError::SqlParse { message: err.to_string() })?;
-    let lowerer = Lowerer { sql, catalog };
+    let lowerer = Lowerer { sql, catalog, ctes: BTreeMap::new() };
     match statements.as_slice() {
         [] => Err(FrontendError::EmptyQuery),
         [Statement::Query(query)] => lowerer.lower_query(query),
@@ -50,9 +52,11 @@ pub fn parse_and_lower_sql(sql: &str, catalog: &Catalog) -> Result<LoweredQuery,
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Lowerer<'a> {
     sql: &'a str,
     pub(super) catalog: &'a Catalog,
+    ctes: BTreeMap<TableName, LoweredQuery>,
 }
 
 impl Lowerer<'_> {
@@ -125,7 +129,6 @@ impl Lowerer<'_> {
         let settings_span =
             settings.as_deref().map(|items| items.first().map_or(query_span, Spanned::span));
         let clauses = [
-            (with.as_ref().map(Spanned::span), "WITH (CTE)"),
             (order_by.as_ref().map(Spanned::span), "ORDER BY"),
             (limit_clause.as_ref().map(Spanned::span), "LIMIT/OFFSET"),
             (fetch.as_ref().map(Spanned::span), "FETCH"),
@@ -136,9 +139,11 @@ impl Lowerer<'_> {
             ((!pipe_operators.is_empty()).then_some(query_span), "pipe operator"),
         ];
         self.reject_clauses(query_span, clauses)?;
+        let with_scope = with.as_ref().map(|with| self.lower_with(with)).transpose()?;
+        let lowerer = with_scope.as_ref().unwrap_or(self);
         #[expect(clippy::wildcard_enum_match_arm, reason = "sqlparser AST whitelist")]
         let construct = match body.as_ref() {
-            SetExpr::Select(select) => return self.lower_select(select),
+            SetExpr::Select(select) => return lowerer.lower_select(select),
             SetExpr::Query(_) => "parenthesized query",
             SetExpr::SetOperation { .. } => "set operation (UNION/INTERSECT/EXCEPT)",
             SetExpr::Values(_) => "VALUES query",
@@ -352,15 +357,11 @@ impl Lowerer<'_> {
         };
         let mut items = Vec::new();
         for table in target_tables {
-            let Some(schema) = self.catalog.table(&table.table) else {
-                return Err(self.ir_error(IrError::UnknownTable(table.table.clone()), span));
-            };
-            items.extend(schema.columns.iter().map(|column| {
+            let schema = validate_plan(self.catalog, &table.relation)
+                .map_err(|source| self.ir_error(source, span))?;
+            items.extend(schema.columns.into_iter().map(|column| {
                 let col_ref = ColumnRef::qualified(table.scope_name.clone(), column.name.clone());
-                ProjectionItem {
-                    expr: ScalarExpression::Column(col_ref),
-                    alias: column.name.clone(),
-                }
+                ProjectionItem { expr: ScalarExpression::Column(col_ref), alias: column.name }
             }));
         }
         Ok(items)

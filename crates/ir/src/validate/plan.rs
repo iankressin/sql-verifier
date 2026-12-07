@@ -49,7 +49,23 @@ pub fn validate_plan(
             validate_aggregate(&validate_plan(catalog, input)?, group_by, aggregates)
         }
         RelationalExpression::Distinct { input } => validate_plan(catalog, input),
+        RelationalExpression::Rename { input, alias } => {
+            validate_rename(validate_plan(catalog, input)?, alias)
+        }
     }
+}
+
+fn validate_rename(input: OutputSchema, alias: &TableName) -> Result<OutputSchema, IrError> {
+    let mut seen_names = BTreeSet::new();
+    let columns = input
+        .columns
+        .into_iter()
+        .map(|col| {
+            claim_unique_name(&mut seen_names, &col.name)?;
+            Ok(OutputColumn { qualifier: Some(alias.clone()), ..col })
+        })
+        .collect::<Result<_, IrError>>()?;
+    Ok(OutputSchema { columns })
 }
 
 fn validate_scan(
