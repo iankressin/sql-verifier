@@ -1,13 +1,13 @@
 use sqlws_ir::{
-    AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, JoinKind, RelationalExpression,
-    ScalarExpression, SqlType, TableName,
+    AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, Date, JoinKind,
+    RelationalExpression, ScalarExpression, SqlType, TableName, Timestamp,
 };
 use z3::{Config, with_z3_config};
 
 use crate::sym::{SymInputs, SymVal};
 use crate::test_support::{
-    assert_invariant_err, bool_val, col_meta, eval_z3_bool, eval_z3_int, int_val, sym_row,
-    sym_table, text_val,
+    assert_invariant_err, bool_val, civil_date, civil_timestamp, col_meta, date_val, eval_z3_bool,
+    eval_z3_int, int_val, sym_row, sym_table, text_val, timestamp_val, timestamptz_val,
 };
 use crate::text_domain::TextDomain;
 
@@ -21,7 +21,11 @@ fn assert_int_val(val: &SymVal, expected: Option<i64>) {
                 assert_eq!(eval_z3_int(&si.val), v);
             }
         }
-        SymVal::Bool(_) | SymVal::Text(_) => {
+        SymVal::Bool(_)
+        | SymVal::Text(_)
+        | SymVal::Date(_)
+        | SymVal::Timestamp(_)
+        | SymVal::TimestampTz(_) => {
             panic!("expected SymVal::Int, got {}", val.sql_type());
         }
     }
@@ -230,5 +234,98 @@ fn group_only_aggregate_and_sum_type_mismatch() {
             &[],
             &[agg(AggOp::Sum(uref("label")), "s")],
         ));
+    });
+}
+
+#[test]
+fn distinct_and_group_by_treat_equal_and_null_temporal_values_as_one_key() {
+    with_z3_config(&Config::new(), || {
+        let day = civil_date(2026, 11, 1);
+        let instant = civil_timestamp(2026, 11, 1, 12);
+        let table = sym_table(
+            vec![
+                col_meta(Some("t"), "d", SqlType::Date),
+                col_meta(Some("t"), "ts", SqlType::Timestamp),
+                col_meta(Some("t"), "tz", SqlType::TimestampTz),
+            ],
+            vec![
+                sym_row(
+                    true,
+                    vec![date_val(Some(day)), timestamp_val(Some(instant)), timestamptz_val(None)],
+                ),
+                sym_row(
+                    true,
+                    vec![date_val(Some(day)), timestamp_val(Some(instant)), timestamptz_val(None)],
+                ),
+                sym_row(
+                    true,
+                    vec![date_val(None), timestamp_val(None), timestamptz_val(Some(instant))],
+                ),
+                sym_row(
+                    true,
+                    vec![date_val(None), timestamp_val(None), timestamptz_val(Some(instant))],
+                ),
+                sym_row(
+                    true,
+                    vec![
+                        date_val(Some(Date::INFINITY)),
+                        timestamp_val(Some(Timestamp::NEG_INFINITY)),
+                        timestamptz_val(Some(Timestamp::INFINITY)),
+                    ],
+                ),
+            ],
+        );
+        let distinct = encode_distinct(&table).expect("distinct over temporal columns");
+        let presences: Vec<bool> = distinct.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
+        assert_eq!(presences, vec![true, false, true, false, true]);
+
+        let grouped = encode_aggregate(
+            &table,
+            &[qref("t", "d")],
+            &[agg(AggOp::CountColumn(qref("t", "ts")), "n")],
+        )
+        .expect("group by date");
+        let presences: Vec<bool> = grouped.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
+        assert_eq!(presences, vec![true, false, true, false, true]);
+        assert_eq!(grouped.schema[0], col_meta(Some("t"), "d", SqlType::Date));
+        assert_int_val(&grouped.rows[0].vals[1], Some(2));
+        assert_int_val(&grouped.rows[2].vals[1], Some(0));
+
+        for column in ["d", "ts", "tz"] {
+            let sum = [agg(AggOp::Sum(uref(column)), "s")];
+            assert_invariant_err(&encode_aggregate(&table, &[], &sum));
+        }
+    });
+}
+
+#[test]
+fn left_join_null_pads_temporal_right_columns_with_their_own_types() {
+    with_z3_config(&Config::new(), || {
+        let left = sym_table(
+            vec![col_meta(Some("l"), "id", SqlType::Int)],
+            vec![sym_row(true, vec![int_val(Some(1))])],
+        );
+        let empty_right = sym_table(
+            vec![
+                col_meta(Some("r"), "d", SqlType::Date),
+                col_meta(Some("r"), "ts", SqlType::Timestamp),
+                col_meta(Some("r"), "tz", SqlType::TimestampTz),
+            ],
+            Vec::new(),
+        );
+        let inputs =
+            SymInputs::from([(TableName::new("l"), left), (TableName::new("r"), empty_right)]);
+        let plan = RelationalExpression::Join {
+            kind: JoinKind::Left,
+            left: Box::new(RelationalExpression::Scan { table: TableName::new("l"), alias: None }),
+            right: Box::new(RelationalExpression::Scan { table: TableName::new("r"), alias: None }),
+            on: ScalarExpression::Literal(sqlws_ir::Literal::Bool(true)),
+        };
+        let out = encode_rel(&plan, &inputs, &TextDomain::from_plan(&plan)).expect("left join");
+        let row = &out.rows[0];
+        assert!(eval_z3_bool(&row.present));
+        let right_types: Vec<SqlType> = row.vals[1..].iter().map(SymVal::sql_type).collect();
+        assert_eq!(right_types, vec![SqlType::Date, SqlType::Timestamp, SqlType::TimestampTz]);
+        assert!(row.vals[1..].iter().all(|val| eval_z3_bool(val.is_null())));
     });
 }

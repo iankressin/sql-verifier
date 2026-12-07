@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use proptest::prelude::{BoxedStrategy, any};
-use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
+use proptest::test_runner::{Config, FileFailurePersistence, TestCaseError, TestRunner};
 use sqlws_ir::{Counterexample, Law, LawResult, TableInstance, TableName, VerificationOutcome};
 
 use crate::fuzz::r#gen::{
@@ -11,7 +11,7 @@ use crate::fuzz::r#gen::{
 use crate::fuzz::sample::sample_valid_datasets;
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{
-    DuckDbSession, check_schema_and_axioms, evaluate_law, execute_in_duckdb,
+    DuckDbSession, OracleError, check_schema_and_axioms, evaluate_law, execute_in_duckdb,
     verify_counterexample_with,
 };
 
@@ -55,13 +55,16 @@ fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
     let strategy = (case_strategy, any::<u64>());
     runner
         .run(&strategy, |(case, sample_seed)| {
-            assert_bidirectional_soundness(&case, sample_seed, &mut session.borrow_mut());
-            Ok(())
+            assert_bidirectional_soundness(&case, sample_seed, &mut session.borrow_mut())
         })
         .unwrap_or_else(|err| panic!("bidirectional fuzz suite failed:\n{err}"));
 }
 
-fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &mut DuckDbSession) {
+fn assert_bidirectional_soundness(
+    case: &FuzzCase,
+    sample_seed: u64,
+    session: &mut DuckDbSession,
+) -> Result<(), TestCaseError> {
     let sql = render_sql(&case.plan);
     let results = sqlws_solver::verify(&case.plan, &case.spec).unwrap_or_else(|err| {
         panic!("sqlws_solver::verify failed:\nsql: {sql}\n{}\nerror: {err:?}", case.fmt_context())
@@ -74,13 +77,14 @@ fn assert_bidirectional_soundness(case: &FuzzCase, sample_seed: u64, session: &m
     );
     let (violated, proven) = partition_outcomes(case, &sql, results);
     for (law, cx) in &violated {
-        assert_violated_outcome(case, &sql, law, cx, session);
+        assert_violated_outcome(case, &sql, law, cx, session)?;
     }
     if !proven.is_empty() {
         let ctx =
             ProvenBatchContext { case, sql: &sql, laws: &proven, bound: case.spec.max_bound.get() };
         assert_proven_batch(&ctx, sample_seed, session);
     }
+    Ok(())
 }
 
 fn partition_outcomes(
@@ -113,13 +117,20 @@ fn assert_violated_outcome(
     law: &Law,
     cx: &Counterexample,
     session: &mut DuckDbSession,
-) {
-    if let Err(err) = verify_counterexample_with(session, sql, &case.spec, law, cx) {
+) -> Result<(), TestCaseError> {
+    let checked = verify_counterexample_with(session, sql, &case.spec, law, cx);
+    if let Err(OracleError::UnrepresentableInDuckDb { value }) = &checked {
+        return Err(TestCaseError::reject(format!(
+            "counterexample holds {value:?}, a PostgreSQL value beyond DuckDB's range"
+        )));
+    }
+    if let Err(err) = checked {
         panic!(
             "counterexample rejected by DuckDB oracle:\nsql: {sql}\n{}\nlaw: {law:#?}\ncounterexample: {cx:#?}\nerror: {err:?}",
             case.fmt_context(),
         );
     }
+    Ok(())
 }
 
 fn assert_proven_batch(

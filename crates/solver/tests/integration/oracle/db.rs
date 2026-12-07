@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use duckdb::core::LogicalTypeId;
 use duckdb::types::{Decimal, Value};
 use duckdb::{Config, Connection, Row as DuckDbRow, Statement, params_from_iter};
 use sqlws_ir::{
@@ -8,6 +9,7 @@ use sqlws_ir::{
 
 use super::error::OracleError;
 use super::eval::{NullabilityPolicy, validate_input_tables};
+use super::temporal::{date_cell, date_value, timestamp_cell, timestamp_value};
 
 type TableDdlShape = Vec<(ColumnName, SqlType)>;
 
@@ -37,9 +39,14 @@ struct StagedTableLoad<'a> {
 
 impl DuckDbSession {
     pub(crate) fn open() -> Result<Self, OracleError> {
-        let config = Config::default().threads(1)?.with("preserve_insertion_order", "false")?;
+        let config = Config::default()
+            .threads(1)?
+            .with("preserve_insertion_order", "false")?
+            .with("autoload_known_extensions", "false")?
+            .with("autoinstall_known_extensions", "false")?;
         let conn = Connection::open_in_memory_with_flags(config)?;
         conn.execute_batch("PRAGMA disable_optimizer; PRAGMA disable_progress_bar;")?;
+        pin_utc_time_zone_if_icu_is_loaded(&conn)?;
         Ok(Self { conn, active_shapes: BTreeMap::new(), loaded_rows: BTreeMap::new() })
     }
 
@@ -125,6 +132,20 @@ pub(crate) fn execute_in_duckdb(
     DuckDbSession::open()?.execute_one(sql, catalog, inputs)
 }
 
+// DuckDB without ICU reads and casts TIMESTAMPTZ in UTC; a loaded ICU uses the session TimeZone,
+// which defaults to the host zone and would shift every TIMESTAMP-to-TIMESTAMPTZ conversion.
+fn pin_utc_time_zone_if_icu_is_loaded(conn: &Connection) -> Result<(), OracleError> {
+    let icu_loaded: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM duckdb_extensions() WHERE extension_name = 'icu' AND loaded",
+        [],
+        |row| row.get(0),
+    )?;
+    if icu_loaded {
+        conn.execute_batch("SET TimeZone = 'UTC'")?;
+    }
+    Ok(())
+}
+
 pub(crate) fn quote_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
@@ -162,7 +183,7 @@ fn load_dataset_into_tables(
     loaded_rows: &mut BTreeMap<TableName, Vec<Row>>,
     inputs: &BTreeMap<TableName, TableInstance>,
 ) -> Result<(), OracleError> {
-    let staged = stage_table_loads(tables, loaded_rows, inputs);
+    let staged = stage_table_loads(tables, loaded_rows, inputs)?;
     for load in staged {
         let Some(table) = tables.get_mut(load.table_idx) else {
             continue;
@@ -184,7 +205,7 @@ fn stage_table_loads<'a>(
     tables: &[PreparedTable<'_>],
     loaded_rows: &BTreeMap<TableName, Vec<Row>>,
     inputs: &'a BTreeMap<TableName, TableInstance>,
-) -> Vec<StagedTableLoad<'a>> {
+) -> Result<Vec<StagedTableLoad<'a>>, OracleError> {
     let mut staged = Vec::new();
     for (table_idx, table) in tables.iter().enumerate() {
         let desired_rows: &[Row] =
@@ -195,10 +216,10 @@ fn stage_table_loads<'a>(
         let encoded_rows = desired_rows
             .iter()
             .map(|row| row.cells.iter().map(cell_to_duckdb_value).collect())
-            .collect();
+            .collect::<Result<_, _>>()?;
         staged.push(StagedTableLoad { table_idx, desired_rows, encoded_rows });
     }
-    staged
+    Ok(staged)
 }
 
 fn create_catalog_tables(conn: &Connection, catalog: &Catalog) -> Result<(), OracleError> {
@@ -248,9 +269,11 @@ fn execute_prepared_query(stmt: &mut Statement<'_>) -> Result<TableInstance, Ora
     let columns: Vec<ColumnName> =
         stmt_ref.column_names().into_iter().map(ColumnName::new).collect();
     validate_unique_output_columns(&columns)?;
+    let column_types: Vec<LogicalTypeId> =
+        (0..columns.len()).map(|idx| stmt_ref.column_logical_type(idx).id()).collect();
     let mut output_rows = Vec::new();
     while let Some(db_row) = rows.next()? {
-        output_rows.push(decode_row(db_row, &columns)?);
+        output_rows.push(decode_row(db_row, &column_types)?);
     }
     Ok(TableInstance { columns, rows: output_rows })
 }
@@ -267,16 +290,16 @@ fn validate_unique_output_columns(columns: &[ColumnName]) -> Result<(), OracleEr
     Ok(())
 }
 
-fn decode_row(db_row: &DuckDbRow<'_>, columns: &[ColumnName]) -> Result<Row, OracleError> {
-    let mut cells = Vec::with_capacity(columns.len());
-    for index in 0..columns.len() {
+fn decode_row(db_row: &DuckDbRow<'_>, column_types: &[LogicalTypeId]) -> Result<Row, OracleError> {
+    let mut cells = Vec::with_capacity(column_types.len());
+    for (index, column_type) in column_types.iter().enumerate() {
         let value: Value = db_row.get(index)?;
-        cells.push(value_to_cell(value)?);
+        cells.push(value_to_cell(value, *column_type)?);
     }
     Ok(Row { cells })
 }
 
-fn value_to_cell(value: Value) -> Result<CellValue, OracleError> {
+fn value_to_cell(value: Value, column_type: LogicalTypeId) -> Result<CellValue, OracleError> {
     match value {
         Value::Null => Ok(CellValue::Null),
         Value::Boolean(flag) => Ok(CellValue::Bool(flag)),
@@ -287,6 +310,8 @@ fn value_to_cell(value: Value) -> Result<CellValue, OracleError> {
         Value::HugeInt(number) => Ok(CellValue::Int(number)),
         Value::Text(text) => Ok(CellValue::Text(text)),
         Value::Decimal(decimal) => decimal_to_cell(decimal),
+        Value::Date32(days) => date_cell(days),
+        Value::Timestamp(unit, micros) => timestamp_cell(unit, micros, column_type),
         Value::UHugeInt(_)
         | Value::UTinyInt(_)
         | Value::USmallInt(_)
@@ -294,10 +319,8 @@ fn value_to_cell(value: Value) -> Result<CellValue, OracleError> {
         | Value::UBigInt(_)
         | Value::Float(_)
         | Value::Double(_)
-        | Value::Timestamp(_, _)
         | Value::Blob(_)
         | Value::Geometry(_)
-        | Value::Date32(_)
         | Value::Time64(_, _)
         | Value::Interval { .. }
         | Value::List(_)
@@ -324,13 +347,18 @@ fn decimal_to_cell(decimal: Decimal) -> Result<CellValue, OracleError> {
     )))
 }
 
-fn cell_to_duckdb_value(cell: &CellValue) -> Value {
-    match cell {
-        CellValue::Null => Value::Null,
-        CellValue::Int(number) => Value::HugeInt(*number),
-        CellValue::Bool(flag) => Value::Boolean(*flag),
-        CellValue::Text(text) => Value::Text(text.clone()),
-    }
+fn cell_to_duckdb_value(cell: &CellValue) -> Result<Value, OracleError> {
+    let value = match cell {
+        CellValue::Null => Some(Value::Null),
+        CellValue::Int(number) => Some(Value::HugeInt(*number)),
+        CellValue::Bool(flag) => Some(Value::Boolean(*flag)),
+        CellValue::Text(text) => Some(Value::Text(text.clone())),
+        CellValue::Date(date) => date_value(*date),
+        CellValue::Timestamp(timestamp) | CellValue::TimestampTz(timestamp) => {
+            timestamp_value(*timestamp)
+        }
+    };
+    value.ok_or_else(|| OracleError::UnrepresentableInDuckDb { value: cell.clone() })
 }
 
 fn sql_type_name(ty: SqlType) -> &'static str {
@@ -338,5 +366,8 @@ fn sql_type_name(ty: SqlType) -> &'static str {
         SqlType::Int => "HUGEINT",
         SqlType::Bool => "BOOLEAN",
         SqlType::Text => "VARCHAR",
+        SqlType::Date => "DATE",
+        SqlType::Timestamp => "TIMESTAMP",
+        SqlType::TimestampTz => "TIMESTAMPTZ",
     }
 }

@@ -67,6 +67,14 @@ pub(crate) enum SymVal {
     Int(SymInt),
     Bool(SymBool),
     Text(SymInt),
+    Date(SymInt),
+    Timestamp(SymInt),
+    TimestampTz(SymInt),
+}
+
+enum Z3Value<'a> {
+    Int(&'a Int),
+    Bool(&'a Bool),
 }
 
 impl SymVal {
@@ -75,6 +83,9 @@ impl SymVal {
             SqlType::Int => Self::Int(SymInt::null()),
             SqlType::Bool => Self::Bool(SymBool::null()),
             SqlType::Text => Self::Text(SymInt::null()),
+            SqlType::Date => Self::Date(SymInt::null()),
+            SqlType::Timestamp => Self::Timestamp(SymInt::null()),
+            SqlType::TimestampTz => Self::TimestampTz(SymInt::null()),
         }
     }
 
@@ -83,48 +94,94 @@ impl SymVal {
             Self::Int(_) => SqlType::Int,
             Self::Bool(_) => SqlType::Bool,
             Self::Text(_) => SqlType::Text,
+            Self::Date(_) => SqlType::Date,
+            Self::Timestamp(_) => SqlType::Timestamp,
+            Self::TimestampTz(_) => SqlType::TimestampTz,
         }
     }
 
     pub(crate) fn is_null(&self) -> &Bool {
         match self {
-            Self::Int(sym) | Self::Text(sym) => &sym.is_null,
+            Self::Int(sym)
+            | Self::Text(sym)
+            | Self::Date(sym)
+            | Self::Timestamp(sym)
+            | Self::TimestampTz(sym) => &sym.is_null,
             Self::Bool(sym) => &sym.is_null,
+        }
+    }
+
+    fn z3_value(&self) -> Z3Value<'_> {
+        match self {
+            Self::Int(sym)
+            | Self::Text(sym)
+            | Self::Date(sym)
+            | Self::Timestamp(sym)
+            | Self::TimestampTz(sym) => Z3Value::Int(&sym.val),
+            Self::Bool(sym) => Z3Value::Bool(&sym.val),
         }
     }
 
     pub(crate) fn as_int(&self) -> Result<&SymInt> {
         match self {
             Self::Int(sym) => Ok(sym),
-            Self::Bool(_) | Self::Text(_) => Err(SolverError::invariant(format!(
-                "expected INT value, found {}",
-                self.sql_type()
-            ))),
+            Self::Bool(_)
+            | Self::Text(_)
+            | Self::Date(_)
+            | Self::Timestamp(_)
+            | Self::TimestampTz(_) => Err(self.unexpected_type("INT")),
+        }
+    }
+
+    pub(crate) fn as_orderable(&self) -> Result<&SymInt> {
+        match self {
+            Self::Int(sym) | Self::Date(sym) | Self::Timestamp(sym) | Self::TimestampTz(sym) => {
+                Ok(sym)
+            }
+            Self::Bool(_) | Self::Text(_) => Err(self.unexpected_type("orderable")),
         }
     }
 
     pub(crate) fn as_bool(&self) -> Result<&SymBool> {
         match self {
             Self::Bool(sym) => Ok(sym),
-            Self::Int(_) | Self::Text(_) => Err(SolverError::invariant(format!(
-                "expected BOOL value, found {}",
-                self.sql_type()
-            ))),
+            Self::Int(_)
+            | Self::Text(_)
+            | Self::Date(_)
+            | Self::Timestamp(_)
+            | Self::TimestampTz(_) => Err(self.unexpected_type("BOOL")),
         }
     }
 
-    fn eq_parts<'a>(&'a self, other: &'a Self) -> Result<(&'a Bool, &'a Bool, Bool)> {
-        match (self, other) {
-            (Self::Int(l), Self::Int(r)) | (Self::Text(l), Self::Text(r)) => {
-                Ok((&l.is_null, &r.is_null, l.val.eq(&r.val)))
-            }
-            (Self::Bool(l), Self::Bool(r)) => Ok((&l.is_null, &r.is_null, l.val.eq(&r.val))),
-            (Self::Int(_), Self::Bool(_) | Self::Text(_))
-            | (Self::Bool(_), Self::Int(_) | Self::Text(_))
-            | (Self::Text(_), Self::Int(_) | Self::Bool(_)) => Err(SolverError::invariant(
-                format!("cannot compare {} with {}", self.sql_type(), other.sql_type()),
-            )),
+    fn unexpected_type(&self, expected: &str) -> SolverError {
+        SolverError::invariant(format!("expected {expected} value, found {}", self.sql_type()))
+    }
+
+    pub(crate) fn require_same_type(&self, other: &Self) -> Result<()> {
+        if self.sql_type() == other.sql_type() {
+            return Ok(());
         }
+        Err(self.type_mismatch(other))
+    }
+
+    fn type_mismatch(&self, other: &Self) -> SolverError {
+        SolverError::invariant(format!(
+            "cannot compare {} with {}",
+            self.sql_type(),
+            other.sql_type()
+        ))
+    }
+
+    fn eq_parts<'a>(&'a self, other: &'a Self) -> Result<(&'a Bool, &'a Bool, Bool)> {
+        self.require_same_type(other)?;
+        let vals_eq = match (self.z3_value(), other.z3_value()) {
+            (Z3Value::Int(l), Z3Value::Int(r)) => l.eq(r),
+            (Z3Value::Bool(l), Z3Value::Bool(r)) => l.eq(r),
+            (Z3Value::Int(_), Z3Value::Bool(_)) | (Z3Value::Bool(_), Z3Value::Int(_)) => {
+                return Err(self.type_mismatch(other));
+            }
+        };
+        Ok((self.is_null(), other.is_null(), vals_eq))
     }
 
     // SQL 3-valued logic: comparing with NULL using = or != evaluates to UNKNOWN.

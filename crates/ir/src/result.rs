@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::law::{Law, VerificationBound};
 use crate::names::{ColumnName, TableName};
 use crate::schema::SqlType;
+use crate::temporal::{Date, Timestamp};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum CellValue {
@@ -12,6 +13,9 @@ pub enum CellValue {
     Int(i128),
     Bool(bool),
     Text(String),
+    Date(Date),
+    Timestamp(Timestamp),
+    TimestampTz(#[serde(with = "crate::temporal::utc_text")] Timestamp),
 }
 
 impl CellValue {
@@ -19,7 +23,12 @@ impl CellValue {
     pub const fn is_null(&self) -> bool {
         match self {
             Self::Null => true,
-            Self::Int(_) | Self::Bool(_) | Self::Text(_) => false,
+            Self::Int(_)
+            | Self::Bool(_)
+            | Self::Text(_)
+            | Self::Date(_)
+            | Self::Timestamp(_)
+            | Self::TimestampTz(_) => false,
         }
     }
 
@@ -30,6 +39,9 @@ impl CellValue {
             Self::Int(_) => Some(SqlType::Int),
             Self::Bool(_) => Some(SqlType::Bool),
             Self::Text(_) => Some(SqlType::Text),
+            Self::Date(_) => Some(SqlType::Date),
+            Self::Timestamp(_) => Some(SqlType::Timestamp),
+            Self::TimestampTz(_) => Some(SqlType::TimestampTz),
         }
     }
 
@@ -81,6 +93,16 @@ mod tests {
     use super::{CellValue, Row, TableInstance};
     use crate::names::ColumnName;
     use crate::schema::SqlType;
+    use crate::temporal::{Date, Timestamp};
+
+    const ALL_TYPES: [SqlType; 6] = [
+        SqlType::Int,
+        SqlType::Bool,
+        SqlType::Text,
+        SqlType::Date,
+        SqlType::Timestamp,
+        SqlType::TimestampTz,
+    ];
 
     #[test]
     fn cell_value_is_null_and_sql_type_cover_all_variants() {
@@ -88,16 +110,22 @@ mod tests {
         assert!(!CellValue::Int(42).is_null());
         assert!(!CellValue::Bool(true).is_null());
         assert!(!CellValue::Text(String::from("ok")).is_null());
+        assert!(!CellValue::Date(Date::INFINITY).is_null());
+        assert!(!CellValue::Timestamp(Timestamp::NEG_INFINITY).is_null());
+        assert!(!CellValue::TimestampTz(Timestamp::INFINITY).is_null());
 
         assert_eq!(CellValue::Null.sql_type(), None);
         assert_eq!(CellValue::Int(42).sql_type(), Some(SqlType::Int));
         assert_eq!(CellValue::Bool(true).sql_type(), Some(SqlType::Bool));
         assert_eq!(CellValue::Text(String::from("ok")).sql_type(), Some(SqlType::Text));
+        assert_eq!(CellValue::Date(Date::INFINITY).sql_type(), Some(SqlType::Date));
+        assert_eq!(CellValue::Timestamp(Timestamp::MIN).sql_type(), Some(SqlType::Timestamp));
+        assert_eq!(CellValue::TimestampTz(Timestamp::MAX).sql_type(), Some(SqlType::TimestampTz));
     }
 
     #[test]
     fn cell_value_matches_type_accepts_null_and_matching_values() {
-        for expected in [SqlType::Int, SqlType::Bool, SqlType::Text] {
+        for expected in ALL_TYPES {
             assert!(CellValue::Null.matches_type(expected));
         }
 
@@ -105,9 +133,12 @@ mod tests {
             (CellValue::Int(42), SqlType::Int),
             (CellValue::Bool(true), SqlType::Bool),
             (CellValue::Text(String::from("ok")), SqlType::Text),
+            (CellValue::Date(Date::MIN), SqlType::Date),
+            (CellValue::Timestamp(Timestamp::MIN), SqlType::Timestamp),
+            (CellValue::TimestampTz(Timestamp::MIN), SqlType::TimestampTz),
         ];
         for (value, own_type) in cases {
-            for candidate in [SqlType::Int, SqlType::Bool, SqlType::Text] {
+            for candidate in ALL_TYPES {
                 assert_eq!(value.matches_type(candidate), candidate == own_type);
             }
         }
