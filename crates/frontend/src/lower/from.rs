@@ -277,17 +277,30 @@ impl Lowerer<'_> {
             }
             None => (None, table.clone(), table_ident.span),
         };
+        let (plan, table_scope) =
+            self.resolve_table_relation(table, alias_name, scope_name, table_ident.span)?;
+        Ok((plan, table_scope, scope_span))
+    }
+
+    fn resolve_table_relation(
+        &self,
+        table: TableName,
+        alias_name: Option<TableName>,
+        scope_name: TableName,
+        table_span: Span,
+    ) -> Result<(RelationalExpression, TableScope)> {
         // A CTE name shadows a catalog table of the same name.
-        let plan = match self.ctes.get(&table) {
-            Some(cte) => RelationalExpression::Rename {
+        if let Some(cte) = self.ctes.get(&table) {
+            let plan = RelationalExpression::Rename {
                 input: Box::new(cte.plan.clone()),
                 alias: scope_name.clone(),
-            },
-            None => RelationalExpression::Scan { table, alias: alias_name },
-        };
+            };
+            return Ok((plan, TableScope::from_schema(scope_name, &cte.output_schema)));
+        }
+        let plan = RelationalExpression::Scan { table, alias: alias_name };
         let schema = validate_plan(self.catalog, &plan)
-            .map_err(|source| self.ir_error(source, table_ident.span))?;
-        Ok((plan, TableScope::from_schema(scope_name, &schema), scope_span))
+            .map_err(|source| self.ir_error(source, table_span))?;
+        Ok((plan, TableScope::from_schema(scope_name, &schema)))
     }
 
     fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(TableName, Span)> {
