@@ -61,6 +61,10 @@ fn collect_scan_aliases<'a>(plan: &'a RelationalExpression, aliases: &mut BTreeS
             collect_scan_aliases(left, aliases);
             collect_scan_aliases(right, aliases);
         }
+        RelationalExpression::Rename { input, alias } => {
+            aliases.insert(alias.as_str());
+            collect_scan_aliases(input, aliases);
+        }
     }
 }
 
@@ -88,7 +92,8 @@ impl SqlRenderer<'_> {
             }
             RelationalExpression::Filter { .. }
             | RelationalExpression::Scan { .. }
-            | RelationalExpression::Join { .. } => {
+            | RelationalExpression::Join { .. }
+            | RelationalExpression::Rename { .. } => {
                 self.render_select(plan, SelectList::Star, distinct)
             }
         }
@@ -124,6 +129,9 @@ impl SqlRenderer<'_> {
             RelationalExpression::Join { kind, left, right, on } => {
                 self.render_join(*kind, left, right, on)
             }
+            RelationalExpression::Rename { input, alias } => {
+                self.render_subquery(input, alias.as_str())
+            }
             RelationalExpression::Filter { .. }
             | RelationalExpression::Project { .. }
             | RelationalExpression::Aggregate { .. }
@@ -137,12 +145,18 @@ impl SqlRenderer<'_> {
             RelationalExpression::Join { kind, left, right, on } => {
                 format!("({})", self.render_join(*kind, left, right, on))
             }
+            RelationalExpression::Rename { input, alias } => {
+                self.render_subquery(input, alias.as_str())
+            }
             RelationalExpression::Filter { .. } => {
                 let (base, _) = collect_filters(operand);
                 match base {
                     RelationalExpression::Scan { table, alias } => {
                         let exposed_alias = alias.as_ref().unwrap_or(table);
                         self.render_subquery(operand, exposed_alias.as_str())
+                    }
+                    RelationalExpression::Rename { alias, .. } => {
+                        self.render_subquery(operand, alias.as_str())
                     }
                     RelationalExpression::Filter { .. }
                     | RelationalExpression::Project { .. }
@@ -245,7 +259,8 @@ fn collect_filters(
             | RelationalExpression::Project { .. }
             | RelationalExpression::Join { .. }
             | RelationalExpression::Aggregate { .. }
-            | RelationalExpression::Distinct { .. } => {
+            | RelationalExpression::Distinct { .. }
+            | RelationalExpression::Rename { .. } => {
                 predicates.reverse();
                 return (plan, predicates);
             }
@@ -255,9 +270,9 @@ fn collect_filters(
 
 fn column_scope_for_source(source: &RelationalExpression) -> ColumnScope {
     match source {
-        RelationalExpression::Scan { .. } | RelationalExpression::Join { .. } => {
-            ColumnScope::Qualified
-        }
+        RelationalExpression::Scan { .. }
+        | RelationalExpression::Join { .. }
+        | RelationalExpression::Rename { .. } => ColumnScope::Qualified,
         RelationalExpression::Filter { .. }
         | RelationalExpression::Project { .. }
         | RelationalExpression::Aggregate { .. }

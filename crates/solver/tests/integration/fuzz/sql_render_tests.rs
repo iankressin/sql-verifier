@@ -8,8 +8,8 @@ use sqlws_ir::{
 use super::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
 use crate::support::dsl::{
-    agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, proj_item, qcol, qref, row,
-    scan, table_rows, table_schema, ucol, unary, uref,
+    agg_item, bin, catalog, inputs, int_lit, not_null_col, null_col, proj_item, qcol, qref, rename,
+    row, scan, table_rows, table_schema, ucol, unary, uref,
 };
 
 fn assert_rendered_sql_matches_bag(
@@ -437,5 +437,127 @@ fn render_sql_skips_scan_aliases_when_allocating_subquery_aliases() {
         ("t1", table_rows(&["y"], vec![row([CellValue::Int(2)]), row([CellValue::Int(3)])])),
     ]);
     let expected = table_rows(&["lx", "ry"], vec![row([CellValue::Int(2), CellValue::Int(2)])]);
+    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+}
+
+const RENAME_ORDER_COLUMNS: [&str; 3] = ["id", "customer_id", "amount"];
+
+fn rename_orders_customers_catalog() -> Catalog {
+    catalog(vec![
+        table_schema(
+            "orders",
+            vec![
+                not_null_col("id", SqlType::Int),
+                null_col("customer_id", SqlType::Int),
+                null_col("amount", SqlType::Int),
+            ],
+        ),
+        table_schema("customers", vec![not_null_col("id", SqlType::Int)]),
+    ])
+}
+
+fn rename_orders_customers_inputs() -> BTreeMap<TableName, TableInstance> {
+    let duplicate_order = row([CellValue::Int(1), CellValue::Int(10), CellValue::Int(5)]);
+    let orders = vec![
+        duplicate_order.clone(),
+        duplicate_order,
+        row([CellValue::Int(2), CellValue::Null, CellValue::Null]),
+        row([CellValue::Int(3), CellValue::Int(20), CellValue::Int(7)]),
+    ];
+    let customers =
+        vec![row([CellValue::Int(10)]), row([CellValue::Int(20)]), row([CellValue::Int(30)])];
+    inputs([
+        ("orders", table_rows(&RENAME_ORDER_COLUMNS, orders)),
+        ("customers", table_rows(&["id"], customers)),
+    ])
+}
+
+#[test]
+fn render_sql_keeps_duplicates_nulls_and_empty_inputs_through_rename() {
+    let cat = rename_orders_customers_catalog();
+    let input_tables = rename_orders_customers_inputs();
+    let filtered_rename = RelationalExpression::Filter {
+        input: Box::new(rename(scan("orders", None), "r")),
+        predicate: bin(BinaryOp::Lt, qcol("r", "id"), int_lit(3)),
+    };
+    let mut filtered_expected = input_tables[&TableName::new("orders")].clone();
+    filtered_expected.rows.truncate(3);
+    assert_rendered_sql_matches_bag(&cat, &filtered_rename, &input_tables, &filtered_expected);
+
+    let empty_aggregate_plan = RelationalExpression::Aggregate {
+        input: Box::new(rename(scan("orders", None), "r")),
+        group_by: Vec::new(),
+        aggregates: vec![
+            agg_item(AggOp::CountStar, "n"),
+            agg_item(AggOp::Sum(qref("r", "amount")), "s"),
+        ],
+    };
+    let empty_inputs = inputs([("orders", table_rows(&RENAME_ORDER_COLUMNS, Vec::new()))]);
+    let empty_expected = table_rows(&["n", "s"], vec![row([CellValue::Int(0), CellValue::Null])]);
+    assert_rendered_sql_matches_bag(&cat, &empty_aggregate_plan, &empty_inputs, &empty_expected);
+}
+
+#[test]
+fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
+    let totals = RelationalExpression::Aggregate {
+        input: Box::new(scan("orders", None)),
+        group_by: vec![qref("orders", "customer_id")],
+        aggregates: vec![agg_item(AggOp::Sum(qref("orders", "amount")), "total")],
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Join {
+            kind: JoinKind::Left,
+            left: Box::new(scan("customers", Some("c"))),
+            right: Box::new(rename(totals, "t")),
+            on: bin(BinaryOp::Eq, qcol("c", "id"), qcol("t", "customer_id")),
+        }),
+        items: vec![proj_item(qcol("c", "id"), "id"), proj_item(qcol("t", "total"), "total")],
+    };
+    assert_eq!(
+        render_sql(&plan),
+        concat!(
+            r#"SELECT "c"."id" AS "id", "t"."total" AS "total" FROM "customers" AS "c" "#,
+            r#"LEFT JOIN (SELECT "orders"."customer_id" AS "customer_id", "#,
+            r#"CAST(SUM("orders"."amount") AS HUGEINT) AS "total" FROM "orders" "#,
+            r#"GROUP BY "orders"."customer_id") AS "t" ON ((("c"."id") = ("t"."customer_id")))"#,
+        )
+    );
+    let expected = table_rows(
+        &["id", "total"],
+        vec![
+            row([CellValue::Int(10), CellValue::Int(10)]),
+            row([CellValue::Int(20), CellValue::Int(7)]),
+            row([CellValue::Int(30), CellValue::Null]),
+        ],
+    );
+    let (cat, input_tables) = (rename_orders_customers_catalog(), rename_orders_customers_inputs());
+    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+}
+
+#[test]
+fn render_sql_self_joins_one_renamed_distinct_subplan_under_two_aliases() {
+    let buyers = RelationalExpression::Distinct {
+        input: Box::new(RelationalExpression::Project {
+            input: Box::new(scan("orders", None)),
+            items: vec![proj_item(ucol("customer_id"), "customer_id")],
+        }),
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Join {
+            kind: JoinKind::Inner,
+            left: Box::new(rename(buyers.clone(), "x")),
+            right: Box::new(RelationalExpression::Filter {
+                input: Box::new(rename(buyers, "y")),
+                predicate: bin(BinaryOp::Gt, qcol("y", "customer_id"), int_lit(10)),
+            }),
+            on: bin(BinaryOp::Lt, qcol("x", "customer_id"), qcol("y", "customer_id")),
+        }),
+        items: vec![
+            proj_item(qcol("x", "customer_id"), "lo"),
+            proj_item(qcol("y", "customer_id"), "hi"),
+        ],
+    };
+    let expected = table_rows(&["lo", "hi"], vec![row([CellValue::Int(10), CellValue::Int(20)])]);
+    let (cat, input_tables) = (rename_orders_customers_catalog(), rename_orders_customers_inputs());
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
 }

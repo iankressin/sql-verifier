@@ -7,9 +7,9 @@ use sqlws_solver::{SolverError, dump_smt2, verify};
 
 use crate::support::assert::{assert_proven, assert_smt2_snapshot, expect_violated_oracle_ok};
 use crate::support::dsl::{
-    agg_item, bin, bound, catalog, cell, fk_axiom, not_null_axiom, not_null_col, not_null_law,
-    null_col, preserves_sum_law, proj_item, qcol, qref, scan, spec, table_schema, ucol, unary,
-    unique_axiom, unique_law, uref,
+    agg_item, bin, bound, catalog, cell, fk_axiom, int_lit, not_null_axiom, not_null_col,
+    not_null_law, null_col, preserves_sum_law, proj_item, qcol, qref, rename, scan, spec,
+    table_schema, ucol, unary, unique_axiom, unique_law, uref,
 };
 
 const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = concat!(
@@ -523,4 +523,194 @@ fn dump_smt2_left_join_unique_is_deterministic_and_matches_snapshot() {
         dump_smt2(&plan, &test_spec, &law, bound(2)).expect("second dump_smt2 must succeed");
     assert_eq!(first, second);
     assert_smt2_snapshot("core_solver__left_join_unique_bound2", &first);
+}
+
+fn orders_customer_amount_catalog() -> Catalog {
+    catalog(vec![table_schema(
+        "orders",
+        vec![
+            not_null_col("order_id", SqlType::Int),
+            null_col("customer_id", SqlType::Int),
+            not_null_col("amount", SqlType::Int),
+        ],
+    )])
+}
+
+#[test]
+fn rename_keeps_duplicate_rows_and_adds_no_smt_constraints() {
+    let items_cat = catalog(vec![table_schema(
+        "items",
+        vec![not_null_col("id", SqlType::Int), null_col("tag", SqlType::Text)],
+    )]);
+    let plan = rename(scan("items", None), "recent");
+    let law = unique_law(&["id", "tag"], false);
+    let test_spec = spec(items_cat, Vec::new(), vec![law.clone()], 3);
+    let sql = "WITH recent AS (SELECT * FROM items) SELECT * FROM recent";
+    let cx = expect_violated_oracle_ok(&plan, &test_spec, &law, sql);
+    assert_eq!(cx.output.rows.len(), 2);
+    assert_eq!(cx.output.rows[0], cx.output.rows[1]);
+
+    let join_plan = orders_payments_join_plan(JoinKind::Left);
+    let join_law = unique_law(&["order_id"], false);
+    let join_spec = spec(
+        orders_payments_catalog(),
+        vec![unique_axiom("orders", &["order_id"], false)],
+        vec![join_law.clone()],
+        2,
+    );
+    assert_eq!(
+        dump_smt2(&rename(join_plan.clone(), "renamed"), &join_spec, &join_law, bound(2)),
+        dump_smt2(&join_plan, &join_spec, &join_law, bound(2)),
+    );
+}
+
+#[test]
+fn left_join_onto_renamed_subplan_pads_nulls_and_keeps_unique_keys() {
+    let paid = RelationalExpression::Project {
+        input: Box::new(scan("payments", None)),
+        items: vec![
+            proj_item(ucol("order_id"), "order_id"),
+            proj_item(ucol("payment_id"), "payment_id"),
+        ],
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Join {
+            kind: JoinKind::Left,
+            left: Box::new(scan("orders", Some("o"))),
+            right: Box::new(rename(paid, "paid")),
+            on: bin(BinaryOp::Eq, qcol("o", "order_id"), qcol("paid", "order_id")),
+        }),
+        items: vec![
+            proj_item(qcol("o", "order_id"), "order_id"),
+            proj_item(qcol("paid", "payment_id"), "payment_id"),
+        ],
+    };
+    let sql = concat!(
+        "WITH paid AS (SELECT order_id, payment_id FROM payments) ",
+        "SELECT o.order_id AS order_id, paid.payment_id AS payment_id ",
+        "FROM orders o LEFT JOIN paid ON o.order_id = paid.order_id",
+    );
+    let not_null = not_null_law("payment_id");
+    let not_null_spec = spec(orders_payments_catalog(), Vec::new(), vec![not_null.clone()], 2);
+    let cx = expect_violated_oracle_ok(&plan, &not_null_spec, &not_null, sql);
+    assert!((0..cx.output.rows.len()).any(|idx| cell(&cx.output, idx, "payment_id").is_null()));
+
+    let unique = unique_law(&["order_id"], false);
+    let unique_spec = spec(
+        orders_payments_catalog(),
+        vec![
+            unique_axiom("orders", &["order_id"], false),
+            unique_axiom("payments", &["order_id"], false),
+        ],
+        vec![unique.clone()],
+        3,
+    );
+    assert_proven(&plan, &unique_spec, &unique, 3);
+}
+
+#[test]
+fn self_join_of_one_renamed_subplan_under_two_aliases() {
+    let orders_cat = catalog(vec![table_schema(
+        "orders",
+        vec![not_null_col("order_id", SqlType::Int), null_col("parent_id", SqlType::Int)],
+    )]);
+    let kept = RelationalExpression::Filter {
+        input: Box::new(scan("orders", None)),
+        predicate: bin(BinaryOp::Gt, ucol("order_id"), int_lit(0)),
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Join {
+            kind: JoinKind::Left,
+            left: Box::new(rename(kept.clone(), "k1")),
+            right: Box::new(rename(kept, "k2")),
+            on: bin(BinaryOp::Eq, qcol("k1", "parent_id"), qcol("k2", "order_id")),
+        }),
+        items: vec![
+            proj_item(qcol("k1", "order_id"), "order_id"),
+            proj_item(qcol("k2", "order_id"), "parent_order_id"),
+        ],
+    };
+    let sql = concat!(
+        "WITH kept AS (SELECT * FROM orders WHERE order_id > 0) ",
+        "SELECT k1.order_id AS order_id, k2.order_id AS parent_order_id ",
+        "FROM kept k1 LEFT JOIN kept k2 ON k1.parent_id = k2.order_id",
+    );
+    let axioms = vec![unique_axiom("orders", &["order_id"], false)];
+
+    let unique = unique_law(&["order_id"], false);
+    let unique_spec = spec(orders_cat.clone(), axioms.clone(), vec![unique.clone()], 3);
+    assert_proven(&plan, &unique_spec, &unique, 3);
+
+    let not_null = not_null_law("parent_order_id");
+    let not_null_spec = spec(orders_cat, axioms, vec![not_null.clone()], 3);
+    expect_violated_oracle_ok(&plan, &not_null_spec, &not_null, sql);
+}
+
+#[test]
+fn renamed_aggregate_joined_back_to_base_table_drops_null_keys() {
+    let totals = RelationalExpression::Aggregate {
+        input: Box::new(scan("orders", None)),
+        group_by: vec![uref("customer_id")],
+        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Join {
+            kind: JoinKind::Inner,
+            left: Box::new(scan("orders", Some("o"))),
+            right: Box::new(rename(totals, "t")),
+            on: bin(BinaryOp::Eq, qcol("o", "customer_id"), qcol("t", "customer_id")),
+        }),
+        items: vec![
+            proj_item(qcol("o", "order_id"), "order_id"),
+            proj_item(qcol("o", "amount"), "amount"),
+            proj_item(qcol("t", "total"), "total"),
+        ],
+    };
+    let sql = concat!(
+        "WITH t AS (SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id) ",
+        "SELECT o.order_id AS order_id, o.amount AS amount, t.total AS total ",
+        "FROM orders o INNER JOIN t ON o.customer_id = t.customer_id",
+    );
+
+    let unique = unique_law(&["order_id"], false);
+    let unique_spec = spec(
+        orders_customer_amount_catalog(),
+        vec![unique_axiom("orders", &["order_id"], false)],
+        vec![unique.clone()],
+        2,
+    );
+    assert_proven(&plan, &unique_spec, &unique, 2);
+
+    let preserves = preserves_sum_law("orders", "amount", "amount");
+    let preserves_spec =
+        spec(orders_customer_amount_catalog(), Vec::new(), vec![preserves.clone()], 2);
+    let cx = expect_violated_oracle_ok(&plan, &preserves_spec, &preserves, sql);
+    let orders = &cx.inputs[&TableName::new("orders")];
+    assert!((0..orders.rows.len()).any(|idx| cell(orders, idx, "customer_id").is_null()));
+}
+
+#[test]
+fn renamed_ungrouped_sum_is_null_on_empty_input_but_preserves_sum() {
+    let totals = RelationalExpression::Aggregate {
+        input: Box::new(scan("orders", None)),
+        group_by: Vec::new(),
+        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(rename(totals, "t")),
+        items: vec![proj_item(qcol("t", "total"), "total")],
+    };
+    let sql = "WITH t AS (SELECT SUM(amount) AS total FROM orders) SELECT t.total AS total FROM t";
+
+    let not_null = not_null_law("total");
+    let not_null_spec =
+        spec(orders_customer_amount_catalog(), Vec::new(), vec![not_null.clone()], 2);
+    let cx = expect_violated_oracle_ok(&plan, &not_null_spec, &not_null, sql);
+    assert!(cx.inputs[&TableName::new("orders")].rows.is_empty());
+    assert_eq!(cell(&cx.output, 0, "total"), &CellValue::Null);
+
+    let preserves = preserves_sum_law("orders", "amount", "total");
+    let preserves_spec =
+        spec(orders_customer_amount_catalog(), Vec::new(), vec![preserves.clone()], 2);
+    assert_proven(&plan, &preserves_spec, &preserves, 2);
 }

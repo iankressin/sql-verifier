@@ -75,7 +75,8 @@ fn collect_plan_literals(plan: &RelationalExpression, out: &mut BTreeSet<String>
             collect_expr_literals(on, out);
         }
         RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Distinct { input } => collect_plan_literals(input, out),
+        | RelationalExpression::Distinct { input }
+        | RelationalExpression::Rename { input, .. } => collect_plan_literals(input, out),
     }
 }
 
@@ -148,10 +149,14 @@ mod tests {
             input: Box::new(scan("customers")),
             predicate: binary(BinaryOp::Eq, col("tier"), text("delta")),
         };
+        let renamed_right = RelationalExpression::Rename {
+            input: Box::new(filtered_right),
+            alias: TableName::new("vip"),
+        };
         let joined = RelationalExpression::Join {
             kind: JoinKind::Left,
             left: Box::new(filtered_left),
-            right: Box::new(filtered_right),
+            right: Box::new(renamed_right),
             on: join_on,
         };
         let count_all = AggregateExpression { op: AggOp::CountStar, alias: ColumnName::new("n") };

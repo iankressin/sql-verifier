@@ -99,6 +99,53 @@ fn left_join_with_empty_right_table_emits_null_padded_right_columns() {
 }
 
 #[test]
+fn rename_requalifies_every_column_and_leaves_rows_untouched() {
+    with_z3_config(&Config::new(), || {
+        let orders = sym_table(
+            vec![
+                col_meta(Some("orders"), "id", SqlType::Int),
+                col_meta(Some("orders"), "note", SqlType::Text),
+            ],
+            vec![
+                sym_row(true, vec![int_val(Some(1)), text_val(None)]),
+                sym_row(true, vec![int_val(Some(1)), text_val(None)]),
+                sym_row(false, vec![int_val(None), text_val(Some(0))]),
+            ],
+        );
+        let empty = sym_table(vec![col_meta(Some("empty"), "id", SqlType::Int)], Vec::new());
+        let inputs = SymInputs::from([
+            (TableName::new("orders"), orders.clone()),
+            (TableName::new("empty"), empty),
+        ]);
+        let rename = |input, alias| RelationalExpression::Rename {
+            input: Box::new(input),
+            alias: TableName::new(alias),
+        };
+        let scan = |table| RelationalExpression::Scan {
+            table: TableName::new(table),
+            alias: Some(TableName::new("o")),
+        };
+
+        let plan = rename(rename(scan("orders"), "inner"), "outer");
+        let out = encode_rel(&plan, &inputs, &TextDomain::from_plan(&plan)).expect("rename");
+        assert_eq!(
+            out.schema,
+            vec![
+                col_meta(Some("outer"), "id", SqlType::Int),
+                col_meta(Some("outer"), "note", SqlType::Text),
+            ]
+        );
+        assert_eq!(format!("{:?}", out.rows), format!("{:?}", orders.rows));
+
+        let empty_plan = rename(scan("empty"), "none");
+        let empty_out =
+            encode_rel(&empty_plan, &inputs, &TextDomain::from_plan(&empty_plan)).expect("empty");
+        assert!(empty_out.rows.is_empty());
+        assert_eq!(empty_out.schema, vec![col_meta(Some("none"), "id", SqlType::Int)]);
+    });
+}
+
+#[test]
 fn distinct_handles_empty_nulls_duplicates_and_absent_rows() {
     with_z3_config(&Config::new(), || {
         let schema = vec![col_meta(Some("t"), "k", SqlType::Int)];

@@ -47,6 +47,7 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
         })
         .prop_flat_map(optional_filter_strategy)
         .prop_flat_map(optional_aggregate_strategy)
+        .prop_flat_map(optional_rename_strategy)
         .prop_flat_map(project_strategy)
         .prop_flat_map(optional_distinct_strategy)
         .boxed()
@@ -55,9 +56,11 @@ pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<Pla
 pub(super) fn join_plan_strategy(setup: &JoinSetup, shape: JoinShape) -> BoxedStrategy<PlanState> {
     let join_stage = join_stage_strategy(setup).prop_flat_map(optional_filter_strategy);
     match shape {
-        JoinShape::Aggregated => {
-            join_stage.prop_flat_map(aggregate_strategy).prop_flat_map(project_strategy).boxed()
-        }
+        JoinShape::Aggregated => join_stage
+            .prop_flat_map(aggregate_strategy)
+            .prop_flat_map(optional_rename_strategy)
+            .prop_flat_map(project_strategy)
+            .boxed(),
         JoinShape::Plain => join_stage
             .prop_flat_map(project_strategy)
             .prop_flat_map(optional_distinct_strategy)
@@ -142,6 +145,20 @@ fn optional_distinct_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
             } else {
                 input.clone()
             }
+        })
+        .boxed()
+}
+
+fn optional_rename_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
+    any::<bool>()
+        .prop_flat_map(move |apply_rename| {
+            if !apply_rename {
+                return Just(input.clone()).boxed();
+            }
+            optional_filter_strategy(input.with_plan(RelationalExpression::Rename {
+                input: Box::new(input.plan.clone()),
+                alias: TableName::new("r"),
+            }))
         })
         .boxed()
 }
