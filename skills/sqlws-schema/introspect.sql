@@ -199,14 +199,58 @@ typed AS (
       WHEN c.base = 'numeric'::regtype
         AND format_type(c.base, c.base_typmod) ~ '^numeric\(\d+,(0|-\d+)\)$' THEN 'int'
       WHEN c.base = 'bool'::regtype THEN 'bool'
+      WHEN c.base = 'date'::regtype THEN 'date'
+      WHEN c.base = 'timestamp'::regtype THEN 'timestamp'
+      WHEN c.base = 'timestamptz'::regtype THEN 'timestamptz'
       ELSE 'text'
     END AS ty,
     c.base NOT IN (
       'int2'::regtype, 'int4'::regtype, 'int8'::regtype, 'numeric'::regtype,
-      'bool'::regtype, 'text'::regtype, 'varchar'::regtype
+      'bool'::regtype, 'text'::regtype, 'varchar'::regtype,
+      'date'::regtype, 'timestamp'::regtype, 'timestamptz'::regtype
     ) OR (c.base = 'numeric'::regtype
       AND format_type(c.base, c.base_typmod) !~ '^numeric\(\d+,(0|-\d+)\)$') AS opaque
   FROM col c
+),
+session_zone AS (
+  SELECT
+    s.name,
+    CASE
+      -- The tzdata Etc zones and their aliases never change offset. A POSIX spec such as
+      -- UTC+3 or <+05:30>-05:30 never does either when no daylight-saving zone follows the
+      -- offset, and PostgreSQL reads a name as a POSIX spec only when no tzdata file has it.
+      WHEN NOT (
+        s.name ~ '^(Etc/)?(UTC|UCT|Universal|Zulu|Greenwich|GMT([+-]?0)?)$'
+        OR s.name ~ '^Etc/GMT[+-]\d{1,2}$'
+        OR (s.name ~ '^(<[^<>]+>|[A-Za-z]{3,})[+-]?\d{1,3}(:\d{1,2}){0,2}$'
+          AND s.name NOT IN (SELECT name FROM pg_timezone_names))
+      ) THEN NULL
+      WHEN s.offset_seconds = 0 THEN 'UTC'
+      -- PostgreSQL rejects a numeric offset of 16 hours or more in a date/time literal.
+      -- PostgreSQL refuses a zone name whose offset has seconds, but a numeric TimeZone such
+      -- as 5.504166666666667 (hours east) keeps them and reads back as <+05:30:15>-05:30:15.
+      WHEN abs(s.offset_seconds) < 16 * 3600 THEN format('%s%s:%s%s',
+        CASE WHEN s.offset_seconds < 0 THEN '-' ELSE '+' END,
+        lpad((abs(s.offset_seconds) / 3600)::text, 2, '0'),
+        lpad((abs(s.offset_seconds) % 3600 / 60)::text, 2, '0'),
+        CASE WHEN s.offset_seconds % 60 <> 0
+          THEN ':' || lpad((abs(s.offset_seconds) % 60)::text, 2, '0') ELSE '' END)
+    END AS fixed_zone
+  FROM (
+    SELECT
+      current_setting('TimeZone') AS name,
+      -- Seconds east of UTC, the ISO 8601 sign. A POSIX spec counts west as positive:
+      -- Etc/GMT+3 and UTC+3 are both UTC-03:00.
+      extract(timezone FROM timestamptz '2000-01-01 00:00:00+00')::int AS offset_seconds
+  ) s
+),
+session_value AS (
+  SELECT
+    coalesce(z.fixed_zone, z.name) AS time_zone,
+    z.fixed_zone IS NULL AS zone_is_named,
+    -- DateStyle reads as "output style, field order", for example "ISO, MDY".
+    upper(btrim(split_part(current_setting('DateStyle'), ',', 2))) AS date_order
+  FROM session_zone z
 ),
 toml_string AS (
   SELECT
@@ -221,7 +265,12 @@ toml_string AS (
         END, '' ORDER BY ch.ord)
       FROM regexp_split_to_table(n.raw, '') WITH ORDINALITY AS ch (c, ord)
     ) || '"' AS quoted
-  FROM (SELECT rel AS raw FROM typed UNION SELECT name FROM typed) n
+  FROM (
+    SELECT rel AS raw FROM typed
+    UNION SELECT name FROM typed
+    UNION SELECT time_zone FROM session_value
+    UNION SELECT date_order FROM session_value
+  ) n
 ),
 quoted AS (
   SELECT t.*, r.quoted AS rel_q, c.quoted AS name_q
@@ -325,6 +374,12 @@ fk_block AS (
   FROM fk_judged
   WHERE verdict = 'ok'
 ),
+session_block AS (
+  SELECT format(E'[session]\ntime_zone = %s\ndate_order = %s', tz.quoted, d.quoted) AS block
+  FROM session_value s
+  JOIN toml_string tz ON tz.raw = s.time_zone
+  JOIN toml_string d ON d.raw = s.date_order
+),
 table_block AS (
   SELECT
     q.rel,
@@ -377,6 +432,12 @@ note AS (
   WHERE con.contype = 'c'
   GROUP BY s.rel
 ),
+session_note AS (
+  SELECT 1 AS ord, 'TimeZone and DateStyle as this connection started: the server, database or role defaults, or PGTZ, PGDATESTYLE or PGOPTIONS where psql ran. A client may set others. Change [session] to the settings the queries run under.' AS text
+  UNION ALL
+  SELECT 2, format('time_zone "%s" is a named zone. sqlws resolves named zones only once it has a time-zone database. Until then it rejects literals that need the zone, such as a timestamptz written without an offset.', s.time_zone)
+  FROM session_value s WHERE s.zone_is_named
+),
 notes_block AS (
   SELECT concat_ws(E'\n',
     '# Notes. The database enforces more than this file says, and sqlws assumes only what the file says.',
@@ -384,20 +445,19 @@ notes_block AS (
       || E'\n#   and treated as opaque values: =, <>, IS NULL, GROUP BY, DISTINCT and COUNT match the database,'
       || E'\n#   ordering and arithmetic are rejected. Spell each literal value one way.'
       WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)),
+    (SELECT string_agg(regexp_replace(format('#   [session]: %s', n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.ord) FROM session_note n),
     (SELECT string_agg(regexp_replace(format('#   %s: %s', n.rel, n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.rel COLLATE "C", n.ord, n.text COLLATE "C") FROM note n),
     nullif(current_setting('sqlws.selection_notes'), '')) AS block
-  WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)
-    OR EXISTS (SELECT 1 FROM note)
-    OR current_setting('sqlws.selection_notes') <> ''
 ),
 block AS (
   SELECT 0 AS section, '' AS rel, '' AS sort_key,
     format('# schema.toml for sqlws. Tables, types and constraints read from PostgreSQL %s.',
       regexp_replace(split_part(current_setting('server_version'), ' ', 1), :'control_chars', '?', 'g')) AS block
-  UNION ALL SELECT 1, rel, '', block FROM table_block
-  UNION ALL SELECT 2, rel, sort_key, block FROM unique_block
-  UNION ALL SELECT 3, rel, sort_key, block FROM fk_block
-  UNION ALL SELECT 4, '', '', block FROM notes_block
+  UNION ALL SELECT 1, '', '', block FROM session_block
+  UNION ALL SELECT 2, rel, '', block FROM table_block
+  UNION ALL SELECT 3, rel, sort_key, block FROM unique_block
+  UNION ALL SELECT 4, rel, sort_key, block FROM fk_block
+  UNION ALL SELECT 5, '', '', block FROM notes_block
 )
 SELECT string_agg(block, E'\n\n' ORDER BY section, rel COLLATE "C", sort_key COLLATE "C") FROM block;
 

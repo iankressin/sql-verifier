@@ -31,7 +31,8 @@ sqlws proves a law for every database that fits `schema.toml`. An axiom the data
 
 3. **Reconcile with an existing `schema.toml`.** Skip this step when there is none.
 
-   - Copy `max_bound` to the first line of the new file, above the first `[[tables]]`. Below a table header, TOML reads it as a key of that table.
+   - Copy `max_bound` to the top of the new file, above `[session]`. Below a table header, TOML reads it as a key of that table.
+   - If the old `[session]` differs from the new one, someone set it to match the sessions the queries run in. Keep the old one, and tell the user which values differ from the database's.
    - Find each axiom in the old file that the new file lacks or states more weakly, such as a `unique` without the new file's `nulls_distinct = true`. The database does not enforce it. Leave it out, list it for the user, and ask whether they want it kept as an assumption (see the last section).
    - The new file replaces everything else.
 
@@ -42,19 +43,22 @@ sqlws proves a law for every database that fits `schema.toml`. An axiom the data
    sqlws check --schema schema.toml.new probe.sql
    ```
 
-   Exit 0 or 1 means the schema loaded. Exit 2 with a schema diagnostic means it did not: report the diagnostic. If `sqlws` is missing, `cargo install sqlws`.
+   Exit 0 or 1 means the schema loaded. Exit 2 with a schema diagnostic means it did not: report the diagnostic. If `sqlws` is missing, `cargo install sqlws`. If the diagnostic names `session`, `date`, `timestamp` or `timestamptz` as unknown, the installed sqlws predates them: `cargo install sqlws` updates it.
 
 5. **Put it in place.** With no existing `schema.toml`, rename the new file. With one, show the diff and ask before replacing it.
 
-6. **Tell the user what the file leaves out.** The `# Notes` block at the end lists each constraint the database has that the file does not state, and each view or partition it did not list, with the reason. Relay every line in plain words. Those are the places where sqlws will report a counterexample the user believes impossible.
+6. **Tell the user what the file leaves out.** The `# Notes` block at the end lists each constraint the database has that the file does not state, and each view or partition it did not list, with the reason. Relay every line in plain words. Those are the places where sqlws will report a counterexample the user believes impossible. The `[session]` lines say where the time zone and date order came from: ask whether the application's sessions use the same.
 
 ## Reading the output
 
 | In the file | Meaning |
 | :--- | :--- |
 | `type = "text"` followed by `# uuid` or another type name | sqlws has no such type. It treats the values as opaque: `=`, `<>`, `IS NULL`, `GROUP BY`, `DISTINCT` and `COUNT` match the database. Ordering and arithmetic on the column fail with exit 2. |
+| `type = "date"`, `"timestamp"` or `"timestamptz"` | The column's PostgreSQL type, directly or through a domain. Precision such as `timestamp(3)` is dropped: sqlws allows any microsecond, so a counterexample may show finer fractions than the column stores. Arrays of these, `time` and `interval` stay opaque `text`. |
+| `[session]` | `time_zone` and `date_order` decide how sqlws reads literals such as `'2026-11-01 10:00'` and `'01/02/2026'`, as `TimeZone` and `DateStyle` do in PostgreSQL. The script copies this connection's settings. An application may run with others: ask the user, and change `[session]` to match. |
+| `time_zone` holds a name such as `"America/Sao_Paulo"` | The zone's offset may change, so the script kept the name. It writes `"UTC"` or an offset such as `"-03:00"` only for a zone that never changes. sqlws resolves named zones only once it has a time-zone database. Until then a literal that needs the zone fails with exit 2. |
 | `nulls_distinct = true` on a `unique` axiom | A plain PostgreSQL `UNIQUE` lets many `NULL`s coexist. sqlws assumes the opposite unless told. |
-| A key you expected is absent | Read the Notes block. Partial and expression indexes, multi-column foreign keys, `NOT VALID` and `NOT ENFORCED` constraints, and keys on a table with inheritance children are not written. |
+| A key you expected is absent | Read the Notes block. Partial and expression indexes, multi-column foreign keys, `NOT VALID` and `NOT ENFORCED` constraints, keys on a table with inheritance children, and foreign keys between columns of different sqlws types, such as `date` to `timestamp`, are not written. |
 | Mixed-case names | Kept exactly. Queries and laws must quote them: `FROM "AuditLog"`, `unique("Id")`. |
 
 ## Keep the file as weak as the database
@@ -67,4 +71,4 @@ If the user knows an invariant the database does not enforce and wants sqlws to 
 
 PostgreSQL only, tested on 14, 16 and 18. `CHECK` constraints have no sqlws axiom. A table name that contains a dot or a comma cannot be passed in `tables` or `include`.
 
-After changing `introspect.sql`, run `bash tests/run.sh` (needs Docker): it loads a database of traps and checks sqlws verdicts against real rows.
+After changing `introspect.sql`, run `bash tests/run.sh` (needs Docker): it loads a database of traps and checks sqlws verdicts against real rows. While the installed sqlws predates `[session]` and the date and time types, run `SQLWS_TEMPORAL=0 bash tests/run.sh`: it skips the `temporal-*` cases and gives sqlws a copy of each file with those columns as `text` and no `[session]`.
