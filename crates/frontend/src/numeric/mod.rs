@@ -1,3 +1,9 @@
+mod cursor;
+mod parse;
+mod radix;
+#[cfg(test)]
+mod tests;
+
 use std::fmt;
 
 use sqlws_ir::{
@@ -45,12 +51,14 @@ pub enum NumericError {
     InfinityToInteger { target: IntegerTarget },
 }
 
-/// Parses a `PostgreSQL` `numeric` input string.
+/// Parses a `PostgreSQL` 16 `numeric` input string the way `numeric_in` does without a type
+/// modifier: surrounding whitespace, a sign, digit-separating underscores, an exponent,
+/// `0x`/`0o`/`0b` integers, `NaN`, and `Infinity` or `inf`.
 ///
 /// # Errors
 /// Returns [`NumericError::InvalidSyntax`] or [`NumericError::Overflow`].
 pub(crate) fn parse_numeric(input: &str) -> Result<Numeric, NumericError> {
-    Numeric::parse_output(input.trim()).map_err(|err| match err {
+    parse::numeric_in(input).map_err(|err| match err {
         NumericParseError::InvalidSyntax => NumericError::InvalidSyntax { input: input.to_owned() },
         NumericParseError::Overflow => NumericError::Overflow,
     })
