@@ -291,14 +291,19 @@ impl Lowerer<'_> {
     }
 }
 
-// PostgreSQL folds a minus sign applied to an integer constant into the constant, so
-// `(-1)::numeric` casts the integer -1.
-fn negated_integer(expr: &ScalarExpression) -> Option<Literal> {
+// PostgreSQL folds unary minus chains applied to an integer constant into the constant, so
+// `(-1)::numeric` and `(-(-1))::numeric` cast the folded integer.
+fn negated_integer(mut expr: &ScalarExpression) -> Option<Literal> {
+    let mut negate = true;
+    while let ScalarExpression::Unary { op: UnaryOp::Neg, expr: inner } = expr {
+        negate = !negate;
+        expr = inner;
+    }
     let ScalarExpression::Literal(Literal::Int(value)) = expr else {
         return None;
     };
-    let negated = i128::from(*value).checked_neg()?;
-    Some(Literal::Numeric(Numeric::from_i128(negated)))
+    let signed = if negate { i128::from(*value).checked_neg()? } else { i128::from(*value) };
+    Some(Literal::Numeric(Numeric::from_i128(signed)))
 }
 
 pub(super) fn range_type_of(data_type: &DataType) -> Option<RangeType> {

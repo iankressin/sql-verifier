@@ -50,7 +50,6 @@ struct Group {
     len: u32,
 }
 
-/// Exact non-negative integer in little-endian base-10^9 limbs with no zero top limb.
 #[derive(Debug, Default)]
 struct DecimalLimbs {
     limbs: Vec<u64>,

@@ -3,8 +3,8 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, ColumnRef, Literal, OutputSchema, RelationName, ScalarExpression,
-    SchemaName, TableQualifier, UnaryOp,
+    BinaryOp, ColumnName, ColumnRef, Literal, Numeric, OutputSchema, RelationName,
+    ScalarExpression, SchemaName, TableQualifier, UnaryOp,
 };
 
 use crate::numeric::parse_numeric;
@@ -95,11 +95,24 @@ impl Lowerer<'_> {
         }
         let op = self.lower_unary_op(op, span)?;
         let lowered = self.lower_expr(inner, cx)?;
-        // PostgreSQL folds a minus sign applied to a numeric constant into the constant.
-        if op == UnaryOp::Neg
-            && let ScalarExpression::Literal(Literal::Numeric(value)) = &lowered
-        {
-            return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
+        // PostgreSQL folds a minus sign applied to a numeric constant (or -i64::MIN, which
+        // overflows bigint into numeric) into the constant.
+        if op == UnaryOp::Neg {
+            match &lowered {
+                ScalarExpression::Literal(Literal::Numeric(value)) => {
+                    return Ok(ScalarExpression::Literal(Literal::Numeric(value.negate())));
+                }
+                ScalarExpression::Literal(Literal::Int(i64::MIN)) => {
+                    let positive = -i128::from(i64::MIN);
+                    return Ok(ScalarExpression::Literal(Literal::Numeric(Numeric::from_i128(
+                        positive,
+                    ))));
+                }
+                ScalarExpression::Literal(_)
+                | ScalarExpression::Column(_)
+                | ScalarExpression::Unary { .. }
+                | ScalarExpression::Binary { .. } => {}
+            }
         }
         Ok(unary(op, lowered))
     }
@@ -297,5 +310,6 @@ fn is_min_i64_negation(op: UnaryOperator, inner: &Expr) -> bool {
     else {
         return false;
     };
-    op == UnaryOperator::Minus && raw.replace('_', "") == "9223372036854775808"
+    op == UnaryOperator::Minus
+        && raw.replace('_', "").trim_start_matches('0') == "9223372036854775808"
 }

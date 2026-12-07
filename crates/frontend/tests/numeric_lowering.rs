@@ -440,5 +440,9 @@ fn parses_scientific_underscored_and_inf_numeric_literals() {
         ("fee = '1_000.5'::numeric", "fee = NUMERIC '1000.5'"),
         ("fee = ' inf '::numeric", "fee = NUMERIC 'Infinity'"),
         ("fee = '0x1F'::numeric", "fee = NUMERIC '31'"),
+        ("id = -09223372036854775808", "id = -9223372036854775808"),
+        ("fee = -(-9223372036854775808)", "fee = NUMERIC '9223372036854775808'"),
+        ("fee = (- -1)::numeric", "fee = NUMERIC '1'"),
+        ("fee = (-(-1))::numeric", "fee = NUMERIC '1'"),
     ]);
 }
