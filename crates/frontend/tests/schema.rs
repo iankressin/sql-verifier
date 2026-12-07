@@ -126,7 +126,83 @@ columns = [{ name = "at", type = "timestamp_tz" }]
 "#;
     assert_toml_parse_error_with_span(
         schema,
-        "unknown variant `timestamp_tz`, expected one of `int`, `bool`, `text`, `date`, `timestamp`, `timestamptz`, `numeric`",
+        "unknown variant `timestamp_tz`, expected one of `int`, `bool`, `text`, `date`, `timestamp`, `timestamptz`, `numeric`, `opaque`",
+    );
+}
+
+const OPAQUE_SCHEMA_TOML: &str = r#"
+[[tables]]
+name = "accounts"
+columns = [
+  { name = "id", type = "opaque", nullable = false },
+  { name = "tags", type = "opaque" },
+]
+
+[[tables]]
+name = "sessions"
+columns = [{ name = "account_id", type = "opaque" }]
+
+[[axioms]]
+kind = "unique"
+table = "accounts"
+columns = ["id"]
+
+[[axioms]]
+kind = "not_null"
+table = "accounts"
+column = "tags"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "sessions"
+child_column = "account_id"
+parent_table = "accounts"
+parent_column = "id"
+"#;
+
+#[test]
+fn parses_opaque_columns_with_unique_not_null_and_foreign_key_axioms() {
+    let actual = parse_schema_toml(OPAQUE_SCHEMA_TOML).expect("opaque schema should parse");
+    let expected_catalog = Catalog {
+        tables: BTreeMap::from([
+            table(
+                "accounts",
+                vec![col("id", SqlType::Opaque, false), col("tags", SqlType::Opaque, true)],
+            ),
+            table("sessions", vec![col("account_id", SqlType::Opaque, true)]),
+        ]),
+    };
+    assert_eq!(actual.catalog(), &expected_catalog);
+    assert_eq!(actual.axioms().len(), 3);
+}
+
+#[test]
+fn rejects_opaque_with_modifiers_or_other_spellings_as_unknown_variants() {
+    for ty in ["opaque(10)", "OPAQUE", "opaque ", "uuid"] {
+        let input = numeric_column_schema(ty);
+        let err = parse_schema_toml(&input).expect_err("unknown column type");
+        let message = err.to_string();
+        assert!(message.contains(&format!("unknown variant `{ty}`")), "{message}");
+        assert!(message.contains("`numeric`, `opaque`"), "{message}");
+        assert_eq!(span_text(&input, &err), format!("\"{ty}\""), "`{ty}`");
+    }
+}
+
+#[test]
+fn rejects_foreign_key_between_opaque_and_text_columns() {
+    let input = OPAQUE_SCHEMA_TOML.replace(
+        "columns = [{ name = \"account_id\", type = \"opaque\" }]",
+        "columns = [{ name = \"account_id\", type = \"text\" }]",
+    );
+    assert_eq!(
+        parse_schema_toml(&input),
+        Err(FrontendError::Ir {
+            source: IrError::ForeignKeyTypeMismatch {
+                child: SqlType::Text,
+                parent: SqlType::Opaque,
+            },
+            span: None,
+        })
     );
 }
 
