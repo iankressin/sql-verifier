@@ -29,20 +29,20 @@ PostgreSQL 16 behaviour this ADR relies on, checked against `postgres:16`:
   represents each merged output column of an `INNER` or `LEFT` `JOIN USING` directly as the left
   input's column (`l.c`), rather than `COALESCE(l.c, r.c)`. For `INNER`, every surviving row
   satisfies `l.c = r.c`; for `LEFT`, the left input is never `NULL`-padded, and when `l.c` is
-  `NULL`, no right row matches so `r.c` is `NULL` as well. When an `INNER JOIN` widens the left
-  operand to the right operand's type (such as `integer` joined to `bigint`), PostgreSQL binds the
-  merged column to `r.c` instead. Only `RIGHT` and `FULL` joins require the right column or
-  `COALESCE` for same-typed keys.
+  `NULL`, no right row matches so `r.c` is `NULL` as well. When `l.c` is narrower than `r.c` (such
+  as `integer` joined to `bigint`), PostgreSQL binds the merged column to `r.c` for an `INNER JOIN`
+  and promotes it to a cast expression `(l.c)::bigint` for a `LEFT JOIN`. Only `RIGHT` and `FULL`
+  joins require the right column or `COALESCE` for equal-width keys.
 * Output column visibility and `SELECT *` column order are defined recursively on the `FROM` join
   tree: `L JOIN R USING (c_1, ..., c_k)` emits `c_1, ..., c_k` first in the order listed in
   `USING`, then `L`'s remaining visible columns in `L`'s order, then `R`'s remaining visible
   columns in `R`'s order. Chaining `(a JOIN d USING (x)) JOIN c USING (y, z)` therefore outputs
   `y, z, x, ...`.
-* Unqualified references to `c` resolve to the merged column (`l.c` for equal-width `INNER` and
-  all `LEFT` joins, or `r.c` for a mixed-width `INNER JOIN` where `l.c` widens to `r.c`) across
-  `SELECT`, `WHERE`, `GROUP BY`, aggregate arguments, casts, ranges, `BETWEEN`, and subsequent `ON`
-  clauses, unless a later `ON` join introduces another column named `c` (making unqualified `c`
-  ambiguous again).
+* Unqualified references to `c` resolve to the merged column (`l.c` when both sides have equal
+  width, `r.c` on a mixed-width `INNER JOIN` where `l.c` widens to `r.c`, or the widened cast on a
+  mixed-width `LEFT JOIN`) across `SELECT`, `WHERE`, `GROUP BY`, aggregate arguments, casts,
+  ranges, `BETWEEN`, and subsequent `ON` clauses, unless a later `ON` join introduces another
+  column named `c` (making unqualified `c` ambiguous again).
 * Qualified references (`l.c`, `r.c`, `l.*`, `r.*`) stay bound to their original tables or CTEs in
   original schema order. On a `LEFT JOIN`, `r.c` is `NULL` on unmatched rows while unqualified `c`
   and `l.c` retain the left value, preserving anti-join filters such as `WHERE p.order_id IS NULL`.
@@ -54,9 +54,10 @@ PostgreSQL 16 behaviour this ADR relies on, checked against `postgres:16`:
 * In `GROUP BY` on equal-width same-typed `INNER` or `LEFT` `USING`, the merged column `c` (and
   `j.c`) is interchangeable with `l.c` (`SELECT l.c, COUNT(*) ... GROUP BY c` and
   `SELECT c, COUNT(*) ... GROUP BY l.c` both succeed), while `r.c` is distinct and rejected as
-  ungrouped when only `c` is grouped. On a mixed-width `INNER JOIN` where `l.c` widens to `r.c`
-  (for example `integer` joined to `bigint`), PostgreSQL instead treats `c` as interchangeable with
-  `r.c`.
+  ungrouped when only `c` is grouped. When `l.c` widens to `r.c` (for example `integer` joined to
+  `bigint`), PostgreSQL treats `c` as interchangeable with `r.c` on `INNER JOIN` (rejecting bare
+  `l.c`) and wraps `l.c` in a cast on `LEFT JOIN` (rejecting both bare `l.c` and bare `r.c` when
+  only `c` is grouped).
 * Validation: each `USING` entry must be a bare column identifier (not qualified), no column name
   may repeat in one `USING` clause, each column must exist on both sides, and each column must
   appear at most once in the left (or right) input's visible columns. Consequently,
@@ -155,13 +156,16 @@ Wildcard expansion reads `FromScope` directly:
   columns in order, preserving full schema order for `a.*`/`b.*` and `USING` order for `j.*`.
 
 Because `c` and `j.c` rewrite to `l.c`, `GROUP BY` accepts interchangeable `c`, `l.c`, and `j.c`
-while rejecting `r.c` as ungrouped. This matches PostgreSQL 16 for equal-width keys and for all
-`LEFT JOIN`s. Because `SqlType::Int` does not distinguish `smallint`, `integer`, and `bigint`
-widths, a mixed-width `INNER JOIN` where `l.c` is narrower than `r.c` (such as `integer` joined to
-`bigint`) diverges conservatively on `GROUP BY`: PostgreSQL accepts `SELECT r.c, COUNT(*) ... GROUP
-BY c` (binding the merged column to `r.c`), whereas sqlws rejects `r.c` as ungrouped with exit 2
-(and accepts `SELECT l.c, COUNT(*) ... GROUP BY c`, which is still sound because `l.c = r.c` on
-every surviving row). Repeating both `c` and `l.c` in the same `GROUP BY` clause fails with
+while rejecting `r.c` as ungrouped. This matches PostgreSQL 16 whenever both sides share the same
+PostgreSQL type and width (and when `l.c` is already at least as wide as `r.c`). Because
+`SqlType::Int` does not distinguish `smallint`, `integer`, and `bigint` widths, mixed-width joins
+where `l.c` is narrower than `r.c` (such as `integer` joined to `bigint`) diverge on `GROUP BY`:
+for `INNER JOIN`, PostgreSQL binds `c` to `r.c` (accepting `SELECT r.c ... GROUP BY c` and
+rejecting `SELECT l.c ... GROUP BY c`), whereas sqlws rejects `r.c` as ungrouped and accepts
+`l.c`; for `LEFT JOIN`, PostgreSQL promotes `c` to `(l.c)::bigint` (rejecting `SELECT l.c ...
+GROUP BY c` as ungrouped), whereas sqlws accepts `l.c`. In both cases the value of `l.c` equals
+the merged column on every surviving row, so verified laws remain sound even where `GROUP BY`
+acceptance differs. Repeating both `c` and `l.c` in the same `GROUP BY` clause fails with
 `IrError::DuplicateColumnName`, matching sqlws's existing rejection of duplicate group keys such as
 `GROUP BY l.c, l.c`.
 
