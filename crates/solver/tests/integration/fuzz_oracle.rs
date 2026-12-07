@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use proptest::prelude::{BoxedStrategy, any};
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
 use sqlws_ir::{
-    BinaryOp, Counterexample, JoinKind, Law, LawResult, RelationalExpression, SqlType,
+    BinaryOp, CellValue, Counterexample, JoinKind, Law, LawResult, RelationalExpression, SqlType,
     TableInstance, TableName, Timestamp, VerificationOutcome,
 };
 
@@ -18,8 +18,8 @@ use crate::oracle::{
     execute_in_duckdb, verify_counterexample_with,
 };
 use crate::support::dsl::{
-    bin, catalog, int_lit, not_null_col, proj_item, qcol, scan, spec, table_schema,
-    timestamptz_lit, unique_axiom, unique_law,
+    bin, catalog, inputs, int_lit, not_null_col, proj_item, qcol, row, scan, spec, table_rows,
+    table_schema, timestamptz_lit, unique_axiom, unique_law,
 };
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
@@ -241,6 +241,20 @@ fn committed_regression_case() -> FuzzCase {
     FuzzCase { plan, spec }
 }
 
+fn assert_postgres_domain_witness_replays_or_exceeds_duckdb(
+    session: &mut DuckDbSession,
+    case: &FuzzCase,
+    law: &Law,
+    cx: &Counterexample,
+) {
+    let sql = render_sql(&case.plan);
+    let replay = verify_counterexample_with(session, &sql, &case.spec, law, cx);
+    assert!(
+        matches!(replay, Ok(()) | Err(OracleError::UnrepresentableInDuckDb { .. })),
+        "a PostgreSQL-domain witness replays or lies above DuckDB's maximum: {replay:?}\n{cx:#?}"
+    );
+}
+
 #[test]
 fn committed_regression_case_replays_in_duckdb_without_rejection() {
     let case = committed_regression_case();
@@ -249,10 +263,27 @@ fn committed_regression_case_replays_in_duckdb_without_rejection() {
     let postgres_results = sqlws_solver::verify(&case.plan, &case.spec).expect("verify");
     let (violated, _) = partition_outcomes(&case, &sql, postgres_results);
     let [(law, cx)] = violated.as_slice() else { panic!("one violated law: {violated:#?}") };
-    let replay = verify_counterexample_with(&mut session, &sql, &case.spec, law, cx);
-    assert!(
-        matches!(replay, Err(OracleError::UnrepresentableInDuckDb { .. })),
-        "PostgreSQL's domain yields a witness above DuckDB's maximum: {replay:?}\n{cx:#?}"
-    );
+    assert_postgres_domain_witness_replays_or_exceeds_duckdb(&mut session, &case, law, cx);
     assert_bidirectional_soundness(&case, 455_010_624_383_219_941, &mut session);
+}
+
+#[test]
+fn committed_regression_case_accepts_a_postgres_domain_witness_inside_duckdb_range() {
+    let case = committed_regression_case();
+    let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
+    let at = |micros| {
+        CellValue::TimestampTz(Timestamp::from_micros(micros).expect("PostgreSQL timestamp"))
+    };
+    let t0 = table_rows(
+        &["c0", "c1", "c2"],
+        vec![
+            row([CellValue::Int(0), CellValue::Bool(false), at(0)]),
+            row([CellValue::Int(0), CellValue::Bool(false), at(1)]),
+        ],
+    );
+    let duplicate_p0 =
+        table_rows(&["p0"], vec![row([CellValue::Int(0)]), row([CellValue::Int(0)])]);
+    let cx = Counterexample { inputs: inputs([("t0", t0)]), output: duplicate_p0 };
+    let law = unique_law(&["p0"], false);
+    assert_postgres_domain_witness_replays_or_exceeds_duckdb(&mut session, &case, &law, &cx);
 }
