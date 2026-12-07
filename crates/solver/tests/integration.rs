@@ -16,3 +16,5 @@ mod oracle_tests;
 mod support;
 #[path = "integration/temporal.rs"]
 mod temporal;
+#[path = "integration/typed_null.rs"]
+mod typed_null;
