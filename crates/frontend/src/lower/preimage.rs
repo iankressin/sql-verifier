@@ -9,8 +9,11 @@ use crate::temporal::{SessionSettings, TemporalError, ZoneRules};
 use super::compare::ComparisonOp;
 use super::temporal::{TemporalType, TemporalValue};
 
-const TRANSITION_SEARCH_RADIUS: i64 = 3 * MICROS_PER_DAY;
-const DATE_WINDOW_RADIUS: i64 = 2 * MICROS_PER_DAY;
+// PostgreSQL converts a local time to an instant at most the zone's largest UTC offset away
+// from it, so only local times within that offset of the instant can compare either way; and a
+// transition only changes how it reads local times within that offset of the transition or one
+// day after it.
+const TRANSITION_SEARCH_RADIUS: i64 = 2 * ZoneRules::MAX_NAMED_OFFSET_MICROS + MICROS_PER_DAY;
 
 /// The values of a `date` or `timestamp` column `c` for which `PostgreSQL` finds
 /// `c::timestamptz OP instant` true, as maximal intervals of one integer line on which every
@@ -283,10 +286,10 @@ fn merge(mut intervals: Vec<Interval>) -> Vec<Interval> {
     merged
 }
 
-// PostgreSQL converts every finite value to an instant within a day of its wall-clock reading
-// (UTC offsets stay within 16 hours), so a column value more than a day below the instant
-// converts to something smaller and one more than a day above it to something larger; only the
-// few dates in between need converting one by one.
+// PostgreSQL converts a date to an instant at most the zone's largest UTC offset away from its
+// local midnight, so a date whose midnight lies more than that offset below the instant converts
+// to something smaller and one more than that offset above it to something larger; only the few
+// dates in between need converting one by one.
 fn date_preimage(
     op: ComparisonOp,
     instant: Timestamp,
@@ -319,10 +322,8 @@ fn date_preimage(
 fn date_window(instant: i64) -> (i64, i64) {
     let (min, max) = Domain { ty: TemporalType::Date }.finite_bounds();
     let day_of = |micros: i64| micros.div_euclid(MICROS_PER_DAY).clamp(min, max);
-    (
-        day_of(instant.saturating_sub(DATE_WINDOW_RADIUS)),
-        day_of(instant.saturating_add(DATE_WINDOW_RADIUS)),
-    )
+    let radius = ZoneRules::MAX_NAMED_OFFSET_MICROS;
+    (day_of(instant.saturating_sub(radius)), day_of(instant.saturating_add(radius)))
 }
 
 fn timestamp_preimage(
@@ -336,7 +337,7 @@ fn timestamp_preimage(
     }
     let domain = Domain { ty: TemporalType::Timestamp };
     let mut intervals = Vec::new();
-    for piece in pieces(rules, &breakpoints)? {
+    for piece in pieces(rules, &breakpoints, instant) {
         intervals.extend(piece.solutions(op, instant).into_iter().flatten());
     }
     if op.holds(Ordering::Less) {
@@ -371,20 +372,16 @@ fn local_breakpoints(rules: &ZoneRules, instant: i64) -> Result<BTreeSet<i64>, T
     Ok(breakpoints)
 }
 
-fn pieces(rules: &ZoneRules, breakpoints: &BTreeSet<i64>) -> Result<Vec<Piece>, TemporalError> {
+/// The pieces between breakpoints, each with the offset its local times nearest `instant` are
+/// read with: only those can compare differently under another offset.
+fn pieces(rules: &ZoneRules, breakpoints: &BTreeSet<i64>, instant: i64) -> Vec<Piece> {
     let starts = std::iter::once(Timestamp::MIN.micros()).chain(breakpoints.iter().copied());
     let ends = breakpoints.iter().copied().chain(std::iter::once(Timestamp::MAX.micros() + 1));
-    let mut pieces = Vec::new();
-    for (index, (start, end)) in starts.zip(ends).enumerate() {
-        let probe = if index == 0 { end - 1 } else { start };
-        let offset = probe - local_instant(rules, probe)?;
-        pieces.push(Piece { start, end, offset });
-    }
-    Ok(pieces)
-}
-
-fn local_instant(rules: &ZoneRules, local: i64) -> Result<i64, TemporalError> {
-    rules.local_to_instant(timestamp_at(local)).map(Timestamp::micros)
+    let piece = |(start, end): (i64, i64)| {
+        let probe = instant.max(start).min(end - 1);
+        Piece { start, end, offset: rules.offset_of_local(probe).micros_east() }
+    };
+    starts.zip(ends).map(piece).collect()
 }
 
 impl Piece {
@@ -446,6 +443,8 @@ mod tests {
     ];
     const MICROS_PER_MINUTE: i64 = 60 * MICROS_PER_SECOND;
     const MICROS_PER_HOUR: i64 = 60 * MICROS_PER_MINUTE;
+    const LARGE_OFFSET_DAYLIGHT_ZONES: [&str; 3] =
+        ["AAA24:59BBB-24:59", "AAA-24:59BBB24:59", "AAA-23:59BBB"];
     const FIXED_POSIX_ZONES: [&str; 4] = ["UTC+167", "UTC-167", "UTC+167:59:60", "UTC+05"];
 
     fn session(zone: &str) -> SessionSettings {
@@ -629,6 +628,9 @@ mod tests {
         assert_timestamp_preimages("Europe/Moscow", utc(2011, 3, 1), utc(2011, 4, 1));
         assert_timestamp_preimages("Europe/Moscow", utc(2014, 10, 1), utc(2014, 11, 1));
         assert_timestamp_preimages("Asia/Kathmandu", utc(1985, 1, 1), utc(1987, 1, 1));
+        for zone in LARGE_OFFSET_DAYLIGHT_ZONES {
+            assert_timestamp_preimages(zone, utc(2026, 1, 1), utc(2027, 1, 1));
+        }
     }
 
     #[test]
@@ -638,6 +640,9 @@ mod tests {
         assert_date_preimages("Pacific/Apia", utc(2011, 9, 1), utc(2012, 1, 1));
         assert_date_preimages("America/New_York", utc(2026, 1, 1), utc(2027, 1, 1));
         assert_date_preimages("America/Havana", utc(2026, 1, 1), utc(2027, 1, 1));
+        for zone in LARGE_OFFSET_DAYLIGHT_ZONES {
+            assert_date_preimages(zone, utc(2026, 1, 1), utc(2027, 1, 1));
+        }
     }
 
     #[test]

@@ -32,6 +32,11 @@ pub(crate) enum ZoneRules {
 }
 
 impl ZoneRules {
+    /// The largest UTC offset, east or west, in microseconds, that `Named` rules take: `jiff`
+    /// bounds every offset of its zones by 25:59:59.
+    pub(crate) const MAX_NAMED_OFFSET_MICROS: i64 =
+        jiff::tz::Offset::MAX.seconds() as i64 * MICROS_PER_SECOND;
+
     /// Resolves a zone name as `PostgreSQL`'s `pg_tzset` does: a name from the bundled database
     /// (case-insensitively), else a POSIX `TZ` specification such as `UTC+05` (five hours WEST
     /// of UTC) or `EST5EDT`.
@@ -94,7 +99,7 @@ impl ZoneRules {
 
     /// The UTC offset `PostgreSQL` reads a local wall-clock time (microseconds since
     /// 2000-01-01 on the local clock) with.
-    pub(super) fn offset_of_local(&self, local_micros: i64) -> UtcOffset {
+    pub(crate) fn offset_of_local(&self, local_micros: i64) -> UtcOffset {
         match self {
             Self::Fixed(offset) => *offset,
             Self::Named(zone) => named_offset_of_local(zone, unix_seconds(local_micros)),

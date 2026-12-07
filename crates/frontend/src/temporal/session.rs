@@ -52,7 +52,7 @@ impl UtcOffset {
         self.seconds_east
     }
 
-    pub(super) const fn micros_east(self) -> i64 {
+    pub(crate) const fn micros_east(self) -> i64 {
         self.seconds_east as i64 * MICROS_PER_SECOND
     }
 }
