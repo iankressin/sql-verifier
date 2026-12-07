@@ -275,4 +275,16 @@ mod tests {
         let overflow = kathmandu.instant_to_local(Timestamp::MAX);
         assert!(matches!(overflow, Err(TemporalError::OutOfRange { ty: SqlType::Timestamp, .. })));
     }
+
+    #[test]
+    fn infinities_convert_to_themselves_in_every_zone() {
+        let zones = ["America/New_York", "EST5EDT", "UTC+167"].map(ZoneRules::named);
+        let fixed = ZoneRules::Fixed(UtcOffset::from_seconds_east(-36_000));
+        for rules in zones.into_iter().map(Option::unwrap).chain([fixed]) {
+            for infinity in [Timestamp::INFINITY, Timestamp::NEG_INFINITY] {
+                assert_eq!(rules.local_to_instant(infinity), Ok(infinity), "{rules:?}");
+                assert_eq!(rules.instant_to_local(infinity), Ok(infinity), "{rules:?}");
+            }
+        }
+    }
 }
