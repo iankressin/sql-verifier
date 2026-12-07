@@ -696,10 +696,10 @@ PASS  not_null(b)  [proven up to 3 rows/table]
     fn write_miette_report_is_deterministic_without_ansi_escapes() {
         let sql = "-- @bogus\nSELECT 1;";
         let err = CliError::Frontend {
-            error: FrontendError::UnknownDirective {
+            error: Box::new(FrontendError::UnknownDirective {
                 name: String::from("bogus"),
                 span: TextSpan { offset: 3, len: 6 },
-            },
+            }),
             source: SourceFile {
                 display_path: String::from("queries/bad.sql"),
                 text: String::from(sql),
@@ -720,7 +720,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         assert!(!rendered.ends_with("\n\n"));
 
         let unspanned = CliError::Frontend {
-            error: FrontendError::EmptyQuery,
+            error: Box::new(FrontendError::EmptyQuery),
             source: SourceFile {
                 display_path: String::from("queries/empty.sql"),
                 text: String::new(),
@@ -737,7 +737,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         assert!(!unspanned_rendered.ends_with("\n\n"));
 
         let schema_err = CliError::Frontend {
-            error: FrontendError::EmptyCatalog,
+            error: Box::new(FrontendError::EmptyCatalog),
             source: SourceFile {
                 display_path: String::from("schemas/empty.toml"),
                 text: String::new(),
