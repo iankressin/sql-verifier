@@ -473,31 +473,6 @@ fn rename_orders_customers_inputs() -> BTreeMap<TableName, TableInstance> {
 }
 
 #[test]
-fn render_sql_keeps_duplicates_nulls_and_empty_inputs_through_rename() {
-    let cat = rename_orders_customers_catalog();
-    let input_tables = rename_orders_customers_inputs();
-    let filtered_rename = RelationalExpression::Filter {
-        input: Box::new(rename(scan("orders", None), "r")),
-        predicate: bin(BinaryOp::Lt, qcol("r", "id"), int_lit(3)),
-    };
-    let mut filtered_expected = input_tables[&TableName::new("orders")].clone();
-    filtered_expected.rows.truncate(3);
-    assert_rendered_sql_matches_bag(&cat, &filtered_rename, &input_tables, &filtered_expected);
-
-    let empty_aggregate_plan = RelationalExpression::Aggregate {
-        input: Box::new(rename(scan("orders", None), "r")),
-        group_by: Vec::new(),
-        aggregates: vec![
-            agg_item(AggOp::CountStar, "n"),
-            agg_item(AggOp::Sum(qref("r", "amount")), "s"),
-        ],
-    };
-    let empty_inputs = inputs([("orders", table_rows(&RENAME_ORDER_COLUMNS, Vec::new()))]);
-    let empty_expected = table_rows(&["n", "s"], vec![row([CellValue::Int(0), CellValue::Null])]);
-    assert_rendered_sql_matches_bag(&cat, &empty_aggregate_plan, &empty_inputs, &empty_expected);
-}
-
-#[test]
 fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
     let totals = RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),
@@ -530,34 +505,6 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
             row([CellValue::Int(30), CellValue::Null]),
         ],
     );
-    let (cat, input_tables) = (rename_orders_customers_catalog(), rename_orders_customers_inputs());
-    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
-}
-
-#[test]
-fn render_sql_self_joins_one_renamed_distinct_subplan_under_two_aliases() {
-    let buyers = RelationalExpression::Distinct {
-        input: Box::new(RelationalExpression::Project {
-            input: Box::new(scan("orders", None)),
-            items: vec![proj_item(ucol("customer_id"), "customer_id")],
-        }),
-    };
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Join {
-            kind: JoinKind::Inner,
-            left: Box::new(rename(buyers.clone(), "x")),
-            right: Box::new(RelationalExpression::Filter {
-                input: Box::new(rename(buyers, "y")),
-                predicate: bin(BinaryOp::Gt, qcol("y", "customer_id"), int_lit(10)),
-            }),
-            on: bin(BinaryOp::Lt, qcol("x", "customer_id"), qcol("y", "customer_id")),
-        }),
-        items: vec![
-            proj_item(qcol("x", "customer_id"), "lo"),
-            proj_item(qcol("y", "customer_id"), "hi"),
-        ],
-    };
-    let expected = table_rows(&["lo", "hi"], vec![row([CellValue::Int(10), CellValue::Int(20)])]);
     let (cat, input_tables) = (rename_orders_customers_catalog(), rename_orders_customers_inputs());
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
 }

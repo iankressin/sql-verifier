@@ -5,14 +5,14 @@ use sqlparser::ast::{
     TableWithJoins, With,
 };
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{ColumnName, IrError, JoinKind, RelationalExpression, TableName};
+use sqlws_ir::{IrError, JoinKind, RelationalExpression, TableName};
 
 use super::{Lowerer, Result, normalize_ident};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TableScope {
     pub(super) scope_name: TableName,
-    pub(super) table: TableName,
+    pub(super) relation: RelationalExpression,
 }
 
 impl Lowerer<'_> {
@@ -38,14 +38,6 @@ impl Lowerer<'_> {
             scope.ctes.insert(name, scope.lower_query(query)?);
         }
         Ok(scope)
-    }
-
-    pub(super) fn scope_columns(&self, table: &TableName) -> Option<Vec<ColumnName>> {
-        if let Some(cte) = self.ctes.get(table) {
-            return Some(cte.output_schema.columns.iter().map(|col| col.name.clone()).collect());
-        }
-        let schema = self.catalog.table(table)?;
-        Some(schema.columns.iter().map(|col| col.name.clone()).collect())
     }
 
     pub(super) fn lower_from(
@@ -165,9 +157,9 @@ impl Lowerer<'_> {
                 input: Box::new(cte.plan.clone()),
                 alias: scope_name.clone(),
             },
-            None => RelationalExpression::Scan { table: table.clone(), alias: alias_name },
+            None => RelationalExpression::Scan { table, alias: alias_name },
         };
-        Ok((plan, TableScope { scope_name, table }, scope_span))
+        Ok((plan.clone(), TableScope { scope_name, relation: plan }, scope_span))
     }
 
     fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(TableName, Span)> {

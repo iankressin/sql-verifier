@@ -357,12 +357,11 @@ impl Lowerer<'_> {
         };
         let mut items = Vec::new();
         for table in target_tables {
-            let Some(columns) = self.scope_columns(&table.table) else {
-                return Err(self.ir_error(IrError::UnknownTable(table.table.clone()), span));
-            };
-            items.extend(columns.into_iter().map(|column| {
-                let col_ref = ColumnRef::qualified(table.scope_name.clone(), column.clone());
-                ProjectionItem { expr: ScalarExpression::Column(col_ref), alias: column }
+            let schema = validate_plan(self.catalog, &table.relation)
+                .map_err(|source| self.ir_error(source, span))?;
+            items.extend(schema.columns.into_iter().map(|column| {
+                let col_ref = ColumnRef::qualified(table.scope_name.clone(), column.name.clone());
+                ProjectionItem { expr: ScalarExpression::Column(col_ref), alias: column.name }
             }));
         }
         Ok(items)

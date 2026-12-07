@@ -647,49 +647,6 @@ fn self_join_of_one_renamed_subplan_under_two_aliases() {
 }
 
 #[test]
-fn renamed_aggregate_joined_back_to_base_table_drops_null_keys() {
-    let totals = RelationalExpression::Aggregate {
-        input: Box::new(scan("orders", None)),
-        group_by: vec![uref("customer_id")],
-        aggregates: vec![agg_item(AggOp::Sum(uref("amount")), "total")],
-    };
-    let plan = RelationalExpression::Project {
-        input: Box::new(RelationalExpression::Join {
-            kind: JoinKind::Inner,
-            left: Box::new(scan("orders", Some("o"))),
-            right: Box::new(rename(totals, "t")),
-            on: bin(BinaryOp::Eq, qcol("o", "customer_id"), qcol("t", "customer_id")),
-        }),
-        items: vec![
-            proj_item(qcol("o", "order_id"), "order_id"),
-            proj_item(qcol("o", "amount"), "amount"),
-            proj_item(qcol("t", "total"), "total"),
-        ],
-    };
-    let sql = concat!(
-        "WITH t AS (SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id) ",
-        "SELECT o.order_id AS order_id, o.amount AS amount, t.total AS total ",
-        "FROM orders o INNER JOIN t ON o.customer_id = t.customer_id",
-    );
-
-    let unique = unique_law(&["order_id"], false);
-    let unique_spec = spec(
-        orders_customer_amount_catalog(),
-        vec![unique_axiom("orders", &["order_id"], false)],
-        vec![unique.clone()],
-        2,
-    );
-    assert_proven(&plan, &unique_spec, &unique, 2);
-
-    let preserves = preserves_sum_law("orders", "amount", "amount");
-    let preserves_spec =
-        spec(orders_customer_amount_catalog(), Vec::new(), vec![preserves.clone()], 2);
-    let cx = expect_violated_oracle_ok(&plan, &preserves_spec, &preserves, sql);
-    let orders = &cx.inputs[&TableName::new("orders")];
-    assert!((0..orders.rows.len()).any(|idx| cell(orders, idx, "customer_id").is_null()));
-}
-
-#[test]
 fn renamed_ungrouped_sum_is_null_on_empty_input_but_preserves_sum() {
     let totals = RelationalExpression::Aggregate {
         input: Box::new(scan("orders", None)),

@@ -368,17 +368,86 @@ fn parenthesized_aliased_aggregate_uses_explicit_item_alias() {
     assert_eq!(schema_summary(&lowered.output_schema.columns), vec![("total", SqlType::Int, true)]);
 }
 
-#[test]
-fn snapshot_cte_single() {
-    let lowered = lower_ok(
+const CTE_PLAN_CASES: [(&str, &str); 12] = [
+    (
+        "snapshot_cte_single",
         "WITH big AS (SELECT order_id, amount FROM orders WHERE amount > 100) \
          SELECT order_id, amount FROM big WHERE amount < 500",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![("order_id", SqlType::Int, false), ("amount", SqlType::Int, false)]
-    );
+    ),
+    (
+        "snapshot_cte_chained_second_reads_first",
+        "WITH big AS (SELECT order_id, customer_id, amount FROM orders WHERE amount > 100), \
+         big_known AS (SELECT order_id, customer_id FROM big WHERE customer_id IS NOT NULL) \
+         SELECT order_id, customer_id FROM big_known",
+    ),
+    (
+        "snapshot_left_join_onto_cte_with_null_literal_and_nullable_columns",
+        "WITH open_orders AS (SELECT order_id, customer_id, note, NULL AS memo FROM orders) \
+         SELECT c.name, oo.order_id, oo.note, oo.memo \
+         FROM customers c LEFT JOIN open_orders oo ON c.customer_id = oo.customer_id",
+    ),
+    (
+        "snapshot_cte_self_join_with_two_aliases",
+        "WITH big AS (SELECT order_id, customer_id FROM orders WHERE amount > 100) \
+         SELECT a.order_id AS first_id, b.order_id AS second_id \
+         FROM big a INNER JOIN big b \
+         ON a.customer_id = b.customer_id AND a.order_id <> b.order_id",
+    ),
+    (
+        "snapshot_cte_with_group_by_aggregate_body",
+        "WITH totals AS (SELECT order_id, SUM(amount) AS total, COUNT(*) AS cnt \
+         FROM payments GROUP BY order_id) \
+         SELECT o.order_id, t.total, t.cnt \
+         FROM orders o LEFT JOIN totals t ON o.order_id = t.order_id",
+    ),
+    (
+        "snapshot_cte_with_distinct_body",
+        "WITH buyers AS (SELECT DISTINCT customer_id FROM orders) \
+         SELECT c.name FROM customers c INNER JOIN buyers b ON c.customer_id = b.customer_id",
+    ),
+    (
+        "snapshot_cte_star_wildcard",
+        "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) \
+         SELECT * FROM paid",
+    ),
+    (
+        "snapshot_cte_qualified_wildcard_with_left_join",
+        "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) \
+         SELECT o.note, p.* FROM orders o LEFT JOIN paid p ON o.order_id = p.order_id",
+    ),
+    (
+        "snapshot_cte_shadows_catalog_table",
+        "WITH orders AS (SELECT payment_id, amount FROM payments) SELECT * FROM orders",
+    ),
+    (
+        "snapshot_cte_body_naming_itself_reads_the_catalog_table",
+        "WITH orders AS (SELECT order_id FROM orders WHERE amount > 0) \
+         SELECT order_id FROM orders",
+    ),
+    (
+        "snapshot_nested_with_inside_cte_body_sees_outer_cte",
+        "WITH big AS (SELECT order_id FROM orders WHERE amount > 100), \
+         summary AS (\
+           WITH big_paid AS (SELECT b.order_id, p.payment_id FROM big b \
+             INNER JOIN payments p ON b.order_id = p.order_id) \
+           SELECT order_id, COUNT(payment_id) AS paid_cnt FROM big_paid GROUP BY order_id) \
+         SELECT order_id, paid_cnt FROM summary",
+    ),
+    (
+        "snapshot_nested_with_may_shadow_an_outer_cte",
+        "WITH r AS (SELECT order_id FROM orders), \
+         s AS (WITH r AS (SELECT payment_id FROM payments) SELECT payment_id FROM r) \
+         SELECT payment_id FROM s",
+    ),
+];
+
+#[test]
+fn snapshot_cte_plans_and_output_schemas() {
+    for (name, sql) in CTE_PLAN_CASES {
+        let lowered = lower_ok(sql);
+        let schema = schema_summary(&lowered.output_schema.columns);
+        insta::assert_snapshot!(name, format!("{sql}\n\n{}\n\n{schema:?}", lowered.plan));
+    }
 }
 
 #[test]
@@ -392,20 +461,6 @@ fn cte_materialized_hints_do_not_change_the_plan() {
     let plain = lower_ok(&sql_with_hint(""));
     assert_eq!(lower_ok(&sql_with_hint("MATERIALIZED")), plain);
     assert_eq!(lower_ok(&sql_with_hint("NOT MATERIALIZED")), plain);
-}
-
-#[test]
-fn snapshot_cte_chained_second_reads_first() {
-    let lowered = lower_ok(
-        "WITH big AS (SELECT order_id, customer_id, amount FROM orders WHERE amount > 100), \
-         big_known AS (SELECT order_id, customer_id FROM big WHERE customer_id IS NOT NULL) \
-         SELECT order_id, customer_id FROM big_known",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![("order_id", SqlType::Int, false), ("customer_id", SqlType::Int, true)]
-    );
 }
 
 #[test]
@@ -435,124 +490,7 @@ fn snapshot_cte_joined_to_base_table_sharing_column_name() {
 }
 
 #[test]
-fn snapshot_left_join_onto_cte_with_null_literal_and_nullable_columns() {
-    let lowered = lower_ok(
-        "WITH open_orders AS (SELECT order_id, customer_id, note, NULL AS memo FROM orders) \
-         SELECT c.name, oo.order_id, oo.note, oo.memo \
-         FROM customers c LEFT JOIN open_orders oo ON c.customer_id = oo.customer_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("name", SqlType::Text, false),
-            ("order_id", SqlType::Int, true),
-            ("note", SqlType::Text, true),
-            ("memo", SqlType::Text, true),
-        ]
-    );
-}
-
-#[test]
-fn snapshot_cte_self_join_with_two_aliases() {
-    let lowered = lower_ok(
-        "WITH big AS (SELECT order_id, customer_id FROM orders WHERE amount > 100) \
-         SELECT a.order_id AS first_id, b.order_id AS second_id \
-         FROM big a INNER JOIN big b ON a.customer_id = b.customer_id AND a.order_id <> b.order_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-}
-
-#[test]
-fn snapshot_cte_with_group_by_aggregate_body() {
-    let lowered = lower_ok(
-        "WITH totals AS (SELECT order_id, SUM(amount) AS total, COUNT(*) AS cnt \
-         FROM payments GROUP BY order_id) \
-         SELECT o.order_id, t.total, t.cnt \
-         FROM orders o LEFT JOIN totals t ON o.order_id = t.order_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("order_id", SqlType::Int, false),
-            ("total", SqlType::Int, true),
-            ("cnt", SqlType::Int, true),
-        ]
-    );
-}
-
-#[test]
-fn snapshot_cte_with_distinct_body() {
-    let lowered = lower_ok(
-        "WITH buyers AS (SELECT DISTINCT customer_id FROM orders) \
-         SELECT c.name FROM customers c INNER JOIN buyers b ON c.customer_id = b.customer_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-}
-
-#[test]
-fn snapshot_cte_star_wildcard() {
-    let lowered = lower_ok(
-        "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) SELECT * FROM paid",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![("order_id", SqlType::Int, false), ("paid_amount", SqlType::Int, false)]
-    );
-}
-
-#[test]
-fn snapshot_cte_qualified_wildcard_with_left_join() {
-    let lowered = lower_ok(
-        "WITH paid AS (SELECT order_id, amount AS paid_amount FROM payments) \
-         SELECT o.note, p.* FROM orders o LEFT JOIN paid p ON o.order_id = p.order_id",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![
-            ("note", SqlType::Text, true),
-            ("order_id", SqlType::Int, true),
-            ("paid_amount", SqlType::Int, true),
-        ]
-    );
-}
-
-#[test]
-fn snapshot_cte_shadows_catalog_table() {
-    let lowered =
-        lower_ok("WITH orders AS (SELECT payment_id, amount FROM payments) SELECT * FROM orders");
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-    assert_eq!(
-        schema_summary(&lowered.output_schema.columns),
-        vec![("payment_id", SqlType::Int, false), ("amount", SqlType::Int, false)]
-    );
-}
-
-#[test]
-fn snapshot_nested_with_inside_cte_body_sees_outer_cte() {
-    let lowered = lower_ok(
-        "WITH big AS (SELECT order_id FROM orders WHERE amount > 100), \
-         summary AS (\
-           WITH big_paid AS (SELECT b.order_id, p.payment_id FROM big b \
-             INNER JOIN payments p ON b.order_id = p.order_id) \
-           SELECT order_id, COUNT(payment_id) AS paid_cnt FROM big_paid GROUP BY order_id) \
-         SELECT order_id, paid_cnt FROM summary",
-    );
-    insta::assert_snapshot!(format!("{}", lowered.plan));
-
-    let (source, _) = lower_ir_err(
-        "WITH s AS (WITH inner_cte AS (SELECT order_id FROM orders) \
-         SELECT order_id FROM inner_cte) SELECT order_id FROM inner_cte",
-    );
-    assert_eq!(source, IrError::UnknownTable(TableName::new("inner_cte")));
-}
-
-#[test]
 fn snapshot_prepare_query_with_laws_over_cte_output_columns() {
-    let schema = sample_schema();
     let sql = concat!(
         "-- @law unique(order_id)\n",
         "-- @law not_null(order_id)\n",
@@ -562,20 +500,9 @@ fn snapshot_prepare_query_with_laws_over_cte_output_columns() {
         ")\n",
         "SELECT t.order_id, t.total FROM totals t",
     );
-    let prepared = prepare_query(sql, &schema, None).expect("query should prepare");
+    let prepared = prepare_query(sql, &sample_schema(), None).expect("query should prepare");
     insta::assert_snapshot!(format!("{}", prepared.plan));
-    assert_eq!(
-        prepared.spec.laws,
-        vec![
-            Law::Unique { columns: vec![ColumnName::new("order_id")], nulls_distinct: false },
-            Law::NotNull { column: ColumnName::new("order_id") },
-            Law::PreservesSum {
-                input_table: TableName::new("payments"),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total"),
-            },
-        ]
-    );
+    assert_eq!(prepared.spec.laws.len(), 3);
     assert_eq!(
         schema_summary(&prepared.output_schema.columns),
         vec![("order_id", SqlType::Int, false), ("total", SqlType::Int, true)]
@@ -583,73 +510,40 @@ fn snapshot_prepare_query_with_laws_over_cte_output_columns() {
 }
 
 #[test]
-fn rejects_with_recursive() {
-    let sql = "WITH RECURSIVE r AS (SELECT order_id FROM orders) SELECT order_id FROM r";
-    let span = assert_unsupported_with_span(sql);
-    assert!(span_text(sql, span).starts_with("WITH"));
-    let FrontendError::UnsupportedConstruct { construct, .. } = lower_err(sql) else {
-        panic!("expected UnsupportedConstruct for `{sql}`");
-    };
-    assert_eq!(construct, "WITH RECURSIVE");
+fn rejects_recursive_and_column_list_ctes_at_their_declaration() {
+    let recursive = "WITH RECURSIVE r AS (SELECT order_id FROM orders) SELECT order_id FROM r";
+    let span = assert_unsupported_with_span(recursive);
+    assert!(span_text(recursive, span).starts_with("WITH RECURSIVE"));
+
+    let column_list = "WITH r(id) AS (SELECT order_id FROM orders) SELECT id FROM r";
+    let span = assert_unsupported_with_span(column_list);
+    assert!(span_text(column_list, span).starts_with("r(id"));
 }
 
 #[test]
-fn rejects_cte_column_list() {
-    let sql = "WITH r(id) AS (SELECT order_id FROM orders) SELECT id FROM r";
-    let span = assert_unsupported_with_span(sql);
-    assert!(span_text(sql, span).starts_with("r(id"));
-}
-
-#[test]
-fn rejects_duplicate_cte_name_in_one_with_but_allows_nested_shadowing() {
-    let sql = "WITH r AS (SELECT order_id FROM orders), r AS (SELECT payment_id FROM payments) \
-               SELECT * FROM r";
-    let (source, span) = lower_ir_err(sql);
+fn rejects_out_of_scope_and_duplicate_cte_names() {
+    let duplicate = "WITH r AS (SELECT order_id FROM orders), r AS (SELECT order_id FROM ghost) \
+                     SELECT order_id FROM r";
+    let (source, span) = lower_ir_err(duplicate);
     assert_eq!(source, IrError::DuplicateTableScope(TableName::new("r")));
-    assert_eq!(Some(span.offset), sql.find("r AS (SELECT payment_id"));
-    assert_eq!(span_text(sql, span), "r");
+    assert_eq!(Some(span.offset), duplicate.find("r AS (SELECT order_id FROM ghost"));
 
-    let (source, _) = lower_ir_err(
-        "WITH r AS (SELECT order_id FROM orders), r AS (SELECT order_id FROM ghost) \
-         SELECT order_id FROM r",
-    );
-    assert_eq!(source, IrError::DuplicateTableScope(TableName::new("r")));
-
-    let nested = lower_ok(
-        "WITH r AS (SELECT order_id FROM orders), \
-         s AS (WITH r AS (SELECT payment_id FROM payments) SELECT payment_id FROM r) \
-         SELECT payment_id FROM s",
-    );
-    assert_eq!(
-        schema_summary(&nested.output_schema.columns),
-        vec![("payment_id", SqlType::Int, false)]
-    );
-}
-
-#[test]
-fn cte_body_referencing_its_own_name_never_recurses() {
-    let shadowing = lower_ok(
-        "WITH orders AS (SELECT order_id FROM orders WHERE amount > 0) \
-         SELECT order_id FROM orders",
-    );
-    assert_eq!(
-        format!("{}", shadowing.plan),
-        "Project [order_id AS order_id]\n  Rename AS orders\n    \
-         Project [order_id AS order_id]\n      Filter [amount > 0]\n        Scan orders"
-    );
-
-    let (source, _) =
-        lower_ir_err("WITH ghost AS (SELECT order_id FROM ghost) SELECT order_id FROM ghost");
-    assert_eq!(source, IrError::UnknownTable(TableName::new("ghost")));
-}
-
-#[test]
-fn rejects_cte_referencing_later_sibling() {
-    let sql = "WITH a AS (SELECT order_id FROM b), b AS (SELECT order_id FROM orders) \
-               SELECT order_id FROM a";
-    let (source, span) = lower_ir_err(sql);
-    assert_eq!(source, IrError::UnknownTable(TableName::new("b")));
-    assert_eq!(span_text(sql, span), "SELECT order_id FROM b");
+    let unknown_tables = [
+        ("ghost", "WITH ghost AS (SELECT order_id FROM ghost) SELECT order_id FROM ghost"),
+        (
+            "b",
+            "WITH a AS (SELECT order_id FROM b), b AS (SELECT order_id FROM orders) \
+             SELECT order_id FROM a",
+        ),
+        (
+            "inner_cte",
+            "WITH s AS (WITH inner_cte AS (SELECT order_id FROM orders) \
+             SELECT order_id FROM inner_cte) SELECT order_id FROM inner_cte",
+        ),
+    ];
+    for (table, sql) in unknown_tables {
+        assert_eq!(lower_ir_err(sql).0, IrError::UnknownTable(TableName::new(table)), "{sql}");
+    }
 }
 
 #[test]

@@ -43,12 +43,12 @@ struct SqlRenderer<'a> {
 #[must_use]
 pub(crate) fn render_sql(plan: &RelationalExpression) -> String {
     let mut reserved_aliases = BTreeSet::new();
-    collect_scan_aliases(plan, &mut reserved_aliases);
+    collect_exposed_aliases(plan, &mut reserved_aliases);
     let mut renderer = SqlRenderer { next_subquery: 0, reserved_aliases };
     renderer.render_query(plan, SelectDistinct::All)
 }
 
-fn collect_scan_aliases<'a>(plan: &'a RelationalExpression, aliases: &mut BTreeSet<&'a str>) {
+fn collect_exposed_aliases<'a>(plan: &'a RelationalExpression, aliases: &mut BTreeSet<&'a str>) {
     match plan {
         RelationalExpression::Scan { table, alias } => {
             aliases.insert(alias.as_ref().unwrap_or(table).as_str());
@@ -56,14 +56,14 @@ fn collect_scan_aliases<'a>(plan: &'a RelationalExpression, aliases: &mut BTreeS
         RelationalExpression::Filter { input, .. }
         | RelationalExpression::Project { input, .. }
         | RelationalExpression::Aggregate { input, .. }
-        | RelationalExpression::Distinct { input } => collect_scan_aliases(input, aliases),
+        | RelationalExpression::Distinct { input } => collect_exposed_aliases(input, aliases),
         RelationalExpression::Join { left, right, .. } => {
-            collect_scan_aliases(left, aliases);
-            collect_scan_aliases(right, aliases);
+            collect_exposed_aliases(left, aliases);
+            collect_exposed_aliases(right, aliases);
         }
         RelationalExpression::Rename { input, alias } => {
             aliases.insert(alias.as_str());
-            collect_scan_aliases(input, aliases);
+            collect_exposed_aliases(input, aliases);
         }
     }
 }
