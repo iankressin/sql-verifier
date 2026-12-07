@@ -140,3 +140,23 @@ INSERT INTO candles (token, open_time, close_time) VALUES
   ('BTC', '2026-11-01 00:00:00+00', NULL),
   ('ETH', '2026-11-01 00:00:00+00', '2026-11-01 01:00:00+00'),
   ('BTC', '2026-11-01 01:00:00+00', '2026-11-01 02:00:00+00');
+
+INSERT INTO orders (customer_id, status, amount_cents, quantity, total, discount) VALUES
+  ('00000000-0000-0000-0000-000000000002', 'void', 0, 1, 'NaN', 2.5);
+CREATE DOMAIN money_amount AS numeric(10, 2);
+CREATE TABLE price_levels (price numeric(12, 4) PRIMARY KEY);
+CREATE TABLE lot_sizes (size numeric PRIMARY KEY);
+CREATE TABLE fills (
+  fill_id integer PRIMARY KEY,
+  price numeric(10, 2) REFERENCES price_levels (price),
+  lots integer REFERENCES lot_sizes (size),
+  fee money_amount,
+  ratio numeric,
+  legs numeric[]
+);
+INSERT INTO price_levels (price) VALUES (1.5), ('NaN');
+INSERT INTO lot_sizes (size) VALUES (1), (10);
+INSERT INTO fills (fill_id, price, lots, fee, ratio, legs) VALUES
+  (1, 1.5, 1, 0.25, '1.0', '{1.5}'),
+  (2, 'NaN', 10, 0.5, '1.00', '{NaN}'),
+  (3, NULL, NULL, NULL, NULL, NULL);

@@ -205,9 +205,7 @@ typed AS (
     c.declared_not_null AND NOT c.not_null_unproven AS not_null,
     CASE
       WHEN c.base IN ('int2'::regtype, 'int4'::regtype, 'int8'::regtype) THEN 'int'
-      -- numeric with a scale of zero or less stores whole numbers only.
-      WHEN c.base = 'numeric'::regtype
-        AND format_type(c.base, c.base_typmod) ~ '^numeric\(\d+,(0|-\d+)\)$' THEN 'int'
+      WHEN c.base = 'numeric'::regtype THEN format_type(c.base, c.base_typmod)
       WHEN c.base = 'bool'::regtype THEN 'bool'
       WHEN c.base = 'date'::regtype THEN 'date'
       WHEN c.base = 'timestamp'::regtype THEN 'timestamp'
@@ -218,8 +216,7 @@ typed AS (
       'int2'::regtype, 'int4'::regtype, 'int8'::regtype, 'numeric'::regtype,
       'bool'::regtype, 'text'::regtype, 'varchar'::regtype,
       'date'::regtype, 'timestamp'::regtype, 'timestamptz'::regtype
-    ) OR (c.base = 'numeric'::regtype
-      AND format_type(c.base, c.base_typmod) !~ '^numeric\(\d+,(0|-\d+)\)$') AS opaque
+    ) AS opaque
   FROM col c
 ),
 session_zone AS (
@@ -374,7 +371,7 @@ fk_judged AS (
       WHEN NOT f.validated THEN 'not_valid'
       WHEN cs.has_children THEN 'inherited'
       WHEN pq.relid IS NULL THEN 'parent_missing'
-      WHEN cq.ty <> pq.ty THEN 'type_mismatch'
+      WHEN split_part(cq.ty, '(', 1) <> split_part(pq.ty, '(', 1) THEN 'type_mismatch'
       ELSE 'ok'
     END AS verdict
   FROM foreign_key f
