@@ -2,6 +2,7 @@ use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
 use sqlws_ir::{Date, SqlType, Timestamp};
 
 use super::TemporalError;
+use super::rules::ZoneRules;
 use super::zones;
 
 /// `PostgreSQL` session settings that change how date/time literals are read.
@@ -51,7 +52,7 @@ impl UtcOffset {
         self.seconds_east
     }
 
-    const fn micros_east(self) -> i64 {
+    pub(super) const fn micros_east(self) -> i64 {
         self.seconds_east as i64 * MICROS_PER_SECOND
     }
 }
@@ -61,22 +62,23 @@ impl SessionSettings {
         if !local.is_finite() {
             return Ok(local);
         }
-        let offset = self.fixed_offset()?;
-        local.checked_add_micros(-offset.micros_east()).ok_or_else(|| TemporalError::OutOfRange {
-            ty: SqlType::TimestampTz,
-            input: local.to_string(),
-        })
+        self.zone_rules()?.local_to_instant(local)
     }
 
     pub(crate) fn instant_to_local(&self, instant: Timestamp) -> Result<Timestamp, TemporalError> {
         if !instant.is_finite() {
             return Ok(instant);
         }
-        let offset = self.fixed_offset()?;
-        instant.checked_add_micros(offset.micros_east()).ok_or_else(|| TemporalError::OutOfRange {
-            ty: SqlType::Timestamp,
-            input: instant.display_utc().to_string(),
-        })
+        self.zone_rules()?.instant_to_local(instant)
+    }
+
+    /// The rules of the session `TimeZone`.
+    pub(crate) fn zone_rules(&self) -> Result<ZoneRules, TemporalError> {
+        match &self.time_zone {
+            SessionTimeZone::Fixed(offset) => Ok(ZoneRules::Fixed(*offset)),
+            SessionTimeZone::Named(zone) => ZoneRules::named(zone)
+                .ok_or_else(|| TemporalError::NamedTimeZone { zone: zone.clone() }),
+        }
     }
 
     /// The local calendar date of an instant, as `PostgreSQL`'s `timestamptz_date`: it may lie

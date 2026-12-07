@@ -45,6 +45,7 @@ deny = [
   { crate = "sqlws-solver", wrappers = ["sqlws"], reason = "Only the cli shell may wire the solver." },
   { crate = "sqlparser", wrappers = ["sqlws-frontend"], reason = "SQL ASTs must not leak past the frontend." },
   { crate = "toml", wrappers = ["sqlws-frontend"], reason = "Law/schema file loading belongs to the frontend." },
+  { crate = "jiff", wrappers = ["sqlws-frontend"], reason = "Time-zone rules resolve literals at lowering time (ADR 0004); the bundled tzdb must not leak into ir or solver." },
   { crate = "z3", wrappers = ["sqlws-solver"], reason = "Z3 must stay behind the solver boundary." },
   { crate = "clap", wrappers = ["sqlws"], reason = "Argument parsing belongs to the cli shell." },
   { crate = "comfy-table", wrappers = ["sqlws", "arrow-cast"], reason = "Terminal rendering belongs to the cli shell (arrow-cast is a transitive dev-dep of duckdb)." },

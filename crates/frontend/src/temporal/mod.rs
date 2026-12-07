@@ -3,6 +3,7 @@ mod decode;
 mod fields;
 mod keywords;
 mod numbers;
+mod rules;
 mod session;
 mod zones;
 
@@ -16,6 +17,7 @@ use thiserror::Error;
 use calendar::{JULIAN_DAY_OF_2000_01_01, YearMonthDay};
 use decode::{CivilInput, DecodeError, Decoded, InputZone, SpecialValue};
 use fields::FieldBuffer;
+pub(crate) use rules::{TZDB_RELEASE, ZoneRules};
 pub use session::{DateOrder, SessionSettings, SessionTimeZone, UtcOffset};
 
 const UNIX_EPOCH: YearMonthDay = YearMonthDay { year: 1970, month: 1, day: 1 };
