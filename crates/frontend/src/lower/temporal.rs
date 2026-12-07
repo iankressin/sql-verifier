@@ -133,7 +133,7 @@ impl TemporalValue {
                 session.local_to_instant(timestamp).map(Self::TimestampTz)
             }
             (Self::TimestampTz(instant), TemporalType::Date) => {
-                timestamp_date(session.instant_to_local(instant)?).map(Self::Date)
+                session.instant_to_local_date(instant).map(Self::Date)
             }
             (Self::TimestampTz(instant), TemporalType::Timestamp) => {
                 session.instant_to_local(instant).map(Self::Timestamp)
@@ -377,6 +377,39 @@ mod tests {
             TemporalValue::Date(date(2026, 11, 1)).cast(TemporalType::TimestampTz, &named_zone()),
             Err(TemporalError::NamedTimeZone { .. })
         ));
+    }
+
+    #[test]
+    fn casts_late_instants_to_local_dates_past_the_timestamp_range() {
+        let plus5 = zone(5);
+        let next_year = TemporalValue::Date(date(294_277, 1, 1));
+        let late = TemporalValue::TimestampTz(at(294_276, 12, 31, 23, 0));
+        assert_eq!(late.cast(TemporalType::Date, &plus5), Ok(next_year));
+        let last_instant = TemporalValue::TimestampTz(Timestamp::MAX);
+        assert_eq!(last_instant.cast(TemporalType::Date, &plus5), Ok(next_year));
+        let before_local_midnight = TemporalValue::TimestampTz(at(294_276, 12, 31, 18, 999_999));
+        assert_eq!(
+            before_local_midnight.cast(TemporalType::Date, &plus5),
+            Ok(TemporalValue::Date(date(294_276, 12, 31)))
+        );
+        assert!(matches!(
+            late.cast(TemporalType::Timestamp, &plus5),
+            Err(TemporalError::OutOfRange { ty: SqlType::Timestamp, .. })
+        ));
+        let first_local_day = TemporalValue::TimestampTz(at(-4713, 11, 24, 5, 0));
+        assert_eq!(
+            first_local_day.cast(TemporalType::Date, &zone(-5)),
+            Ok(TemporalValue::Date(Date::MIN))
+        );
+        // PostgreSQL 16 returns 4714-11-23 BC here, a value below the date range that DATE input
+        // rejects with "date out of range".
+        assert_eq!(
+            TemporalValue::TimestampTz(Timestamp::MIN).cast(TemporalType::Date, &zone(-5)),
+            Err(TemporalError::OutOfRange {
+                ty: SqlType::Date,
+                input: "4714-11-24 00:00:00+00 BC".into()
+            })
+        );
     }
 
     #[test]

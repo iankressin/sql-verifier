@@ -359,6 +359,17 @@ fn out_of_range_casts_report_the_converted_literal_span() {
 }
 
 #[test]
+fn timestamptz_casts_to_a_local_date_past_the_timestamp_range() {
+    let predicate = |sql: &str| filter_predicate(&lower_ok(sql).plan);
+    assert_eq!(
+        predicate(
+            "SELECT id FROM events WHERE event_day = TIMESTAMPTZ '294276-12-31 23:00+00'::date"
+        ),
+        predicate("SELECT id FROM events WHERE event_day = DATE '294277-01-01'")
+    );
+}
+
+#[test]
 fn named_time_zones_fail_only_when_a_literal_needs_the_zone() {
     let utc_literal = "SELECT instant FROM events WHERE instant > '2026-11-01 00:00+00'";
     assert!(lower_with(NAMED_ZONE_SCHEMA_TOML, utc_literal).is_ok());

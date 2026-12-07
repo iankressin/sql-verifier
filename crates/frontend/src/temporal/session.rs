@@ -1,5 +1,5 @@
-use sqlws_ir::temporal::MICROS_PER_SECOND;
-use sqlws_ir::{SqlType, Timestamp};
+use sqlws_ir::temporal::{MICROS_PER_DAY, MICROS_PER_SECOND};
+use sqlws_ir::{Date, SqlType, Timestamp};
 
 use super::TemporalError;
 use super::zones;
@@ -77,6 +77,24 @@ impl SessionSettings {
             ty: SqlType::Timestamp,
             input: instant.display_utc().to_string(),
         })
+    }
+
+    /// The local calendar date of an instant, as `PostgreSQL`'s `timestamptz_date`: it may lie
+    /// past the end of the `timestamp` range that the instant's wall-clock time must fit.
+    pub(crate) fn instant_to_local_date(&self, instant: Timestamp) -> Result<Date, TemporalError> {
+        let out_of_range = || TemporalError::OutOfRange {
+            ty: SqlType::Date,
+            input: instant.display_utc().to_string(),
+        };
+        let utc_date = instant.date().ok_or_else(out_of_range)?;
+        if !instant.is_finite() {
+            return Ok(utc_date);
+        }
+        let offset = self.fixed_offset()?;
+        let micros_into_utc_day = instant.micros().rem_euclid(MICROS_PER_DAY);
+        let local_days_ahead =
+            (micros_into_utc_day + offset.micros_east()).div_euclid(MICROS_PER_DAY);
+        utc_date.checked_add_days(local_days_ahead).ok_or_else(out_of_range)
     }
 
     pub(super) fn fixed_offset(&self) -> Result<UtcOffset, TemporalError> {
