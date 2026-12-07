@@ -257,7 +257,11 @@ fn temporal_catalog() -> Catalog {
 fn temporal_term(val: &SymVal) -> &Int {
     match val {
         SymVal::Date(sym) | SymVal::Timestamp(sym) | SymVal::TimestampTz(sym) => &sym.val,
-        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) | SymVal::Numeric(_) => {
+        SymVal::Int(_)
+        | SymVal::Bool(_)
+        | SymVal::Text(_)
+        | SymVal::Numeric(_)
+        | SymVal::Opaque(_) => {
             panic!("expected a temporal value, got {}", val.sql_type())
         }
     }
@@ -342,6 +346,42 @@ fn domain_constraints_are_added_once_per_temporal_cell_and_hold_for_null_cells()
         solver.assert(row.vals[0].is_null());
         solver.assert(temporal_term(&row.vals[0]).eq(Int::from_i64(i64::from(i32::MAX) - 1)));
         assert_eq!(solver.check(), SatResult::Unsat);
+    });
+}
+
+fn opaque_term(val: &SymVal) -> &Int {
+    match val {
+        SymVal::Opaque(sym) => &sym.val,
+        SymVal::Int(_)
+        | SymVal::Bool(_)
+        | SymVal::Text(_)
+        | SymVal::Date(_)
+        | SymVal::Timestamp(_)
+        | SymVal::TimestampTz(_)
+        | SymVal::Numeric(_) => panic!("expected an opaque value, got {}", val.sql_type()),
+    }
+}
+
+#[test]
+fn opaque_columns_allocate_unconstrained_integer_ids() {
+    z3::with_z3_config(&Config::new(), || {
+        let columns = vec![
+            column_def("id", SqlType::Opaque, false),
+            column_def("ref", SqlType::Opaque, true),
+        ];
+        let catalog =
+            Catalog { tables: BTreeMap::from([(TableName::new("t"), TableSchema { columns })]) };
+        let (inputs, constraints) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
+        let symmetry = 1;
+        let id_not_null = 2;
+        assert_eq!(constraints.len(), symmetry + id_not_null);
+
+        let rows = &inputs[&TableName::new("t")].rows;
+        assert!(rows.iter().flat_map(|row| &row.vals).all(|val| val.sql_type() == SqlType::Opaque));
+        for value in [i128::from(i64::MIN) - 1, -1, 0, 7, i128::from(i64::MAX) + 1] {
+            assert!(admits(&constraints, opaque_term(&rows[0].vals[0]), value), "{value}");
+            assert!(admits(&constraints, opaque_term(&rows[1].vals[1]), value), "{value}");
+        }
     });
 }
 

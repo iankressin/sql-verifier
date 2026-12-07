@@ -563,7 +563,7 @@ fn duckdb_parses_every_rendered_temporal_pool_literal_to_the_same_value() {
     assert_rendered_sql_matches_bag(&cat, &plan, &one_row, &expected);
 }
 
-const ALL_TYPES: [SqlType; 7] = [
+const ALL_TYPES: [SqlType; 8] = [
     SqlType::Int,
     SqlType::Bool,
     SqlType::Text,
@@ -571,6 +571,7 @@ const ALL_TYPES: [SqlType; 7] = [
     SqlType::Timestamp,
     SqlType::TimestampTz,
     SqlType::Numeric,
+    SqlType::Opaque,
 ];
 
 fn typed_null(ty: SqlType) -> ScalarExpression {
@@ -596,6 +597,7 @@ fn duckdb_types_every_rendered_typed_null_like_a_column_of_that_type() {
     let rendered = render_sql(&plan);
     assert!(rendered.contains(r#"CAST(NULL AS TIMESTAMPTZ) AS "nc5""#), "{rendered}");
     assert!(rendered.contains(r#"CAST(NULL AS DECIMAL(38, 6)) AS "nc6""#), "{rendered}");
+    assert!(rendered.contains(r#"CAST(NULL AS VARCHAR) AS "nc7""#), "{rendered}");
 
     let typeofs = columns
         .iter()

@@ -53,7 +53,8 @@ const fn as_date(value: &CellValue) -> Option<Date> {
         | CellValue::Text(_)
         | CellValue::Timestamp(_)
         | CellValue::TimestampTz(_)
-        | CellValue::Numeric(_) => None,
+        | CellValue::Numeric(_)
+        | CellValue::Opaque(_) => None,
     }
 }
 
@@ -66,7 +67,8 @@ const fn as_timestamp(value: &CellValue) -> Option<Timestamp> {
         | CellValue::Text(_)
         | CellValue::Date(_)
         | CellValue::TimestampTz(_)
-        | CellValue::Numeric(_) => None,
+        | CellValue::Numeric(_)
+        | CellValue::Opaque(_) => None,
     }
 }
 

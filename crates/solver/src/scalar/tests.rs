@@ -10,7 +10,8 @@ use z3::{Config, SatResult, Solver, with_z3_config};
 use crate::sym::{SymBool, SymColMeta, SymInt, SymVal};
 use crate::test_support::{
     assert_invariant_err, assert_numeric_eq, civil_date, civil_timestamp, col_meta, date_val,
-    eval_z3_bool, eval_z3_int, mk_bool, mk_int, numeric, timestamp_val, timestamptz_val,
+    eval_z3_bool, eval_z3_int, mk_bool, mk_int, numeric, opaque_val, text_val, timestamp_val,
+    timestamptz_val,
 };
 use crate::text_domain::TextDomain;
 
@@ -573,7 +574,7 @@ fn temporal_operands_reject_arithmetic_and_cross_type_comparisons() {
     });
 }
 
-const ALL_TYPES: [SqlType; 7] = [
+const ALL_TYPES: [SqlType; 8] = [
     SqlType::Int,
     SqlType::Bool,
     SqlType::Text,
@@ -581,27 +582,29 @@ const ALL_TYPES: [SqlType; 7] = [
     SqlType::Timestamp,
     SqlType::TimestampTz,
     SqlType::Numeric,
+    SqlType::Opaque,
 ];
 
 fn lit_typed_null(ty: SqlType) -> ScalarExpression {
     ScalarExpression::Literal(Literal::TypedNull(ty))
 }
 
-fn non_null_literal(ty: SqlType) -> ScalarExpression {
+fn non_null_literal(ty: SqlType) -> Option<ScalarExpression> {
     match ty {
-        SqlType::Int => lit_int(1),
-        SqlType::Bool => lit_bool(true),
-        SqlType::Text => lit_text("alpha"),
-        SqlType::Date => lit_date(civil_date(2026, 11, 1)),
-        SqlType::Timestamp => lit_timestamp(civil_timestamp(2026, 11, 1, 12)),
-        SqlType::TimestampTz => lit_timestamptz(Timestamp::INFINITY),
-        SqlType::Numeric => ScalarExpression::Literal(Literal::Numeric(numeric("1.5"))),
+        SqlType::Int => Some(lit_int(1)),
+        SqlType::Bool => Some(lit_bool(true)),
+        SqlType::Text => Some(lit_text("alpha")),
+        SqlType::Date => Some(lit_date(civil_date(2026, 11, 1))),
+        SqlType::Timestamp => Some(lit_timestamp(civil_timestamp(2026, 11, 1, 12))),
+        SqlType::TimestampTz => Some(lit_timestamptz(Timestamp::INFINITY)),
+        SqlType::Numeric => Some(ScalarExpression::Literal(Literal::Numeric(numeric("1.5")))),
+        SqlType::Opaque => None,
     }
 }
 
 fn other_type(ty: SqlType) -> SqlType {
     match ty {
-        SqlType::Int | SqlType::Numeric => SqlType::Text,
+        SqlType::Int | SqlType::Numeric | SqlType::Opaque => SqlType::Text,
         SqlType::Bool
         | SqlType::Text
         | SqlType::Date
@@ -619,7 +622,9 @@ fn comparisons_against(lhs: &ScalarExpression, rhs: &ScalarExpression) -> Vec<Sc
 
 fn typed_null_comparisons(ty: SqlType) -> Vec<ScalarExpression> {
     let null = lit_typed_null(ty);
-    let mut exprs = comparisons_against(&null, &non_null_literal(ty));
+    let mut exprs = non_null_literal(ty)
+        .map(|literal| comparisons_against(&null, &literal))
+        .unwrap_or_default();
     exprs.extend(comparisons_against(&null, &null));
     exprs.extend(comparisons_against(&null, &lit_null()));
     exprs.retain(|expr| ty.is_orderable() || is_equality(expr));
@@ -725,7 +730,7 @@ fn typed_nulls_keep_the_type_rules_an_untyped_null_escapes() {
         let domain = text_domain_with(&["alpha"]);
         let scopes = BTreeSet::new();
         for ty in ALL_TYPES {
-            let other = non_null_literal(other_type(ty));
+            let other = non_null_literal(other_type(ty)).expect("other types have literals");
             for expr in [
                 bin(BinaryOp::Eq, lit_typed_null(ty), other.clone()),
                 bin(BinaryOp::Neq, other, lit_typed_null(ty)),
@@ -876,4 +881,77 @@ fn arithmetic_types_follow_numeric_promotion() {
     ] {
         assert_eq!(infer_expr_type(&expr, &schema, &empty_scopes), Ok(Some(expected)), "{expr:?}");
     }
+}
+
+fn opaque_row() -> (Vec<SymColMeta>, Vec<SymVal>) {
+    let schema = vec![
+        col_meta(None, "a", SqlType::Opaque),
+        col_meta(None, "b", SqlType::Opaque),
+        col_meta(None, "c", SqlType::Opaque),
+        col_meta(None, "missing", SqlType::Opaque),
+        col_meta(None, "label", SqlType::Text),
+    ];
+    let vals = vec![
+        opaque_val(Some(7)),
+        opaque_val(Some(7)),
+        opaque_val(Some(8)),
+        opaque_val(None),
+        text_val(Some(7)),
+    ];
+    (schema, vals)
+}
+
+#[test]
+fn opaque_columns_compare_by_identity_with_three_valued_nulls() {
+    with_z3_config(&Config::new(), || {
+        let domain = empty_domain();
+        let (schema, vals) = opaque_row();
+        let col = |name| col_expr(None, name);
+        let cases = [
+            (bin(BinaryOp::Eq, col("a"), col("b")), TriBool::True),
+            (bin(BinaryOp::Eq, col("a"), col("c")), TriBool::False),
+            (bin(BinaryOp::Neq, col("a"), col("c")), TriBool::True),
+            (bin(BinaryOp::Neq, col("b"), col("a")), TriBool::False),
+            (bin(BinaryOp::Eq, col("a"), col("missing")), TriBool::Unknown),
+            (bin(BinaryOp::Neq, col("missing"), col("missing")), TriBool::Unknown),
+            (bin(BinaryOp::Eq, col("a"), lit_null()), TriBool::Unknown),
+            (bin(BinaryOp::Neq, lit_typed_null(SqlType::Opaque), col("c")), TriBool::Unknown),
+            (un(UnaryOp::IsNull, col("missing")), TriBool::True),
+            (un(UnaryOp::IsNotNull, col("missing")), TriBool::False),
+            (un(UnaryOp::IsNotNull, col("a")), TriBool::True),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(infer_expr_type(&expr, &schema), Ok(Some(SqlType::Bool)));
+            assert_scalar_bool(&expr, &schema, &vals, &domain, expected);
+            assert_predicate_eq(&expr, &schema, &vals, &domain, expected == TriBool::True);
+        }
+    });
+}
+
+#[test]
+fn opaque_operands_reject_ordering_arithmetic_text_and_boolean_contexts() {
+    with_z3_config(&Config::new(), || {
+        let domain = text_domain_with(&["alpha"]);
+        let (schema, vals) = opaque_row();
+        let col = |name| col_expr(None, name);
+        for expr in [
+            bin(BinaryOp::Lt, col("a"), col("b")),
+            bin(BinaryOp::Gte, col("a"), lit_typed_null(SqlType::Opaque)),
+            bin(BinaryOp::Lte, col("a"), lit_null()),
+            bin(BinaryOp::Add, col("a"), col("b")),
+            bin(BinaryOp::Sub, col("a"), lit_int(1)),
+            bin(BinaryOp::Add, col("a"), lit_numeric("1")),
+            un(UnaryOp::Neg, col("a")),
+            un(UnaryOp::Not, col("a")),
+            bin(BinaryOp::And, col("a"), lit_bool(true)),
+            bin(BinaryOp::Eq, col("a"), col("label")),
+            bin(BinaryOp::Neq, col("label"), col("a")),
+            bin(BinaryOp::Eq, col("a"), lit_text("alpha")),
+            bin(BinaryOp::Eq, col("a"), lit_int(7)),
+            bin(BinaryOp::Eq, lit_typed_null(SqlType::Opaque), lit_typed_null(SqlType::Text)),
+        ] {
+            assert_invariant_err(&eval_scalar(&expr, &schema, &vals, &domain));
+        }
+        assert_invariant_err(&eval_predicate(&col("a"), &schema, &vals, &domain));
+    });
 }

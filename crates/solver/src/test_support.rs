@@ -62,6 +62,10 @@ pub(crate) fn text_val(id: Option<i64>) -> SymVal {
     SymVal::Text(optional_int(id))
 }
 
+pub(crate) fn opaque_val(id: Option<i64>) -> SymVal {
+    SymVal::Opaque(optional_int(id))
+}
+
 pub(crate) fn date_val(date: Option<Date>) -> SymVal {
     SymVal::Date(optional_int(date.map(|value| i64::from(value.days()))))
 }

@@ -62,6 +62,7 @@ pub(super) fn any_proj_expr_strategy(schema: &OutputSchema) -> BoxedStrategy<Sca
         1 => literal_strategy(SqlType::Int),
         1 => literal_strategy(SqlType::Bool),
         1 => literal_strategy(SqlType::Text),
+        1 => literal_strategy(SqlType::Opaque),
         1 => temporal_literal_strategy(),
         1 => Just(ScalarExpression::Literal(Literal::Null)),
     ]
@@ -82,15 +83,19 @@ fn temporal_literal_strategy() -> BoxedStrategy<ScalarExpression> {
 }
 
 fn literal_strategy(ty: SqlType) -> BoxedStrategy<ScalarExpression> {
+    let typed_null = Just(ScalarExpression::Literal(Literal::TypedNull(ty)));
+    let Some(values) = value_literal_strategy(ty) else {
+        return typed_null.boxed();
+    };
     prop_oneof![
-        6 => value_literal_strategy(ty),
-        1 => Just(ScalarExpression::Literal(Literal::TypedNull(ty))),
+        6 => values,
+        1 => typed_null,
     ]
     .boxed()
 }
 
-fn value_literal_strategy(ty: SqlType) -> BoxedStrategy<ScalarExpression> {
-    match ty {
+fn value_literal_strategy(ty: SqlType) -> Option<BoxedStrategy<ScalarExpression>> {
+    let values = match ty {
         SqlType::Int => (-2_i64..=2_i64)
             .prop_map(|value| ScalarExpression::Literal(Literal::Int(value)))
             .boxed(),
@@ -112,7 +117,9 @@ fn value_literal_strategy(ty: SqlType) -> BoxedStrategy<ScalarExpression> {
         SqlType::Numeric => select(numeric_literal_pool())
             .prop_map(|value| ScalarExpression::Literal(Literal::Numeric(value)))
             .boxed(),
-    }
+        SqlType::Opaque => return None,
+    };
+    Some(values)
 }
 
 fn numeric_literal_pool() -> Vec<Numeric> {
@@ -268,6 +275,7 @@ fn equality_comparison_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarEx
         numeric_pair_arm(schema),
     ];
     arms.extend(temporal_pair_arms(schema));
+    arms.extend(opaque_pair_arm(schema));
     (eq_op, weighted_union(arms), any::<bool>())
         .prop_map(|(op, (a, b), swap)| {
             let (lhs, rhs) = if swap { (b, a) } else { (a, b) };
@@ -294,6 +302,17 @@ fn temporal_pair_arms(schema: &OutputSchema) -> Vec<(u32, BoxedStrategy<OperandP
             (2, pair.boxed())
         })
         .collect()
+}
+
+fn opaque_pair_arm(schema: &OutputSchema) -> Option<(u32, BoxedStrategy<OperandPair>)> {
+    if col_ref_choices(schema, Some(SqlType::Opaque)).is_empty() {
+        return None;
+    }
+    let pair = (
+        typed_leaf_strategy(schema, SqlType::Opaque),
+        with_optional_null(typed_leaf_strategy(schema, SqlType::Opaque)),
+    );
+    Some((2, pair.boxed()))
 }
 
 fn null_check_strategy(schema: &OutputSchema) -> BoxedStrategy<ScalarExpression> {

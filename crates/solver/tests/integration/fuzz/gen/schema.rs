@@ -26,6 +26,7 @@ fn sql_type_strategy() -> BoxedStrategy<SqlType> {
         1 => Just(SqlType::Date),
         1 => Just(SqlType::Timestamp),
         1 => Just(SqlType::TimestampTz),
+        1 => Just(SqlType::Opaque),
     ]
     .boxed()
 }
@@ -221,7 +222,8 @@ const fn is_summable(ty: SqlType) -> bool {
         | SqlType::Text
         | SqlType::Date
         | SqlType::Timestamp
-        | SqlType::TimestampTz => false,
+        | SqlType::TimestampTz
+        | SqlType::Opaque => false,
     }
 }
 

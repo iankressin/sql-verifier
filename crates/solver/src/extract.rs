@@ -24,12 +24,36 @@ pub(crate) enum ExtractOutcome {
 pub(crate) struct Extractor<'a> {
     model: &'a Model,
     text_decoder: TextDecoder<'a>,
+    opaque_decoder: OpaqueDecoder,
     refinement: Option<DecimalRefinement>,
+}
+
+#[derive(Debug, Default)]
+struct OpaqueDecoder {
+    labels: BTreeMap<i128, String>,
+    next_id: u64,
+}
+
+impl OpaqueDecoder {
+    fn decode(&mut self, id: i128) -> String {
+        if let Some(existing) = self.labels.get(&id) {
+            return existing.clone();
+        }
+        let fresh = format!("v{}", self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        self.labels.insert(id, fresh.clone());
+        fresh
+    }
 }
 
 impl<'a> Extractor<'a> {
     pub(crate) fn new(model: &'a Model, text_domain: &'a TextDomain) -> Self {
-        Self { model, text_decoder: text_domain.decoder(), refinement: None }
+        Self {
+            model,
+            text_decoder: text_domain.decoder(),
+            opaque_decoder: OpaqueDecoder::default(),
+            refinement: None,
+        }
     }
 
     pub(crate) fn counterexample(
@@ -106,6 +130,10 @@ impl<'a> Extractor<'a> {
                 SqlType::TimestampTz,
             )?),
             SymVal::Numeric(sym) => self.numeric_cell(&sym.val, cell_label)?,
+            SymVal::Opaque(sym) => {
+                let id = eval_int(self.model, &sym.val, &val_label)?;
+                CellValue::Opaque(self.opaque_decoder.decode(id))
+            }
         })
     }
 
@@ -346,12 +374,49 @@ mod tests {
     use crate::error::SolverError;
     use crate::sym::{SymInt, SymVal};
     use crate::test_support::{
-        assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, int_val, sym_row,
-        sym_table, timestamp_val, timestamptz_val,
+        assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, int_val, opaque_val,
+        sym_row, sym_table, text_val, timestamp_val, timestamptz_val,
     };
     use crate::text_domain::TextDomain;
 
-    use super::{Extractor, eval_int, parse_smt_int};
+    use super::{Extractor, OpaqueDecoder, eval_int, parse_smt_int};
+
+    #[test]
+    fn opaque_decoder_mints_stable_labels_in_first_seen_order() {
+        let mut decoder = OpaqueDecoder::default();
+        assert_eq!(decoder.decode(42), "v0");
+        assert_eq!(decoder.decode(-7), "v1");
+        assert_eq!(decoder.decode(i128::MAX), "v2");
+        assert_eq!(decoder.decode(i128::MIN), "v3");
+        assert_eq!(decoder.decode(0), "v4");
+        assert_eq!(decoder.decode(-7), "v1");
+        assert_eq!(decoder.decode(42), "v0");
+        assert_eq!(decoder.labels.len(), 5);
+    }
+
+    #[test]
+    fn cell_decodes_opaque_ids_separately_from_text_ids() {
+        z3::with_z3_config(&Config::new(), || {
+            let solver = Solver::new();
+            assert_eq!(solver.check(), SatResult::Sat);
+            let model = solver.get_model().expect("empty solver must produce a model");
+            let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
+            let text_domain = TextDomain::from_plan(&plan);
+            let mut extractor = Extractor::new(&model, &text_domain);
+            let opaque = |label: &str| CellValue::Opaque(String::from(label));
+            for (val, expected) in [
+                (opaque_val(Some(9)), opaque("v0")),
+                (text_val(Some(9)), CellValue::Text(String::from("s0"))),
+                (opaque_val(Some(-3)), opaque("v1")),
+                (opaque_val(None), CellValue::Null),
+                (opaque_val(Some(9)), opaque("v0")),
+                (text_val(Some(-3)), CellValue::Text(String::from("s1"))),
+                (opaque_val(Some(-3)), opaque("v1")),
+            ] {
+                assert_eq!(extractor.cell(&val, "t[0].c"), Ok(expected));
+            }
+        });
+    }
 
     #[test]
     fn table_rejects_rows_that_disagree_with_schema_columns() {

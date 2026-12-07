@@ -14,6 +14,8 @@ mod input_domain;
 mod multipart;
 #[path = "integration/numeric.rs"]
 mod numeric;
+#[path = "integration/opaque.rs"]
+mod opaque;
 #[path = "integration/oracle/mod.rs"]
 mod oracle;
 #[path = "integration/oracle_tests/mod.rs"]

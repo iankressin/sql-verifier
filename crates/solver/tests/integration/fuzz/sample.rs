@@ -10,6 +10,7 @@ use super::temporal_pool::{date_pool, timestamp_pool};
 const INT_DOMAIN: [i128; 5] = [-2, -1, 0, 1, 2];
 const BOOL_DOMAIN: [bool; 2] = [false, true];
 const TEXT_DOMAIN: [&str; 3] = ["a", "b", "s0"];
+const OPAQUE_DOMAIN: [&str; 3] = ["v0", "v1", "v2"];
 const NUMERIC_DOMAIN: [&str; 10] =
     ["-2", "-1", "0", "1", "2", "0.5", "-0.5", "1.25", "-0.001", "999999.999999"];
 const NULL_DENOMINATOR: u64 = 4;
@@ -397,6 +398,9 @@ fn sample_unconstrained_value(
         SqlType::TimestampTz => CellValue::TimestampTz(sample_timestamp(rng)),
         SqlType::Numeric => {
             rng.choose(&numeric_domain(numeric_typmod)).cloned().unwrap_or(CellValue::Null)
+        }
+        SqlType::Opaque => {
+            CellValue::Opaque(rng.choose(&OPAQUE_DOMAIN).copied().unwrap_or("v0").to_owned())
         }
     }
 }

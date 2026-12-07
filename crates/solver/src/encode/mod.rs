@@ -105,6 +105,7 @@ fn alloc_value(col: &ColumnDef, is_null: Bool, col_prefix: &str) -> SymVal {
             SymVal::TimestampTz(Nullable { is_null, val: Int::new_const(val_name) })
         }
         SqlType::Numeric => SymVal::Numeric(Nullable { is_null, val: alloc_numeric(col_prefix) }),
+        SqlType::Opaque => SymVal::Opaque(Nullable { is_null, val: Int::new_const(val_name) }),
     }
 }
 
@@ -118,7 +119,9 @@ fn value_domain(val: &SymVal, col: &ColumnDef, col_prefix: &str, domain: InputDo
             let numeric_domain = domain.numeric_domain();
             return numeric_cell_domain(&sym.val, col_prefix, col.numeric_typmod, numeric_domain);
         }
-        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) => return Vec::new(),
+        SymVal::Int(_) | SymVal::Bool(_) | SymVal::Text(_) | SymVal::Opaque(_) => {
+            return Vec::new();
+        }
     };
     vec![temporal.contains(&sym.val)]
 }
@@ -296,7 +299,8 @@ fn coalesced_sum(table: &SymTable, column: &ColumnName) -> Result<SumTotal> {
         | SqlType::Text
         | SqlType::Date
         | SqlType::Timestamp
-        | SqlType::TimestampTz) => {
+        | SqlType::TimestampTz
+        | SqlType::Opaque) => {
             Err(SolverError::invariant(format!("preserves_sum over non-summable {ty} column")))
         }
     }

@@ -7,11 +7,11 @@ use z3::{Config, SatResult, Solver, with_z3_config};
 use crate::error::SolverError;
 use crate::test_support::{
     assert_invariant_err, assert_numeric_eq, civil_date, civil_timestamp, col_meta,
-    col_meta_qualified, date_val, eval_z3_bool, eval_z3_int, int_val, mk_bool, mk_int, sym_row,
-    sym_table, sym_table_with_scopes, text_val, timestamp_val, timestamptz_val,
+    col_meta_qualified, date_val, eval_z3_bool, eval_z3_int, int_val, mk_bool, mk_int, opaque_val,
+    sym_row, sym_table, sym_table_with_scopes, text_val, timestamp_val, timestamptz_val,
 };
 
-const ALL_TYPES: [SqlType; 7] = [
+const ALL_TYPES: [SqlType; 8] = [
     SqlType::Int,
     SqlType::Bool,
     SqlType::Text,
@@ -19,6 +19,7 @@ const ALL_TYPES: [SqlType; 7] = [
     SqlType::Timestamp,
     SqlType::TimestampTz,
     SqlType::Numeric,
+    SqlType::Opaque,
 ];
 
 use super::{SymBool, SymInt, SymVal};
@@ -82,7 +83,8 @@ fn assert_null_of_type(ty: SqlType) {
         | SymVal::Text(sym)
         | SymVal::Date(sym)
         | SymVal::Timestamp(sym)
-        | SymVal::TimestampTz(sym) => {
+        | SymVal::TimestampTz(sym)
+        | SymVal::Opaque(sym) => {
             assert!(eval_z3_bool(&sym.is_null));
             assert_eq!(eval_z3_int(&sym.val), 0);
         }
@@ -173,6 +175,37 @@ fn temporal_equality_handles_nulls_infinities_and_type_mismatches() {
             assert_invariant_err(&lhs.eq_non_null(rhs));
             assert_invariant_err(&rhs.sql_eq(lhs));
             assert_invariant_err(&lhs.require_same_type(rhs));
+        }
+    });
+}
+
+#[test]
+fn opaque_equality_is_identity_with_null_semantics_and_never_matches_text() {
+    with_z3_config(&Config::new(), || {
+        let token = opaque_val(Some(3));
+        let same_token = opaque_val(Some(3));
+        let other_token = opaque_val(Some(4));
+        let missing = opaque_val(None);
+        assert_eq!(token.sql_type(), SqlType::Opaque);
+        assert!(!eval_z3_bool(token.is_null()));
+        assert!(eval_z3_bool(missing.is_null()));
+
+        assert!(eval_z3_bool(&token.eq_non_null(&same_token).expect("same type")));
+        assert!(!eval_z3_bool(&token.eq_non_null(&other_token).expect("same type")));
+        assert!(!eval_z3_bool(&token.eq_non_null(&missing).expect("same type")));
+        assert!(!eval_z3_bool(&missing.eq_non_null(&missing).expect("same type")));
+        assert!(eval_z3_bool(&missing.is_not_distinct_from(&missing).expect("same type")));
+        assert!(!eval_z3_bool(&token.is_not_distinct_from(&missing).expect("same type")));
+        assert!(eval_z3_bool(&token.is_not_distinct_from(&same_token).expect("same type")));
+        assert!(eval_z3_bool(&token.sql_eq(&missing).expect("same type").is_null));
+
+        let same_id_text = text_val(Some(3));
+        let same_id_int = int_val(Some(3));
+        for rhs in [&same_id_text, &same_id_int] {
+            assert_invariant_err(&token.is_not_distinct_from(rhs));
+            assert_invariant_err(&token.eq_non_null(rhs));
+            assert_invariant_err(&rhs.sql_eq(&token));
+            assert_invariant_err(&token.require_same_type(rhs));
         }
     });
 }
