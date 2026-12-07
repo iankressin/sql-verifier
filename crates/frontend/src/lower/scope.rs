@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use sqlws_ir::{ColumnName, ColumnRef, OutputSchema, SqlType, TableName};
+use sqlws_ir::{ColumnName, ColumnRef, IrError, OutputSchema, SqlType, TableName};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum JoinSide {
@@ -140,31 +140,32 @@ impl FromScope {
         self
     }
 
-    pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> ColumnRef {
+    pub(super) fn resolve_ref(&self, col_ref: ColumnRef) -> Result<ColumnRef, IrError> {
         match &col_ref.table {
             None => {
                 let mut matches = self.visible.iter().filter(|col| col.name == col_ref.column);
                 let Some(first) = matches.next() else {
-                    return col_ref;
+                    return Ok(col_ref);
                 };
                 if first.merged && matches.next().is_none() {
-                    first.target.clone()
+                    Ok(first.target.clone())
                 } else {
-                    col_ref
+                    Ok(col_ref)
                 }
             }
             Some(qualifier) => {
                 let Some(scope) = self.qualified.get(qualifier) else {
-                    return col_ref;
+                    return Ok(col_ref);
                 };
                 if scope.origin != ScopeOrigin::UsingAlias {
-                    return col_ref;
+                    return Ok(col_ref);
                 }
                 scope
                     .columns
                     .iter()
                     .find(|col| col.name == col_ref.column)
-                    .map_or(col_ref, |col| col.target.clone())
+                    .map(|col| col.target.clone())
+                    .ok_or(IrError::UnknownColumn(col_ref))
             }
         }
     }
@@ -295,16 +296,19 @@ columns = [
         let scope =
             FromScope::from_table(left).extend_using(right, merged, Some(TableName::new("j")));
 
-        assert_eq!(scope.resolve_ref(u("x")), q("a", "x"));
-        assert_eq!(scope.resolve_ref(u("a_only")), u("a_only"));
-        assert_eq!(scope.resolve_ref(q("b", "x")), q("b", "x"));
-        assert_eq!(scope.resolve_ref(q("j", "x")), q("a", "x"));
-        assert_eq!(scope.resolve_ref(q("j", "a_only")), q("j", "a_only"));
+        assert_eq!(scope.resolve_ref(u("x")), Ok(q("a", "x")));
+        assert_eq!(scope.resolve_ref(u("a_only")), Ok(u("a_only")));
+        assert_eq!(scope.resolve_ref(q("b", "x")), Ok(q("b", "x")));
+        assert_eq!(scope.resolve_ref(q("j", "x")), Ok(q("a", "x")));
+        assert_eq!(
+            scope.resolve_ref(q("j", "a_only")),
+            Err(IrError::UnknownColumn(q("j", "a_only")))
+        );
 
         let extra = TableScope { scope_name: TableName::new("c"), columns: vec![col("c", "x")] };
         let after_on = scope.extend_on(extra);
-        assert_eq!(after_on.resolve_ref(u("x")), u("x"));
-        assert_eq!(after_on.resolve_ref(q("j", "x")), q("a", "x"));
+        assert_eq!(after_on.resolve_ref(u("x")), Ok(u("x")));
+        assert_eq!(after_on.resolve_ref(q("j", "x")), Ok(q("a", "x")));
         assert_eq!(
             resolve_unique_column(after_on.visible(), &ColumnName::new("x"), JoinSide::Left),
             Err(JoinUsingError::AmbiguousColumn {

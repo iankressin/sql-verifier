@@ -628,9 +628,20 @@ fn using_alias_works_in_where_group_by_aggregates_on_and_chained_using() {
 
 #[test]
 fn using_alias_rejects_non_using_columns_and_duplicate_table_scopes() {
-    let non_using = "SELECT j.a_only FROM a JOIN b USING (x) AS j";
     let expected_col = ColumnRef::qualified(TableName::new("j"), ColumnName::new("a_only"));
-    assert_ir_err(JOIN_SCHEMA_TOML, non_using, &IrError::UnknownColumn(expected_col));
+    let non_using_cases = [
+        "SELECT j.a_only FROM a JOIN b USING (x) AS j",
+        "SELECT j.x FROM a JOIN b USING (x) AS j WHERE j.a_only > 0",
+        "SELECT j.x, COUNT(*) AS cnt FROM a JOIN b USING (x) AS j GROUP BY j.a_only",
+        "SELECT SUM(j.a_only) AS total FROM a JOIN b USING (x) AS j",
+        "SELECT j.a_only::int AS bad FROM a JOIN b USING (x) AS j",
+        "SELECT j.x FROM a JOIN d USING (x) AS j INNER JOIN k ON j.a_only = k.x",
+    ];
+    for sql in non_using_cases {
+        let span =
+            assert_ir_err(JOIN_SCHEMA_TOML, sql, &IrError::UnknownColumn(expected_col.clone()));
+        assert_eq!(&sql[span.offset..span.offset + span.len], "j.a_only", "`{sql}`");
+    }
 
     let collision_cases = [
         ("SELECT a.x FROM a JOIN b USING (x) AS a", "a"),

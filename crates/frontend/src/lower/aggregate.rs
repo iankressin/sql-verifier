@@ -140,7 +140,12 @@ fn group_by_column(
     from_scope: &FromScope,
 ) -> Result<(ColumnRef, Span)> {
     match lowerer.column_ref(expr)? {
-        Some(col_ref) => Ok((from_scope.resolve_ref(col_ref), expr.span())),
+        Some(col_ref) => {
+            let resolved = from_scope
+                .resolve_ref(col_ref)
+                .map_err(|source| lowerer.ir_error(source, expr.span()))?;
+            Ok((resolved, expr.span()))
+        }
         None => Err(lowerer.unsupported(
             "GROUP BY expression (only column references are supported)",
             expr.span(),
@@ -272,7 +277,9 @@ fn argument_column(
     from_scope: &FromScope,
 ) -> Result<ColumnRef> {
     if let Some(col_ref) = lowerer.column_ref(expr)? {
-        return Ok(from_scope.resolve_ref(col_ref));
+        return from_scope
+            .resolve_ref(col_ref)
+            .map_err(|source| lowerer.ir_error(source, expr.span()));
     }
     let problem = if let Expr::Function(_) = expr {
         "nested aggregate inside"

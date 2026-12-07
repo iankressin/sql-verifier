@@ -46,7 +46,10 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_expr(&self, expr: &Expr, cx: &mut ExprCx<'_>) -> Result<ScalarExpression> {
         if let Some(col_ref) = self.column_ref(expr)? {
-            let col_ref = cx.from_scope.resolve_ref(col_ref);
+            let col_ref = cx
+                .from_scope
+                .resolve_ref(col_ref)
+                .map_err(|source| self.ir_error(source, expr.span()))?;
             if let ExprTarget::Select(aggs) = &mut cx.target {
                 aggs.record_column(col_ref.clone(), expr.span());
             }
