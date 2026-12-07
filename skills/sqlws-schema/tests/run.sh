@@ -150,6 +150,7 @@ for image in "${images[@]}"; do
   if [[ $temporal != 0 ]]; then
     expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ Etc/GMT+3
     expect_session_flip "$here/cases/temporal-session-date-order.sql" PGDATESTYLE 'ISO, DMY'
+    expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ -5.504166666666667
   fi
 
   expect_note "partial unique index is reported" 'orders: unique index "orders_open_per_customer" covers only' "$schema"
@@ -214,6 +215,14 @@ for image in "${images[@]}"; do
   expect_zone UTC+3 -03:00 fixed
   expect_zone '<+05:30>-05:30' +05:30 fixed
   expect_zone -3 -03:00 fixed
+  expect_zone 5.504166666666667 +05:30:15 fixed
+  expect_zone -5.504166666666667 -05:30:15 fixed
+  expect_zone 0.0125 +00:00:45 fixed
+  expect_zone 15.999722222222223 +15:59:59 fixed
+  expect_zone -15.999722222222223 -15:59:59 fixed
+  expect_zone FOO-15:59 +15:59 fixed
+  expect_zone 16 '<+16>-16' named
+  expect_zone FOO-16 FOO-16 named
   expect_zone FOO-20 FOO-20 named
   expect_zone America/Sao_Paulo America/Sao_Paulo named
   expect_zone Europe/London Europe/London named

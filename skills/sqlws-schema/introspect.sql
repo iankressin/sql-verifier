@@ -227,10 +227,14 @@ session_zone AS (
       ) THEN NULL
       WHEN s.offset_seconds = 0 THEN 'UTC'
       -- PostgreSQL rejects a numeric offset of 16 hours or more in a date/time literal.
-      WHEN s.offset_seconds % 60 = 0 AND abs(s.offset_seconds) < 16 * 3600 THEN format('%s%s:%s',
+      -- PostgreSQL refuses a zone name whose offset has seconds, but a numeric TimeZone such
+      -- as 5.504166666666667 (hours east) keeps them and reads back as <+05:30:15>-05:30:15.
+      WHEN abs(s.offset_seconds) < 16 * 3600 THEN format('%s%s:%s%s',
         CASE WHEN s.offset_seconds < 0 THEN '-' ELSE '+' END,
         lpad((abs(s.offset_seconds) / 3600)::text, 2, '0'),
-        lpad((abs(s.offset_seconds) % 3600 / 60)::text, 2, '0'))
+        lpad((abs(s.offset_seconds) % 3600 / 60)::text, 2, '0'),
+        CASE WHEN s.offset_seconds % 60 <> 0
+          THEN ':' || lpad((abs(s.offset_seconds) % 60)::text, 2, '0') ELSE '' END)
     END AS fixed_zone
   FROM (
     SELECT
