@@ -9,10 +9,12 @@ mod lower;
 mod prepare;
 mod schema;
 mod span;
+mod temporal;
 
 pub use directives::{QueryDirectives, SpannedLaw, parse_sql_directives};
 pub use error::FrontendError;
-pub use lower::{LoweredQuery, parse_and_lower_sql};
+pub use lower::{LoweredQuery, MalformedRangeDetail, RangeError, RangeType, parse_and_lower_sql};
 pub use prepare::{PreparedQuery, prepare_query};
 pub use schema::{SchemaSpec, parse_schema_toml};
 pub use span::TextSpan;
+pub use temporal::{DateOrder, SessionSettings, SessionTimeZone, TemporalError, UtcOffset};

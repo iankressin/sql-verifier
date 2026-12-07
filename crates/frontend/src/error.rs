@@ -1,6 +1,8 @@
 use sqlws_ir::{IrError, TableName};
 
+use crate::lower::RangeError;
 use crate::span::TextSpan;
+use crate::temporal::TemporalError;
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum FrontendError {
@@ -53,6 +55,20 @@ pub enum FrontendError {
     InvalidIntegerLiteral { raw: String, span: Option<TextSpan> },
 
     #[error("{source}")]
+    InvalidTemporalLiteral {
+        #[source]
+        source: TemporalError,
+        span: Option<TextSpan>,
+    },
+
+    #[error("{source}")]
+    InvalidRange {
+        #[source]
+        source: RangeError,
+        span: Option<TextSpan>,
+    },
+
+    #[error("{source}")]
     Ir {
         #[source]
         source: IrError,
@@ -70,6 +86,8 @@ impl FrontendError {
             | Self::UnsupportedConstruct { span, .. }
             | Self::MissingAlias { span, .. }
             | Self::InvalidIntegerLiteral { span, .. }
+            | Self::InvalidTemporalLiteral { span, .. }
+            | Self::InvalidRange { span, .. }
             | Self::Ir { span, .. } => *span,
             Self::UnknownDirective { span, .. }
             | Self::InvalidDirectiveSyntax { span, .. }

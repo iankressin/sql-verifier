@@ -78,12 +78,14 @@ fn sample_schema() -> SchemaSpec {
 
 fn lower_ok(sql: &str) -> LoweredQuery {
     let schema = sample_schema();
-    parse_and_lower_sql(sql, schema.catalog()).expect("query should parse and lower")
+    parse_and_lower_sql(sql, schema.catalog(), schema.session())
+        .expect("query should parse and lower")
 }
 
 fn lower_err(sql: &str) -> FrontendError {
     let schema = sample_schema();
-    parse_and_lower_sql(sql, schema.catalog()).expect_err("query should fail lowering")
+    parse_and_lower_sql(sql, schema.catalog(), schema.session())
+        .expect_err("query should fail lowering")
 }
 
 fn schema_summary(columns: &[OutputColumn]) -> Vec<(&str, SqlType, bool)> {
@@ -469,7 +471,8 @@ fn snapshot_cte_joined_to_base_table_sharing_column_name() {
     let sql = "WITH r AS (SELECT id, customer_id FROM orders WHERE amount > 0) \
                SELECT r.id AS cte_id, o.id AS base_id, o.amount \
                FROM r INNER JOIN orders o ON r.id = o.id";
-    let lowered = parse_and_lower_sql(sql, schema.catalog()).expect("query should lower");
+    let lowered =
+        parse_and_lower_sql(sql, schema.catalog(), schema.session()).expect("query should lower");
     insta::assert_snapshot!(format!("{}", lowered.plan));
     assert_eq!(
         schema_summary(&lowered.output_schema.columns),
@@ -482,7 +485,8 @@ fn snapshot_cte_joined_to_base_table_sharing_column_name() {
 
     let ambiguous =
         "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id";
-    let err = parse_and_lower_sql(ambiguous, schema.catalog()).expect_err("bare id is ambiguous");
+    let err = parse_and_lower_sql(ambiguous, schema.catalog(), schema.session())
+        .expect_err("bare id is ambiguous");
     let FrontendError::Ir { source, .. } = err else {
         panic!("expected Ir, got {err:?}");
     };
@@ -799,8 +803,12 @@ fn lowers_identifier_casing_group_by_without_aggs_and_alias_collision() {
         "[[tables]]\nname = \"Orders\"\ncolumns = [{ name = \"OrderId\", type = \"int\", nullable = false }]\n",
     )
     .expect("cased schema should parse");
-    let quoted = parse_and_lower_sql(r#"SELECT "OrderId" FROM "Orders""#, cased_schema.catalog())
-        .expect("quoted identifiers should preserve exact case");
+    let quoted = parse_and_lower_sql(
+        r#"SELECT "OrderId" FROM "Orders""#,
+        cased_schema.catalog(),
+        cased_schema.session(),
+    )
+    .expect("quoted identifiers should preserve exact case");
     assert_eq!(
         schema_summary(&quoted.output_schema.columns),
         vec![("OrderId", SqlType::Int, false)]
@@ -893,7 +901,8 @@ fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
                FROM orders o \
                LEFT JOIN customers c ON o.customer_id = c.id \
                GROUP BY o.id, c.id";
-    let lowered = parse_and_lower_sql(sql, schema.catalog()).expect("query should parse and lower");
+    let lowered = parse_and_lower_sql(sql, schema.catalog(), schema.session())
+        .expect("query should parse and lower");
 
     let qref = |t: &str, c: &str| ColumnRef::qualified(TableName::new(t), ColumnName::new(c));
     let uref = |c: &str| ColumnRef::unqualified(ColumnName::new(c));
