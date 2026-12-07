@@ -409,14 +409,14 @@ impl Piece {
 
     fn below(self, upper: Edge) -> Option<Interval> {
         let piece_end = Edge::Open(self.end);
-        let upper = if upper.last_member() <= piece_end.last_member() { upper } else { piece_end };
+        let upper = if upper.last_member() < piece_end.last_member() { upper } else { piece_end };
         Interval::new(Edge::Closed(self.start), upper)
     }
 
     fn above(self, lower: Edge) -> Option<Interval> {
         let piece_start = Edge::Closed(self.start);
         let lower =
-            if lower.first_member() >= piece_start.first_member() { lower } else { piece_start };
+            if lower.first_member() > piece_start.first_member() { lower } else { piece_start };
         Interval::new(lower, Edge::Open(self.end))
     }
 }
