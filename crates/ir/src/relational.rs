@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::expression::{AggregateExpression, ScalarExpression};
-use crate::names::{ColumnName, ColumnRef, TableName};
+use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum JoinKind {
@@ -19,7 +19,7 @@ pub struct ProjectionItem {
 pub enum RelationalExpression {
     Scan {
         table: TableName,
-        alias: Option<TableName>,
+        alias: Option<RelationName>,
     },
     Filter {
         input: Box<RelationalExpression>,
@@ -45,6 +45,6 @@ pub enum RelationalExpression {
     },
     Rename {
         input: Box<RelationalExpression>,
-        alias: TableName,
+        alias: RelationName,
     },
 }

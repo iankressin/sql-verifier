@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CivilDate, CivilTime, ColumnDef,
     ColumnName, ColumnRef, Date, IrError, JoinKind, Law, Literal, OutputColumn, OutputSchema,
-    ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema,
-    Timestamp, TypeContext, UnaryOp, VerificationBound, VerificationSpec, validate_axiom,
-    validate_catalog, validate_law, validate_plan, validate_spec,
+    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
+    TableQualifier, TableSchema, Timestamp, TypeContext, UnaryOp, VerificationBound,
+    VerificationSpec, validate_axiom, validate_catalog, validate_law, validate_plan, validate_spec,
 };
 
 fn col_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
@@ -14,7 +14,16 @@ fn col_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
 
 fn out_col(qualifier: Option<&str>, name: &str, ty: SqlType, nullable: bool) -> OutputColumn {
     OutputColumn {
-        qualifier: qualifier.map(TableName::new),
+        qualifier: qualifier.map(|name| TableQualifier::unqualified(RelationName::new(name))),
+        name: ColumnName::new(name),
+        ty,
+        nullable,
+    }
+}
+
+fn public_out_col(table: &str, name: &str, ty: SqlType, nullable: bool) -> OutputColumn {
+    OutputColumn {
+        qualifier: Some(TableName::public(table).qualifier()),
         name: ColumnName::new(name),
         ty,
         nullable,
@@ -45,18 +54,21 @@ fn sample_catalog() -> Catalog {
         ],
     };
     let mut tables = BTreeMap::new();
-    tables.insert(TableName::new("orders"), orders);
-    tables.insert(TableName::new("customers"), customers);
+    tables.insert(TableName::public("orders"), orders);
+    tables.insert(TableName::public("customers"), customers);
     Catalog { tables }
 }
 
 fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
-    RelationalExpression::Scan { table: TableName::new(table), alias: alias.map(TableName::new) }
+    RelationalExpression::Scan {
+        table: TableName::public(table),
+        alias: alias.map(RelationName::new),
+    }
 }
 
 fn col_ref(table: Option<&str>, column: &str) -> ColumnRef {
     match table {
-        Some(tbl) => ColumnRef::qualified(TableName::new(tbl), ColumnName::new(column)),
+        Some(tbl) => ColumnRef::qualified(RelationName::new(tbl), ColumnName::new(column)),
         None => ColumnRef::unqualified(ColumnName::new(column)),
     }
 }
@@ -153,17 +165,17 @@ fn left_join_forces_right_columns_nullable_and_inner_join_preserves_nullability(
     assert_eq!(
         validate_plan(&catalog, &left_join).map(|s| s.columns[6..].to_vec()),
         Ok(vec![
-            out_col(Some("customers"), "id", SqlType::Int, true),
-            out_col(Some("customers"), "name", SqlType::Text, true),
-            out_col(Some("customers"), "tier", SqlType::Text, true),
+            public_out_col("customers", "id", SqlType::Int, true),
+            public_out_col("customers", "name", SqlType::Text, true),
+            public_out_col("customers", "tier", SqlType::Text, true),
         ])
     );
     assert_eq!(
         validate_plan(&catalog, &inner_join).map(|s| s.columns[6..].to_vec()),
         Ok(vec![
-            out_col(Some("customers"), "id", SqlType::Int, false),
-            out_col(Some("customers"), "name", SqlType::Text, false),
-            out_col(Some("customers"), "tier", SqlType::Text, true),
+            public_out_col("customers", "id", SqlType::Int, false),
+            public_out_col("customers", "name", SqlType::Text, false),
+            public_out_col("customers", "tier", SqlType::Text, true),
         ])
     );
 }
@@ -180,7 +192,10 @@ fn self_join_requires_distinct_aliases() {
     assert_eq!(
         validate_plan(&catalog, &aliased)
             .map(|s| (s.columns[0].qualifier.clone(), s.columns[6].qualifier.clone())),
-        Ok((Some(TableName::new("o1")), Some(TableName::new("o2"))))
+        Ok((
+            Some(TableQualifier::unqualified(RelationName::new("o1"))),
+            Some(TableQualifier::unqualified(RelationName::new("o2"))),
+        ))
     );
 
     let unaliased = RelationalExpression::Join {
@@ -191,12 +206,12 @@ fn self_join_requires_distinct_aliases() {
     };
     assert_eq!(
         validate_plan(&catalog, &unaliased),
-        Err(IrError::DuplicateTableScope(TableName::new("orders")))
+        Err(IrError::DuplicateTableScope(TableName::public("orders").qualifier()))
     );
 }
 
 fn rename(input: RelationalExpression, alias: &str) -> RelationalExpression {
-    RelationalExpression::Rename { input: Box::new(input), alias: TableName::new(alias) }
+    RelationalExpression::Rename { input: Box::new(input), alias: RelationName::new(alias) }
 }
 
 #[test]
@@ -232,7 +247,7 @@ fn rename_requalifies_columns_and_rejects_duplicate_names_and_scopes() {
     };
     assert_eq!(
         validate_plan(&catalog, &clashing_scope),
-        Err(IrError::DuplicateTableScope(TableName::new("c")))
+        Err(IrError::DuplicateTableScope(TableQualifier::unqualified(RelationName::new("c"))))
     );
 
     let join = RelationalExpression::Join {
@@ -400,9 +415,9 @@ fn validate_spec_rejects_foreign_key_mismatch() {
     let fk_mismatch = VerificationSpec {
         catalog,
         axioms: vec![Axiom::ForeignKey {
-            child_table: TableName::new("orders"),
+            child_table: TableName::public("orders"),
             child_column: ColumnName::new("customer_id"),
-            parent_table: TableName::new("customers"),
+            parent_table: TableName::public("customers"),
             parent_column: ColumnName::new("name"),
         }],
         laws: vec![],
@@ -428,7 +443,7 @@ fn validate_spec_rejects_preserves_sum_on_text_columns() {
         catalog: catalog.clone(),
         axioms: vec![],
         laws: vec![Law::PreservesSum {
-            input_table: TableName::new("orders"),
+            input_table: TableName::public("orders"),
             input_column: ColumnName::new("note"),
             output_column: ColumnName::new("total"),
         }],
@@ -447,7 +462,7 @@ fn validate_spec_rejects_preserves_sum_on_text_columns() {
         catalog,
         axioms: vec![],
         laws: vec![Law::PreservesSum {
-            input_table: TableName::new("orders"),
+            input_table: TableName::public("orders"),
             input_column: ColumnName::new("amount"),
             output_column: ColumnName::new("label"),
         }],
@@ -517,15 +532,18 @@ fn validate_spec_accepts_valid_spec_and_empty_catalog() {
         catalog,
         axioms: vec![
             Axiom::Unique {
-                table: TableName::new("customers"),
+                table: TableName::public("customers"),
                 columns: vec![ColumnName::new("id")],
                 nulls_distinct: false,
             },
-            Axiom::NotNull { table: TableName::new("orders"), column: ColumnName::new("amount") },
+            Axiom::NotNull {
+                table: TableName::public("orders"),
+                column: ColumnName::new("amount"),
+            },
             Axiom::ForeignKey {
-                child_table: TableName::new("orders"),
+                child_table: TableName::public("orders"),
                 child_column: ColumnName::new("customer_id"),
-                parent_table: TableName::new("customers"),
+                parent_table: TableName::public("customers"),
                 parent_column: ColumnName::new("id"),
             },
         ],
@@ -533,7 +551,7 @@ fn validate_spec_accepts_valid_spec_and_empty_catalog() {
             Law::Unique { columns: vec![ColumnName::new("customer_id")], nulls_distinct: false },
             Law::NotNull { column: ColumnName::new("customer_id") },
             Law::PreservesSum {
-                input_table: TableName::new("orders"),
+                input_table: TableName::public("orders"),
                 input_column: ColumnName::new("amount"),
                 output_column: ColumnName::new("total_amount"),
             },
@@ -713,7 +731,7 @@ fn duplicate_columns_in_catalog_table_and_unknown_table_rejected() {
         columns: vec![col_def("id", SqlType::Int, false), col_def("id", SqlType::Text, true)],
     };
     let mut tables = BTreeMap::new();
-    tables.insert(TableName::new("dup_tbl"), bad_table);
+    tables.insert(TableName::public("dup_tbl"), bad_table);
     let catalog = Catalog { tables };
 
     assert_eq!(
@@ -722,7 +740,7 @@ fn duplicate_columns_in_catalog_table_and_unknown_table_rejected() {
     );
     assert_eq!(
         validate_plan(&catalog, &scan("missing", None)),
-        Err(IrError::UnknownTable(TableName::new("missing")))
+        Err(IrError::UnknownTable(TableName::public("missing").qualifier()))
     );
 
     let spec = VerificationSpec { catalog, axioms: vec![], laws: vec![], max_bound: bound(2) };
@@ -751,7 +769,7 @@ fn equality_type_mismatch_and_duplicate_axiom_unique_columns_rejected() {
     let dup_axiom = VerificationSpec {
         catalog,
         axioms: vec![Axiom::Unique {
-            table: TableName::new("orders"),
+            table: TableName::public("orders"),
             columns: vec![ColumnName::new("id"), ColumnName::new("id")],
             nulls_distinct: false,
         }],
@@ -771,7 +789,7 @@ fn validate_catalog_axiom_and_law_work_independently() {
 
     let mut bad_tables = BTreeMap::new();
     bad_tables.insert(
-        TableName::new("t"),
+        TableName::public("t"),
         TableSchema {
             columns: vec![col_def("x", SqlType::Int, false), col_def("x", SqlType::Bool, true)],
         },
@@ -782,18 +800,18 @@ fn validate_catalog_axiom_and_law_work_independently() {
     );
 
     let valid_axiom =
-        Axiom::NotNull { table: TableName::new("orders"), column: ColumnName::new("amount") };
+        Axiom::NotNull { table: TableName::public("orders"), column: ColumnName::new("amount") };
     assert_eq!(validate_axiom(&catalog, &valid_axiom), Ok(()));
     let unknown_table_axiom =
-        Axiom::NotNull { table: TableName::new("ghost"), column: ColumnName::new("id") };
+        Axiom::NotNull { table: TableName::public("ghost"), column: ColumnName::new("id") };
     assert_eq!(
         validate_axiom(&catalog, &unknown_table_axiom),
-        Err(IrError::UnknownTable(TableName::new("ghost")))
+        Err(IrError::UnknownTable(TableName::public("ghost").qualifier()))
     );
 
     let output = OutputSchema { columns: vec![out_col(None, "total", SqlType::Int, true)] };
     let valid_law = Law::PreservesSum {
-        input_table: TableName::new("orders"),
+        input_table: TableName::public("orders"),
         input_column: ColumnName::new("amount"),
         output_column: ColumnName::new("total"),
     };
@@ -810,8 +828,8 @@ fn validate_catalog_axiom_and_law_work_independently() {
 
 #[test]
 fn column_ref_matches_and_output_schema_resolve_via_public_api() {
-    let orders = TableName::new("orders");
-    let customers = TableName::new("customers");
+    let orders = TableName::public("orders").qualifier();
+    let customers = TableName::public("customers").qualifier();
     let id = ColumnName::new("id");
     let total = ColumnName::new("total");
 
@@ -821,17 +839,104 @@ fn column_ref_matches_and_output_schema_resolve_via_public_api() {
 
     let schema = OutputSchema {
         columns: vec![
-            out_col(Some("orders"), "id", SqlType::Int, false),
-            out_col(Some("customers"), "id", SqlType::Int, true),
+            public_out_col("orders", "id", SqlType::Int, false),
+            public_out_col("customers", "id", SqlType::Int, true),
             out_col(None, "total", SqlType::Int, true),
         ],
     };
     assert_eq!(
         schema.resolve(&ColumnRef::qualified(orders, id.clone())),
-        Ok(&out_col(Some("orders"), "id", SqlType::Int, false))
+        Ok(&public_out_col("orders", "id", SqlType::Int, false))
     );
     assert_eq!(schema.resolve_unqualified(&total), Ok(&out_col(None, "total", SqlType::Int, true)));
     assert_eq!(schema.resolve_unqualified(&id), Err(IrError::AmbiguousColumn(id)));
+}
+
+#[test]
+fn cross_schema_same_name_join_allows_schema_qualified_and_rejects_ambiguous_bare_ref() {
+    let s1_orders = TableName::qualified("s1", "orders");
+    let s2_orders = TableName::qualified("s2", "orders");
+    let catalog = Catalog {
+        tables: BTreeMap::from([
+            (
+                s1_orders.clone(),
+                TableSchema {
+                    columns: vec![
+                        col_def("id", SqlType::Int, false),
+                        col_def("only_s1", SqlType::Int, false),
+                    ],
+                },
+            ),
+            (s2_orders.clone(), TableSchema { columns: vec![col_def("id", SqlType::Int, false)] }),
+        ]),
+    };
+
+    let join = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(RelationalExpression::Scan { table: s1_orders.clone(), alias: None }),
+        right: Box::new(RelationalExpression::Scan { table: s2_orders.clone(), alias: None }),
+        on: bin(
+            BinaryOp::Eq,
+            ScalarExpression::Column(ColumnRef::qualified(
+                s1_orders.clone(),
+                ColumnName::new("id"),
+            )),
+            ScalarExpression::Column(ColumnRef::qualified(
+                s2_orders.clone(),
+                ColumnName::new("id"),
+            )),
+        ),
+    };
+    assert!(validate_plan(&catalog, &join).is_ok());
+
+    let project_ambiguous = RelationalExpression::Project {
+        input: Box::new(join.clone()),
+        items: vec![proj(col_expr(Some("orders"), "only_s1"), "only_s1")],
+    };
+    assert_eq!(
+        validate_plan(&catalog, &project_ambiguous),
+        Err(IrError::AmbiguousTable(RelationName::new("orders")))
+    );
+
+    let project_unqualified = RelationalExpression::Project {
+        input: Box::new(join),
+        items: vec![proj(col_expr(None, "only_s1"), "only_s1")],
+    };
+    assert!(validate_plan(&catalog, &project_unqualified).is_ok());
+}
+
+#[test]
+fn cross_schema_alias_conflict_and_foreign_key_validation() {
+    let s1_orders = TableName::qualified("s1", "orders");
+    let s2_orders = TableName::qualified("s2", "orders");
+    let catalog = Catalog {
+        tables: BTreeMap::from([
+            (s1_orders.clone(), TableSchema { columns: vec![col_def("id", SqlType::Int, false)] }),
+            (s2_orders.clone(), TableSchema { columns: vec![col_def("id", SqlType::Int, false)] }),
+        ]),
+    };
+
+    let alias_conflict = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(RelationalExpression::Scan {
+            table: s1_orders.clone(),
+            alias: Some(RelationName::new("orders")),
+        }),
+        right: Box::new(RelationalExpression::Scan { table: s2_orders.clone(), alias: None }),
+        on: ScalarExpression::Literal(Literal::Bool(true)),
+    };
+    assert_eq!(
+        validate_plan(&catalog, &alias_conflict),
+        Err(IrError::DuplicateTableScope(s2_orders.qualifier()))
+    );
+
+    let cross_schema_fk = Axiom::ForeignKey {
+        child_table: s1_orders,
+        child_column: ColumnName::new("id"),
+        parent_table: s2_orders,
+        parent_column: ColumnName::new("id"),
+    };
+    assert_eq!(validate_axiom(&catalog, &cross_schema_fk), Ok(()));
 }
 
 fn temporal_catalog() -> Catalog {
@@ -843,7 +948,7 @@ fn temporal_catalog() -> Catalog {
             col_def("label", SqlType::Text, true),
         ],
     };
-    Catalog { tables: BTreeMap::from([(TableName::new("events"), events)]) }
+    Catalog { tables: BTreeMap::from([(TableName::public("events"), events)]) }
 }
 
 fn filter_events(predicate: ScalarExpression) -> RelationalExpression {
