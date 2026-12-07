@@ -1,0 +1,10 @@
+---
+source: crates/frontend/tests/lower_snapshots.rs
+expression: "format!(\"{}\", lowered.plan)"
+---
+Project [o.note AS note, p.order_id AS order_id, p.paid_amount AS paid_amount]
+  Join [LEFT ON o.order_id = p.order_id]
+    Scan orders AS o
+    Rename AS p
+      Project [order_id AS order_id, amount AS paid_amount]
+        Scan payments

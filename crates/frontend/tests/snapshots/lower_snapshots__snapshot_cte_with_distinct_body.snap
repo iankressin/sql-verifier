@@ -1,0 +1,11 @@
+---
+source: crates/frontend/tests/lower_snapshots.rs
+expression: "format!(\"{}\", lowered.plan)"
+---
+Project [c.name AS name]
+  Join [INNER ON c.customer_id = b.customer_id]
+    Scan customers AS c
+    Rename AS b
+      Distinct
+        Project [customer_id AS customer_id]
+          Scan orders
