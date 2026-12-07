@@ -5,8 +5,8 @@ use proptest::prop_oneof;
 use proptest::sample::select;
 use sqlws_ir::{
     AggOp, AggregateExpression, Catalog, ColumnName, ColumnRef, JoinKind, Literal, OutputColumn,
-    OutputSchema, ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName,
-    validate_plan,
+    OutputSchema, ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType,
+    TableName, validate_plan,
 };
 
 use super::expr::{
@@ -36,9 +36,9 @@ impl PlanState {
 }
 
 pub(super) fn single_table_plan_strategy(catalog: &Catalog) -> BoxedStrategy<PlanState> {
-    let t0 = TableName::new("t0");
+    let t0 = TableName::public("t0");
     let scan_catalog = catalog.clone();
-    of(Just(TableName::new("a")))
+    of(Just(RelationName::new("a")))
         .prop_map(move |alias| {
             PlanState::from_plan(
                 scan_catalog.clone(),
@@ -71,12 +71,12 @@ pub(super) fn join_plan_strategy(setup: &JoinSetup, shape: JoinShape) -> BoxedSt
 fn join_stage_strategy(setup: &JoinSetup) -> BoxedStrategy<PlanState> {
     let catalog = setup.catalog.clone();
     let left_plan = RelationalExpression::Scan {
-        table: TableName::new("t0"),
-        alias: Some(TableName::new("a")),
+        table: TableName::public("t0"),
+        alias: Some(RelationName::new("a")),
     };
     let right_plan = RelationalExpression::Scan {
         table: setup.right_table.clone(),
-        alias: Some(TableName::new("b")),
+        alias: Some(RelationName::new("b")),
     };
     let left_schema =
         validate_plan(&catalog, &left_plan).expect("left scan plan must validate against catalog");
@@ -157,7 +157,7 @@ fn optional_rename_strategy(input: PlanState) -> BoxedStrategy<PlanState> {
             }
             optional_filter_strategy(input.with_plan(RelationalExpression::Rename {
                 input: Box::new(input.plan.clone()),
-                alias: TableName::new("r"),
+                alias: RelationName::new("r"),
             }))
         })
         .boxed()

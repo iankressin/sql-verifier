@@ -1,11 +1,12 @@
-use sqlws_ir::{ColumnName, ColumnRef, Date, SqlType, TableName, Timestamp};
+use sqlws_ir::{ColumnName, ColumnRef, Date, RelationName, SqlType, TableName, Timestamp};
 use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver, with_z3_config};
 
+use crate::error::SolverError;
 use crate::test_support::{
-    assert_invariant_err, civil_date, civil_timestamp, col_meta, date_val, eval_z3_bool,
-    eval_z3_int, int_val, mk_bool, mk_int, sym_row, sym_table, text_val, timestamp_val,
-    timestamptz_val,
+    assert_invariant_err, civil_date, civil_timestamp, col_meta, col_meta_qualified, date_val,
+    eval_z3_bool, eval_z3_int, int_val, mk_bool, mk_int, sym_row, sym_table, text_val,
+    timestamp_val, timestamptz_val,
 };
 
 const ALL_TYPES: [SqlType; 6] = [
@@ -328,22 +329,26 @@ fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
         );
 
         assert_eq!(
-            table.resolve(&ColumnRef::qualified(TableName::new("users"), ColumnName::new("id"))),
+            table.resolve(&ColumnRef::qualified(TableName::public("users"), ColumnName::new("id"))),
             Ok(0)
         );
         assert_eq!(
-            table.resolve(&ColumnRef::qualified(TableName::new("orders"), ColumnName::new("id"))),
+            table
+                .resolve(&ColumnRef::qualified(TableName::public("orders"), ColumnName::new("id"))),
             Ok(1)
         );
         assert_eq!(table.resolve(&ColumnRef::unqualified(ColumnName::new("active"))), Ok(2));
         assert_eq!(table.resolve(&ColumnRef::unqualified(ColumnName::new("total"))), Ok(3));
 
         assert_invariant_err(
-            &table.resolve(&ColumnRef::qualified(TableName::new("other"), ColumnName::new("id"))),
+            &table
+                .resolve(&ColumnRef::qualified(TableName::public("other"), ColumnName::new("id"))),
         );
         assert_invariant_err(
-            &table
-                .resolve(&ColumnRef::qualified(TableName::new("users"), ColumnName::new("total"))),
+            &table.resolve(&ColumnRef::qualified(
+                TableName::public("users"),
+                ColumnName::new("total"),
+            )),
         );
         assert_invariant_err(&table.resolve(&ColumnRef::unqualified(ColumnName::new("missing"))));
         assert_invariant_err(&table.resolve(&ColumnRef::unqualified(ColumnName::new("id"))));
@@ -357,7 +362,38 @@ fn sym_table_resolve_handles_qualified_unqualified_unknown_and_ambiguous() {
         );
         assert_invariant_err(
             &dup_qual
-                .resolve(&ColumnRef::qualified(TableName::new("users"), ColumnName::new("id"))),
+                .resolve(&ColumnRef::qualified(TableName::public("users"), ColumnName::new("id"))),
+        );
+    });
+}
+
+#[test]
+fn sym_table_resolve_checks_table_qualifier_ambiguity_before_column_lookup() {
+    with_z3_config(&Config::new(), || {
+        let s1 = TableName::qualified("s1", "orders");
+        let s2 = TableName::qualified("s2", "orders");
+        let table = sym_table(
+            vec![
+                col_meta_qualified(Some(s1.qualifier()), "id", SqlType::Int),
+                col_meta_qualified(Some(s1.qualifier()), "only_s1", SqlType::Int),
+                col_meta_qualified(Some(s2.qualifier()), "id", SqlType::Int),
+            ],
+            Vec::new(),
+        );
+
+        assert_eq!(table.resolve(&ColumnRef::qualified(s1, ColumnName::new("only_s1"))), Ok(1));
+        assert_eq!(table.resolve(&ColumnRef::qualified(s2, ColumnName::new("id"))), Ok(2));
+        assert_eq!(table.resolve(&ColumnRef::unqualified(ColumnName::new("only_s1"))), Ok(1));
+        assert_eq!(
+            table.resolve(&ColumnRef::qualified(
+                RelationName::new("orders"),
+                ColumnName::new("only_s1"),
+            )),
+            Err(SolverError::invariant("ambiguous table reference `orders`")),
+        );
+        assert_eq!(
+            table.resolve(&ColumnRef::qualified(RelationName::new("ghost"), ColumnName::new("id"))),
+            Err(SolverError::invariant("unknown column `ghost.id`")),
         );
     });
 }

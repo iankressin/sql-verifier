@@ -4,7 +4,7 @@ use duckdb::core::LogicalTypeId;
 use duckdb::types::{Decimal, Value};
 use duckdb::{Config, Connection, Row as DuckDbRow, Statement, params_from_iter};
 use sqlws_ir::{
-    Catalog, CellValue, ColumnName, Row, SqlType, TableInstance, TableName, TableSchema,
+    Catalog, CellValue, ColumnName, Row, SchemaName, SqlType, TableInstance, TableName, TableSchema,
 };
 
 use super::error::OracleError;
@@ -45,9 +45,20 @@ impl DuckDbSession {
             .with("autoload_known_extensions", "false")?
             .with("autoinstall_known_extensions", "false")?;
         let conn = Connection::open_in_memory_with_flags(config)?;
-        conn.execute_batch("PRAGMA disable_optimizer; PRAGMA disable_progress_bar;")?;
+        conn.execute_batch(
+            "PRAGMA disable_optimizer; PRAGMA disable_progress_bar; \
+             CREATE SCHEMA IF NOT EXISTS \"public\"; SET search_path = 'public';",
+        )?;
         pin_utc_time_zone_if_icu_is_loaded(&conn)?;
         Ok(Self { conn, active_shapes: BTreeMap::new(), loaded_rows: BTreeMap::new() })
+    }
+
+    pub(crate) fn set_search_path(&mut self, schemas: &[SchemaName]) -> Result<(), OracleError> {
+        let list =
+            schemas.iter().map(|schema| quote_ident(schema.as_str())).collect::<Vec<_>>().join(",");
+        let sql = format!("SET search_path = '{}';", list.replace('\'', "''"));
+        self.conn.execute_batch(&sql)?;
+        Ok(())
     }
 
     pub(crate) fn execute_one(
@@ -91,13 +102,12 @@ impl DuckDbSession {
         if !to_drop.is_empty() {
             let drop_ddl = to_drop
                 .iter()
-                .map(|table_name| {
-                    format!("DROP TABLE IF EXISTS {};", quote_ident(table_name.as_str()))
-                })
+                .map(|table_name| format!("DROP TABLE IF EXISTS {};", quote_table(table_name)))
                 .collect::<Vec<_>>()
                 .join("\n");
             self.conn.execute_batch(&drop_ddl)?;
         }
+        create_catalog_schemas(&self.conn, catalog)?;
         create_catalog_tables(&self.conn, catalog)?;
         for table_name in desired_shapes.keys() {
             self.loaded_rows.insert(table_name.clone(), Vec::new());
@@ -150,6 +160,24 @@ pub(crate) fn quote_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
+pub(crate) fn quote_table(table: &TableName) -> String {
+    format!("{}.{}", quote_ident(table.schema().as_str()), quote_ident(table.name().as_str()))
+}
+
+fn create_catalog_schemas(conn: &Connection, catalog: &Catalog) -> Result<(), OracleError> {
+    let schemas: BTreeSet<&SchemaName> = catalog.tables.keys().map(TableName::schema).collect();
+    if schemas.is_empty() {
+        return Ok(());
+    }
+    let ddl = schemas
+        .into_iter()
+        .map(|schema| format!("CREATE SCHEMA IF NOT EXISTS {};", quote_ident(schema.as_str())))
+        .collect::<Vec<_>>()
+        .join("\n");
+    conn.execute_batch(&ddl)?;
+    Ok(())
+}
+
 fn catalog_ddl_shapes(catalog: &Catalog) -> BTreeMap<TableName, TableDdlShape> {
     catalog
         .tables
@@ -167,7 +195,7 @@ fn prepare_tables<'conn>(
 ) -> Result<Vec<PreparedTable<'conn>>, OracleError> {
     let mut prepared = Vec::with_capacity(catalog.tables.len());
     for (table_name, schema) in &catalog.tables {
-        let delete_sql = format!("DELETE FROM {}", quote_ident(table_name.as_str()));
+        let delete_sql = format!("DELETE FROM {}", quote_table(table_name));
         let insert_sql = build_insert_sql(table_name, schema);
         prepared.push(PreparedTable {
             name: table_name.clone(),
@@ -243,7 +271,7 @@ fn build_unconstrained_create_table_ddl(table_name: &TableName, schema: &TableSc
         .map(|col| format!("{} {}", quote_ident(col.name.as_str()), sql_type_name(col.ty)))
         .collect::<Vec<_>>()
         .join(", ");
-    let quoted_table = quote_ident(table_name.as_str());
+    let quoted_table = quote_table(table_name);
     format!("CREATE TABLE {quoted_table} ({columns});")
 }
 
@@ -255,7 +283,7 @@ fn build_insert_sql(table_name: &TableName, schema: &TableSchema) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let placeholders = vec!["?"; schema.columns.len()].join(", ");
-    let quoted_table = quote_ident(table_name.as_str());
+    let quoted_table = quote_table(table_name);
     format!("INSERT INTO {quoted_table} ({column_list}) VALUES ({placeholders})")
 }
 

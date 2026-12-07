@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
-    ColumnRef, Date, Law, Literal, ProjectionItem, RelationalExpression, Row, ScalarExpression,
-    SqlType, TableInstance, TableName, TableSchema, Timestamp, UnaryOp, VerificationBound,
-    VerificationSpec,
+    ColumnRef, Date, Law, Literal, ProjectionItem, RelationName, RelationalExpression, Row,
+    ScalarExpression, SqlType, TableInstance, TableName, TableSchema, Timestamp, UnaryOp,
+    VerificationBound, VerificationSpec,
 };
 
 pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
@@ -20,7 +20,7 @@ pub(crate) fn bound(value: usize) -> VerificationBound {
 }
 
 pub(crate) fn table_schema(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
-    (TableName::new(name), TableSchema { columns })
+    (TableName::public(name), TableSchema { columns })
 }
 
 pub(crate) fn catalog(tables: Vec<(TableName, TableSchema)>) -> Catalog {
@@ -28,15 +28,18 @@ pub(crate) fn catalog(tables: Vec<(TableName, TableSchema)>) -> Catalog {
 }
 
 pub(crate) fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
-    RelationalExpression::Scan { table: TableName::new(table), alias: alias.map(TableName::new) }
+    RelationalExpression::Scan {
+        table: TableName::public(table),
+        alias: alias.map(RelationName::new),
+    }
 }
 
 pub(crate) fn rename(input: RelationalExpression, alias: &str) -> RelationalExpression {
-    RelationalExpression::Rename { input: Box::new(input), alias: TableName::new(alias) }
+    RelationalExpression::Rename { input: Box::new(input), alias: RelationName::new(alias) }
 }
 
 pub(crate) fn qref(table: &str, column: &str) -> ColumnRef {
-    ColumnRef::qualified(TableName::new(table), ColumnName::new(column))
+    ColumnRef::qualified(RelationName::new(table), ColumnName::new(column))
 }
 
 pub(crate) fn uref(column: &str) -> ColumnRef {
@@ -89,14 +92,14 @@ pub(crate) fn agg_item(op: AggOp, alias: &str) -> AggregateExpression {
 
 pub(crate) fn unique_axiom(table: &str, columns: &[&str], nulls_distinct: bool) -> Axiom {
     Axiom::Unique {
-        table: TableName::new(table),
+        table: TableName::public(table),
         columns: columns.iter().copied().map(ColumnName::new).collect(),
         nulls_distinct,
     }
 }
 
 pub(crate) fn not_null_axiom(table: &str, column: &str) -> Axiom {
-    Axiom::NotNull { table: TableName::new(table), column: ColumnName::new(column) }
+    Axiom::NotNull { table: TableName::public(table), column: ColumnName::new(column) }
 }
 
 pub(crate) fn fk_axiom(
@@ -106,9 +109,9 @@ pub(crate) fn fk_axiom(
     parent_column: &str,
 ) -> Axiom {
     Axiom::ForeignKey {
-        child_table: TableName::new(child_table),
+        child_table: TableName::public(child_table),
         child_column: ColumnName::new(child_column),
-        parent_table: TableName::new(parent_table),
+        parent_table: TableName::public(parent_table),
         parent_column: ColumnName::new(parent_column),
     }
 }
@@ -123,7 +126,7 @@ pub(crate) fn not_null_law(column: &str) -> Law {
 
 pub(crate) fn preserves_sum_law(input_table: &str, input_column: &str, output_column: &str) -> Law {
     Law::PreservesSum {
-        input_table: TableName::new(input_table),
+        input_table: TableName::public(input_table),
         input_column: ColumnName::new(input_column),
         output_column: ColumnName::new(output_column),
     }
@@ -149,7 +152,7 @@ pub(crate) fn table_rows(columns: &[&str], rows: Vec<Row>) -> TableInstance {
 pub(crate) fn inputs<const N: usize>(
     entries: [(&str, TableInstance); N],
 ) -> BTreeMap<TableName, TableInstance> {
-    entries.into_iter().map(|(name, instance)| (TableName::new(name), instance)).collect()
+    entries.into_iter().map(|(name, instance)| (TableName::public(name), instance)).collect()
 }
 
 pub(crate) fn cell<'a>(table: &'a TableInstance, row_idx: usize, column: &str) -> &'a CellValue {

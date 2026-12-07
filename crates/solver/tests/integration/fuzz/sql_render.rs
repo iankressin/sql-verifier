@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 
 use sqlws_ir::{
     AggOp, AggregateExpression, BinaryOp, CivilDate, ColumnRef, Date, JoinKind, Literal,
-    ProjectionItem, RelationalExpression, ScalarExpression, TableName, Timestamp, UnaryOp,
+    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, TableName, Timestamp,
+    UnaryOp,
 };
 
-use crate::oracle::{quote_ident, sql_type_name};
+use crate::oracle::{quote_ident, quote_table, sql_type_name};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SelectDistinct {
@@ -51,7 +52,7 @@ pub(crate) fn render_sql(plan: &RelationalExpression) -> String {
 fn collect_exposed_aliases<'a>(plan: &'a RelationalExpression, aliases: &mut BTreeSet<&'a str>) {
     match plan {
         RelationalExpression::Scan { table, alias } => {
-            aliases.insert(alias.as_ref().unwrap_or(table).as_str());
+            aliases.insert(alias.as_ref().unwrap_or_else(|| table.name()).as_str());
         }
         RelationalExpression::Filter { input, .. }
         | RelationalExpression::Project { input, .. }
@@ -152,7 +153,7 @@ impl SqlRenderer<'_> {
                 let (base, _) = collect_filters(operand);
                 match base {
                     RelationalExpression::Scan { table, alias } => {
-                        let exposed_alias = alias.as_ref().unwrap_or(table);
+                        let exposed_alias = alias.as_ref().unwrap_or_else(|| table.name());
                         self.render_subquery(operand, exposed_alias.as_str())
                     }
                     RelationalExpression::Rename { alias, .. } => {
@@ -280,8 +281,8 @@ fn column_scope_for_source(source: &RelationalExpression) -> ColumnScope {
     }
 }
 
-fn render_scan(table: &TableName, alias: Option<&TableName>) -> String {
-    let quoted_table = quote_ident(table.as_str());
+fn render_scan(table: &TableName, alias: Option<&RelationName>) -> String {
+    let quoted_table = quote_table(table);
     match alias {
         Some(table_alias) => format!("{quoted_table} AS {}", quote_ident(table_alias.as_str())),
         None => quoted_table,
@@ -323,7 +324,14 @@ fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope) -> String {
     let column = quote_ident(col_ref.column.as_str());
     match scope {
         ColumnScope::Qualified => match &col_ref.table {
-            Some(table) => format!("{}.{column}", quote_ident(table.as_str())),
+            Some(table) => match table.schema() {
+                Some(schema) => format!(
+                    "{}.{}.{column}",
+                    quote_ident(schema.as_str()),
+                    quote_ident(table.name().as_str())
+                ),
+                None => format!("{}.{column}", quote_ident(table.name().as_str())),
+            },
             None => column,
         },
         ColumnScope::Unqualified => column,

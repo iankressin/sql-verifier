@@ -25,7 +25,7 @@ fn project_t(items: Vec<(ScalarExpression, &str)>) -> RelationalExpression {
 }
 
 fn input_row_count(cx: &Counterexample) -> usize {
-    cx.inputs.get(&TableName::new("t")).map_or(0, |table| table.rows.len())
+    cx.inputs.get(&TableName::public("t")).map_or(0, |table| table.rows.len())
 }
 
 fn all_null(rows: &[Row]) -> bool {

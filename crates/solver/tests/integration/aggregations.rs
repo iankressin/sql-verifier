@@ -221,7 +221,7 @@ fn assert_count_divergence(orders_cat: &Catalog, plan: &RelationalExpression, sq
     let law = not_null_law("diff_marker");
     let nullable_spec = spec(orders_cat.clone(), Vec::new(), vec![law.clone()], 3);
     let cx = expect_violated_oracle_ok(plan, &nullable_spec, &law, sql);
-    let orders = &cx.inputs[&TableName::new("orders")];
+    let orders = &cx.inputs[&TableName::public("orders")];
     assert_eq!(orders.rows.len(), 1);
     assert_eq!(cell(orders, 0, "note"), &CellValue::Null);
     assert_eq!(cx.output.rows.len(), 1);
@@ -245,8 +245,8 @@ fn left_join_fan_out_breaks_preserves_sum() {
     );
 
     let cx = expect_violated_oracle_ok(&plan, &test_spec, &law, LEFT_JOIN_ORDERS_AMOUNT_SQL);
-    let orders_rows = &cx.inputs[&TableName::new("orders")].rows;
-    let payments_rows = &cx.inputs[&TableName::new("payments")].rows;
+    let orders_rows = &cx.inputs[&TableName::public("orders")].rows;
+    let payments_rows = &cx.inputs[&TableName::public("payments")].rows;
     assert!((1..=2).contains(&orders_rows.len()));
     assert_eq!(payments_rows.len(), 2);
 }
@@ -281,7 +281,7 @@ fn inner_join_without_foreign_key_breaks_preserves_sum() {
 
     let cx =
         expect_violated_oracle_ok(&plan, &test_spec, &law, INNER_JOIN_ORDERS_CUSTOMERS_AMOUNT_SQL);
-    let orders = &cx.inputs[&TableName::new("orders")];
+    let orders = &cx.inputs[&TableName::public("orders")];
     assert_eq!(orders.rows.len(), 1);
     assert!(cx.output.rows.is_empty());
     assert_nonzero_int(cell(orders, 0, "amount"));
@@ -317,7 +317,7 @@ fn distinct_breaks_preserves_sum() {
     let test_spec = spec(orders_amount_catalog(), Vec::new(), vec![law.clone()], 3);
 
     let cx = expect_violated_oracle_ok(&plan, &test_spec, &law, DISTINCT_AMOUNT_SQL);
-    assert_eq!(cx.inputs[&TableName::new("orders")].rows.len(), 2);
+    assert_eq!(cx.inputs[&TableName::public("orders")].rows.len(), 2);
     assert_eq!(cx.output.rows.len(), 1);
 }
 
@@ -355,7 +355,7 @@ fn ungrouped_sum_on_empty_table_fails_not_null_while_preserving_sum() {
     let spec_total = spec(orders_cat.clone(), Vec::new(), vec![not_null_total.clone()], 3);
     let cx =
         expect_violated_oracle_ok(&plan, &spec_total, &not_null_total, UNGROUPED_SUM_COUNT_SQL);
-    assert!(cx.inputs[&TableName::new("orders")].rows.is_empty());
+    assert!(cx.inputs[&TableName::public("orders")].rows.is_empty());
     assert_eq!(cx.output.rows.len(), 1);
     assert_eq!(cell(&cx.output, 0, "total"), &CellValue::Null);
     assert_eq!(cell(&cx.output, 0, "cnt"), &CellValue::Int(0));
@@ -457,7 +457,7 @@ fn chained_left_join_group_by_sum_catches_double_counting() {
     );
 
     let cx = expect_violated_oracle_ok(&plan, &test_spec, &law, CHAINED_LEFT_JOIN_GROUP_BY_SUM_SQL);
-    assert_eq!(cx.inputs[&TableName::new("payments")].rows.len(), 2);
+    assert_eq!(cx.inputs[&TableName::public("payments")].rows.len(), 2);
 }
 
 const GROUP_BY_QUALIFIED_SHARED_BARE_NAME_SQL: &str = concat!(

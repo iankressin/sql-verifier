@@ -36,7 +36,7 @@ fn uref(name: &str) -> ColumnRef {
 }
 
 fn qref(table: &str, name: &str) -> ColumnRef {
-    ColumnRef::qualified(TableName::new(table), ColumnName::new(name))
+    ColumnRef::qualified(TableName::public(table), ColumnName::new(name))
 }
 
 fn agg(op: AggOp, alias: &str) -> AggregateExpression {
@@ -59,17 +59,17 @@ fn left_join_with_empty_right_table_emits_null_padded_right_columns() {
             Vec::new(),
         );
         let inputs = SymInputs::from([
-            (TableName::new("orders"), left_table),
-            (TableName::new("payments"), empty_right),
+            (TableName::public("orders"), left_table),
+            (TableName::public("payments"), empty_right),
         ]);
         let plan = RelationalExpression::Join {
             kind: JoinKind::Left,
             left: Box::new(RelationalExpression::Scan {
-                table: TableName::new("orders"),
+                table: TableName::public("orders"),
                 alias: None,
             }),
             right: Box::new(RelationalExpression::Scan {
-                table: TableName::new("payments"),
+                table: TableName::public("payments"),
                 alias: None,
             }),
             on: ScalarExpression::Binary {
@@ -124,7 +124,7 @@ fn distinct_handles_empty_nulls_duplicates_and_absent_rows() {
         assert_eq!(out.rows.len(), 5);
         let presences: Vec<bool> = out.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
         assert_eq!(presences, vec![false, true, false, true, false]);
-        assert_eq!(out.schema[0].qualifier, Some(TableName::new("t")));
+        assert_eq!(out.schema[0].qualifier, Some(TableName::public("t").qualifier()));
     });
 }
 
@@ -313,12 +313,20 @@ fn left_join_null_pads_temporal_right_columns_with_their_own_types() {
             ],
             Vec::new(),
         );
-        let inputs =
-            SymInputs::from([(TableName::new("l"), left), (TableName::new("r"), empty_right)]);
+        let inputs = SymInputs::from([
+            (TableName::public("l"), left),
+            (TableName::public("r"), empty_right),
+        ]);
         let plan = RelationalExpression::Join {
             kind: JoinKind::Left,
-            left: Box::new(RelationalExpression::Scan { table: TableName::new("l"), alias: None }),
-            right: Box::new(RelationalExpression::Scan { table: TableName::new("r"), alias: None }),
+            left: Box::new(RelationalExpression::Scan {
+                table: TableName::public("l"),
+                alias: None,
+            }),
+            right: Box::new(RelationalExpression::Scan {
+                table: TableName::public("r"),
+                alias: None,
+            }),
             on: ScalarExpression::Literal(Literal::Bool(true)),
         };
         let out = encode_rel(&plan, &inputs, &TextDomain::from_plan(&plan)).expect("left join");
@@ -340,11 +348,11 @@ fn typed_null_item(ty: SqlType, alias: &str) -> ProjectionItem {
 fn single_column_inputs(presences: &[bool]) -> SymInputs {
     let rows = presences.iter().map(|&present| sym_row(present, vec![int_val(Some(7))])).collect();
     let table = sym_table(vec![col_meta(Some("t"), "id", SqlType::Int)], rows);
-    SymInputs::from([(TableName::new("t"), table)])
+    SymInputs::from([(TableName::public("t"), table)])
 }
 
 fn scan_t() -> RelationalExpression {
-    RelationalExpression::Scan { table: TableName::new("t"), alias: None }
+    RelationalExpression::Scan { table: TableName::public("t"), alias: None }
 }
 
 #[test]

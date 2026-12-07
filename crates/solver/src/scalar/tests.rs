@@ -22,7 +22,7 @@ enum TriBool {
 }
 
 fn empty_domain() -> TextDomain {
-    let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
+    let plan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
     TextDomain::from_plan(&plan)
 }
 
@@ -33,7 +33,7 @@ fn text_domain_with(literals: &[&str]) -> TextDomain {
         predicate = bin(BinaryOp::And, predicate, eq);
     }
     let plan = RelationalExpression::Filter {
-        input: Box::new(RelationalExpression::Scan { table: TableName::new("t"), alias: None }),
+        input: Box::new(RelationalExpression::Scan { table: TableName::public("t"), alias: None }),
         predicate,
     };
     TextDomain::from_plan(&plan)
@@ -70,7 +70,7 @@ fn lit_timestamptz(value: Timestamp) -> ScalarExpression {
 fn col_expr(qualifier: Option<&str>, name: &str) -> ScalarExpression {
     let col_ref = qualifier.map_or_else(
         || ColumnRef::unqualified(ColumnName::new(name)),
-        |table| ColumnRef::qualified(TableName::new(table), ColumnName::new(name)),
+        |table| ColumnRef::qualified(TableName::public(table), ColumnName::new(name)),
     );
     ScalarExpression::Column(col_ref)
 }

@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, Date, JoinKind, Literal,
-    RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, Timestamp,
-    UnaryOp, validate_plan,
+    AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, ColumnName, ColumnRef, Date,
+    JoinKind, Literal, RelationalExpression, Row, ScalarExpression, SqlType, TableInstance,
+    TableName, TableSchema, Timestamp, UnaryOp, validate_plan,
 };
 
 use super::sql_render::render_sql;
@@ -73,7 +73,7 @@ fn renders_literals_escaping_and_operators() {
             r#"SELECT NULL AS "n", -7 AS "i", TRUE AS "bt", FALSE AS "bf", 'it''s' AS "s", "#,
             r#"(NOT ("t""1"."f")) AS "un", (- ("t""1"."x")) AS "ug", "#,
             r#"(("t""1"."x") IS NULL) AS "in", (("t""1"."x") IS NOT NULL) AS "inn", "#,
-            r#"(("t""1"."x") + ("t""1"."y")) AS "sum_xy" FROM "a""b" AS "t""1""#,
+            r#"(("t""1"."x") + ("t""1"."y")) AS "sum_xy" FROM "public"."a""b" AS "t""1""#,
         )
     );
 }
@@ -119,8 +119,8 @@ fn renders_distinct_flat_project_stacked_filters_and_nested_joins() {
         render_sql(&plan),
         concat!(
             r#"SELECT DISTINCT "a"."id" AS "id" FROM "#,
-            r#"("a" INNER JOIN "b" ON ((("a"."id") = ("b"."a_id")))) "#,
-            r#"LEFT JOIN "c" AS "c1" ON ((("b"."id") != ("c1"."b_id"))) "#,
+            r#"("public"."a" INNER JOIN "public"."b" ON ((("a"."id") = ("b"."a_id")))) "#,
+            r#"LEFT JOIN "public"."c" AS "c1" ON ((("b"."id") != ("c1"."b_id"))) "#,
             r#"WHERE (((("a"."x") > (0))) AND ((("a"."x") <= (10))))"#,
         )
     );
@@ -158,7 +158,7 @@ fn renders_project_over_grouped_aggregate() {
             r#"SELECT "cust" AS "customer", (("total") - (1)) AS "adj" FROM ("#,
             r#"SELECT "orders"."cust" AS "cust", COUNT(*) AS "cnt", "#,
             r#"COUNT("orders"."amt") AS "nn", CAST(SUM("orders"."amt") AS HUGEINT) AS "total" "#,
-            r#"FROM "orders" WHERE (("orders"."amt") >= (0)) GROUP BY "orders"."cust""#,
+            r#"FROM "public"."orders" WHERE (("orders"."amt") >= (0)) GROUP BY "orders"."cust""#,
             r#") AS "__sub0""#,
         )
     );
@@ -180,7 +180,7 @@ fn renders_project_over_global_aggregate() {
         render_sql(&global_plan),
         concat!(
             r#"SELECT "total" AS "total" FROM ("#,
-            r#"SELECT CAST(SUM("orders"."amt") AS HUGEINT) AS "total" FROM "orders""#,
+            r#"SELECT CAST(SUM("orders"."amt") AS HUGEINT) AS "total" FROM "public"."orders""#,
             r#") AS "__sub0""#,
         )
     );
@@ -212,7 +212,7 @@ fn renders_non_canonical_nesting_via_subquery_alias() {
     assert_eq!(
         render_sql(&outer_proj),
         concat!(
-            r#"SELECT "x" AS "y" FROM (SELECT "t"."x" AS "x" FROM "t") AS "__sub0" "#,
+            r#"SELECT "x" AS "y" FROM (SELECT "t"."x" AS "x" FROM "public"."t") AS "__sub0" "#,
             r#"WHERE (((("x") < (0))) OR ((((("x") > (10))) AND (TRUE))))"#,
         )
     );
@@ -431,7 +431,7 @@ fn render_sql_skips_scan_aliases_when_allocating_subquery_aliases() {
     };
     validate_plan(&cat, &plan).expect("join with __sub0 scan alias must validate");
     let sql = render_sql(&plan);
-    assert!(sql.contains(r#""t0" AS "__sub0""#), "expected scan alias __sub0 in `{sql}`");
+    assert!(sql.contains(r#""public"."t0" AS "__sub0""#), "expected scan alias __sub0 in `{sql}`");
     assert!(sql.contains(r#"AS "__sub1""#), "expected generated subquery alias __sub1 in `{sql}`");
     assert_eq!(sql.matches(r#"AS "__sub0""#).count(), 1, "expected __sub0 only once in `{sql}`");
     let input_tables = inputs([
@@ -493,9 +493,9 @@ fn render_sql_left_joins_renamed_aggregate_with_null_padding() {
     assert_eq!(
         render_sql(&plan),
         concat!(
-            r#"SELECT "c"."id" AS "id", "t"."total" AS "total" FROM "customers" AS "c" "#,
+            r#"SELECT "c"."id" AS "id", "t"."total" AS "total" FROM "public"."customers" AS "c" "#,
             r#"LEFT JOIN (SELECT "orders"."customer_id" AS "customer_id", "#,
-            r#"CAST(SUM("orders"."amount") AS HUGEINT) AS "total" FROM "orders" "#,
+            r#"CAST(SUM("orders"."amount") AS HUGEINT) AS "total" FROM "public"."orders" "#,
             r#"GROUP BY "orders"."customer_id") AS "t" ON ((("c"."id") = ("t"."customer_id")))"#,
         )
     );
@@ -539,7 +539,7 @@ fn renders_temporal_literals_in_duckdb_syntax() {
         render_sql(&plan),
         concat!(
             r#"SELECT DATE '0001-12-31 (BC)' AS "d", TIMESTAMP 'infinity' AS "ts", "#,
-            r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "t""#,
+            r#"TIMESTAMPTZ '2026-11-01 12:00:00.500000+00' AS "tz" FROM "public"."t""#,
         )
     );
 }
@@ -673,4 +673,60 @@ fn rendered_typed_nulls_follow_three_valued_logic_in_duckdb() {
     let no_rows =
         table_rows(&["d_lt", "x_eq", "and_f", "or_t", "not_n", "is_n", "plus", "s"], Vec::new());
     assert_rendered_sql_matches_bag(&cat, &plan, &empty, &no_rows);
+}
+
+#[test]
+fn renders_three_part_column_refs_for_cross_schema_same_name_join() {
+    let s1_orders = TableName::qualified("s1", "orders");
+    let s2_orders = TableName::qualified("s2", "orders");
+    let cat = catalog(vec![
+        (s1_orders.clone(), TableSchema { columns: vec![not_null_col("id", SqlType::Int)] }),
+        (
+            s2_orders.clone(),
+            TableSchema {
+                columns: vec![not_null_col("id", SqlType::Int), null_col("note", SqlType::Text)],
+            },
+        ),
+    ]);
+    let s1_id =
+        ScalarExpression::Column(ColumnRef::qualified(s1_orders.clone(), ColumnName::new("id")));
+    let s2_id =
+        ScalarExpression::Column(ColumnRef::qualified(s2_orders.clone(), ColumnName::new("id")));
+    let s2_note =
+        ScalarExpression::Column(ColumnRef::qualified(s2_orders.clone(), ColumnName::new("note")));
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Join {
+            kind: JoinKind::Left,
+            left: Box::new(RelationalExpression::Scan { table: s1_orders.clone(), alias: None }),
+            right: Box::new(RelationalExpression::Scan { table: s2_orders.clone(), alias: None }),
+            on: bin(BinaryOp::Eq, s1_id.clone(), s2_id),
+        }),
+        items: vec![proj_item(s1_id, "order_id"), proj_item(s2_note, "note")],
+    };
+    assert_eq!(
+        render_sql(&plan),
+        concat!(
+            r#"SELECT "s1"."orders"."id" AS "order_id", "s2"."orders"."note" AS "note" "#,
+            r#"FROM "s1"."orders" LEFT JOIN "s2"."orders" "#,
+            r#"ON ((("s1"."orders"."id") = ("s2"."orders"."id")))"#,
+        )
+    );
+    let input_tables = BTreeMap::from([
+        (s1_orders, table_rows(&["id"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
+        (
+            s2_orders,
+            table_rows(
+                &["id", "note"],
+                vec![row([CellValue::Int(1), CellValue::Text(String::from("ok"))])],
+            ),
+        ),
+    ]);
+    let expected = table_rows(
+        &["order_id", "note"],
+        vec![
+            row([CellValue::Int(1), CellValue::Text(String::from("ok"))]),
+            row([CellValue::Int(2), CellValue::Null]),
+        ],
+    );
+    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
 }

@@ -21,7 +21,7 @@ pub(crate) enum OracleError {
     SchemaNotNullViolated { table: TableName, column: ColumnName, row_index: usize },
 
     #[error("axiom violated ({axiom:?}): {detail}")]
-    AxiomViolated { axiom: Axiom, detail: String },
+    AxiomViolated { axiom: Box<Axiom>, detail: String },
 
     #[error("output columns mismatch: expected {expected:?}, actual {actual:?}")]
     OutputColumnsMismatch { expected: Vec<ColumnName>, actual: Vec<ColumnName> },

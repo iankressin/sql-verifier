@@ -114,7 +114,7 @@ fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_val
     assert_eq!(
         execute_in_duckdb("SELECT amount FROM orders", &orders_catalog, &coerced_inputs),
         Err(OracleError::CellTypeMismatch {
-            table: TableName::new("orders"),
+            table: TableName::public("orders"),
             column: ColumnName::new("amount"),
             expected: SqlType::Int,
             actual: CellValue::Text("123".to_owned()),
@@ -238,7 +238,7 @@ fn duckdb_session_failed_second_row_preserves_previously_loaded_rows() {
     assert_eq!(
         session.execute_one(sql, &cat, &invalid_second_table_row),
         Err(OracleError::CellTypeMismatch {
-            table: TableName::new("payments"),
+            table: TableName::public("payments"),
             column: ColumnName::new("order_id"),
             expected: SqlType::Int,
             actual: CellValue::Text(String::from("bad_fk")),

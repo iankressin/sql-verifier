@@ -1,4 +1,6 @@
-use sqlws_ir::{CivilDate, CivilTime, ColumnName, Date, SqlType, TableName, Timestamp};
+use sqlws_ir::{
+    CivilDate, CivilTime, ColumnName, Date, SqlType, TableName, TableQualifier, Timestamp,
+};
 use z3::ast::{Bool, Int};
 use z3::{SatResult, Solver};
 
@@ -83,7 +85,19 @@ pub(crate) fn civil_timestamp(year: i32, month: u8, day: u8, hour: u8) -> Timest
 }
 
 pub(crate) fn col_meta(qualifier: Option<&str>, name: &str, ty: SqlType) -> SymColMeta {
-    SymColMeta { qualifier: qualifier.map(TableName::new), name: ColumnName::new(name), ty }
+    SymColMeta {
+        qualifier: qualifier.map(|table| TableName::public(table).qualifier()),
+        name: ColumnName::new(name),
+        ty,
+    }
+}
+
+pub(crate) fn col_meta_qualified(
+    qualifier: Option<TableQualifier>,
+    name: &str,
+    ty: SqlType,
+) -> SymColMeta {
+    SymColMeta { qualifier, name: ColumnName::new(name), ty }
 }
 
 pub(crate) fn sym_row(present: bool, vals: Vec<SymVal>) -> SymRow {
