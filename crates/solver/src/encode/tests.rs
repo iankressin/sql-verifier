@@ -87,9 +87,10 @@ fn encode_axioms_handles_text_foreign_key_and_empty_parent_table() {
         let catalog = sample_catalog();
         let (mut inputs, _) = alloc_input_tables(&catalog, 1, InputDomain::POSTGRES);
         let parent_schema = inputs[&TableName::public("parents")].schema.clone();
+        let parent_scopes = inputs[&TableName::public("parents")].scopes.clone();
         inputs.insert(
             TableName::public("parents"),
-            SymTable { schema: parent_schema, rows: Vec::new() },
+            SymTable { schema: parent_schema, scopes: parent_scopes, rows: Vec::new() },
         );
         let fk = Axiom::ForeignKey {
             child_table: TableName::public("children"),

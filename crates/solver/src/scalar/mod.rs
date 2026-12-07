@@ -1,4 +1,6 @@
-use sqlws_ir::{BinaryOp, Literal, ScalarExpression, SqlType, UnaryOp};
+use std::collections::BTreeSet;
+
+use sqlws_ir::{BinaryOp, Literal, ScalarExpression, SqlType, TableQualifier, UnaryOp};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -8,10 +10,11 @@ use crate::text_domain::TextDomain;
 pub(crate) fn infer_expr_type(
     expr: &ScalarExpression,
     schema: &[SymColMeta],
+    scopes: &BTreeSet<TableQualifier>,
 ) -> Result<Option<SqlType>> {
     match expr {
         ScalarExpression::Column(col_ref) => {
-            let idx = resolve_in_schema(schema, col_ref)?;
+            let idx = resolve_in_schema(schema, scopes, col_ref)?;
             let meta = schema.get(idx).ok_or_else(|| {
                 SolverError::invariant(format!("column index {idx} out of bounds"))
             })?;
@@ -39,12 +42,13 @@ pub(crate) fn infer_expr_type(
 pub(crate) fn eval_scalar(
     expr: &ScalarExpression,
     schema: &[SymColMeta],
+    scopes: &BTreeSet<TableQualifier>,
     vals: &[SymVal],
     text_domain: &TextDomain,
 ) -> Result<Option<SymVal>> {
     match expr {
         ScalarExpression::Column(col_ref) => {
-            let idx = resolve_in_schema(schema, col_ref)?;
+            let idx = resolve_in_schema(schema, scopes, col_ref)?;
             let val = vals.get(idx).ok_or_else(|| {
                 SolverError::invariant(format!(
                     "column index {idx} out of bounds for row with {} columns",
@@ -55,11 +59,11 @@ pub(crate) fn eval_scalar(
         }
         ScalarExpression::Literal(lit) => eval_literal(lit, text_domain),
         ScalarExpression::Unary { op, expr: inner } => {
-            eval_unary(*op, eval_scalar(inner, schema, vals, text_domain)?)
+            eval_unary(*op, eval_scalar(inner, schema, scopes, vals, text_domain)?)
         }
         ScalarExpression::Binary { op, left, right } => {
-            let left_val = eval_scalar(left, schema, vals, text_domain)?;
-            let right_val = eval_scalar(right, schema, vals, text_domain)?;
+            let left_val = eval_scalar(left, schema, scopes, vals, text_domain)?;
+            let right_val = eval_scalar(right, schema, scopes, vals, text_domain)?;
             eval_binary(*op, left_val.as_ref(), right_val.as_ref())
         }
     }
@@ -69,10 +73,11 @@ pub(crate) fn eval_scalar(
 pub(crate) fn eval_predicate(
     expr: &ScalarExpression,
     schema: &[SymColMeta],
+    scopes: &BTreeSet<TableQualifier>,
     vals: &[SymVal],
     text_domain: &TextDomain,
 ) -> Result<Bool> {
-    let Some(val) = eval_scalar(expr, schema, vals, text_domain)? else {
+    let Some(val) = eval_scalar(expr, schema, scopes, vals, text_domain)? else {
         return Ok(Bool::from_bool(false));
     };
     Ok(val.as_bool()?.is_true())

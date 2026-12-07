@@ -730,3 +730,197 @@ fn renders_three_part_column_refs_for_cross_schema_same_name_join() {
     );
     assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
 }
+
+fn q3col(table: &TableName, col: &str) -> ScalarExpression {
+    ScalarExpression::Column(ColumnRef::qualified(table.clone(), ColumnName::new(col)))
+}
+
+fn filtered_cross_schema_orders_fixture()
+-> (TableName, TableName, Catalog, RelationalExpression, BTreeMap<TableName, TableInstance>) {
+    let s1 = TableName::qualified("s1", "orders");
+    let s2 = TableName::qualified("s2", "orders");
+    let cat = catalog(vec![
+        (
+            s1.clone(),
+            TableSchema {
+                columns: vec![not_null_col("id", SqlType::Int), null_col("amt", SqlType::Int)],
+            },
+        ),
+        (
+            s2.clone(),
+            TableSchema {
+                columns: vec![not_null_col("id", SqlType::Int), null_col("note", SqlType::Text)],
+            },
+        ),
+    ]);
+    let joined = RelationalExpression::Join {
+        kind: JoinKind::Left,
+        left: Box::new(RelationalExpression::Filter {
+            input: Box::new(RelationalExpression::Scan { table: s1.clone(), alias: None }),
+            predicate: bin(BinaryOp::Gt, q3col(&s1, "id"), int_lit(0)),
+        }),
+        right: Box::new(RelationalExpression::Filter {
+            input: Box::new(RelationalExpression::Scan { table: s2.clone(), alias: None }),
+            predicate: unary(UnaryOp::IsNotNull, q3col(&s2, "note")),
+        }),
+        on: bin(BinaryOp::Eq, q3col(&s1, "id"), q3col(&s2, "id")),
+    };
+    let dup = row([CellValue::Int(1), CellValue::Int(5)]);
+    let input_tables = BTreeMap::from([
+        (
+            s1.clone(),
+            table_rows(
+                &["id", "amt"],
+                vec![
+                    row([CellValue::Int(0), CellValue::Int(1)]),
+                    dup.clone(),
+                    dup,
+                    row([CellValue::Int(2), CellValue::Null]),
+                    row([CellValue::Int(12), CellValue::Int(9)]),
+                ],
+            ),
+        ),
+        (
+            s2.clone(),
+            table_rows(
+                &["id", "note"],
+                vec![
+                    row([CellValue::Int(1), CellValue::Text(String::from("paid"))]),
+                    row([CellValue::Int(2), CellValue::Null]),
+                ],
+            ),
+        ),
+    ]);
+    (s1, s2, cat, joined, input_tables)
+}
+
+#[test]
+fn renders_and_replays_filtered_unaliased_cross_schema_same_name_join() {
+    let (s1, s2, cat, joined, input_tables) = filtered_cross_schema_orders_fixture();
+    let plan = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Filter {
+            input: Box::new(joined),
+            predicate: bin(BinaryOp::Lt, q3col(&s1, "id"), int_lit(10)),
+        }),
+        items: vec![
+            proj_item(q3col(&s1, "id"), "order_id"),
+            proj_item(q3col(&s1, "amt"), "amt"),
+            proj_item(q3col(&s2, "note"), "note"),
+        ],
+    };
+    assert_eq!(
+        render_sql(&plan),
+        concat!(
+            r#"SELECT "__sub0"."id" AS "order_id", "__sub0"."amt" AS "amt", "__sub1"."note" AS "note" "#,
+            r#"FROM (SELECT * FROM "s1"."orders" WHERE (("s1"."orders"."id") > (0))) AS "__sub0" "#,
+            r#"LEFT JOIN (SELECT * FROM "s2"."orders" WHERE (("s2"."orders"."note") IS NOT NULL)) AS "__sub1" "#,
+            r#"ON ((("__sub0"."id") = ("__sub1"."id"))) "#,
+            r#"WHERE (("__sub0"."id") < (10))"#,
+        )
+    );
+
+    let matched =
+        row([CellValue::Int(1), CellValue::Int(5), CellValue::Text(String::from("paid"))]);
+    let expected = table_rows(
+        &["order_id", "amt", "note"],
+        vec![matched.clone(), matched, row([CellValue::Int(2), CellValue::Null, CellValue::Null])],
+    );
+    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+
+    let empty_tables = BTreeMap::from([
+        (s1, table_rows(&["id", "amt"], Vec::new())),
+        (s2, table_rows(&["id", "note"], Vec::new())),
+    ]);
+    assert_rendered_sql_matches_bag(
+        &cat,
+        &plan,
+        &empty_tables,
+        &table_rows(&["order_id", "amt", "note"], Vec::new()),
+    );
+}
+
+#[test]
+fn renders_and_replays_grouped_filtered_unaliased_cross_schema_join() {
+    let (s1, s2, cat, joined, input_tables) = filtered_cross_schema_orders_fixture();
+    let grouped_plan = RelationalExpression::Aggregate {
+        input: Box::new(joined),
+        group_by: vec![ColumnRef::qualified(s1.clone(), ColumnName::new("id"))],
+        aggregates: vec![
+            agg_item(AggOp::Sum(ColumnRef::qualified(s1, ColumnName::new("amt"))), "total"),
+            agg_item(
+                AggOp::CountColumn(ColumnRef::qualified(s2, ColumnName::new("note"))),
+                "notes",
+            ),
+        ],
+    };
+    let grouped_expected = table_rows(
+        &["id", "total", "notes"],
+        vec![
+            row([CellValue::Int(1), CellValue::Int(10), CellValue::Int(2)]),
+            row([CellValue::Int(2), CellValue::Null, CellValue::Int(0)]),
+            row([CellValue::Int(12), CellValue::Int(9), CellValue::Int(0)]),
+        ],
+    );
+    assert_rendered_sql_matches_bag(&cat, &grouped_plan, &input_tables, &grouped_expected);
+}
+
+#[test]
+fn renders_and_replays_nested_filtered_unaliased_join_with_mixed_qualifiers() {
+    let s1 = TableName::qualified("s1", "orders");
+    let s2 = TableName::qualified("s2", "orders");
+    let s3 = TableName::qualified("s3", "items");
+    let cat = catalog(vec![
+        (s1.clone(), TableSchema { columns: vec![not_null_col("id", SqlType::Int)] }),
+        (s2.clone(), TableSchema { columns: vec![not_null_col("id", SqlType::Int)] }),
+        (
+            s3.clone(),
+            TableSchema {
+                columns: vec![
+                    not_null_col("order_id", SqlType::Int),
+                    not_null_col("sku", SqlType::Text),
+                ],
+            },
+        ),
+    ]);
+    let inner_join = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(RelationalExpression::Filter {
+            input: Box::new(RelationalExpression::Scan { table: s1.clone(), alias: None }),
+            predicate: bin(BinaryOp::Gte, q3col(&s1, "id"), int_lit(1)),
+        }),
+        right: Box::new(RelationalExpression::Scan { table: s2.clone(), alias: None }),
+        on: bin(BinaryOp::Eq, q3col(&s1, "id"), q3col(&s2, "id")),
+    };
+    let outer_join = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(inner_join),
+        right: Box::new(RelationalExpression::Filter {
+            input: Box::new(RelationalExpression::Scan { table: s3.clone(), alias: None }),
+            predicate: bin(BinaryOp::Gt, qcol("items", "order_id"), int_lit(0)),
+        }),
+        on: bin(BinaryOp::Eq, q3col(&s1, "id"), qcol("items", "order_id")),
+    };
+    let plan = RelationalExpression::Project {
+        input: Box::new(outer_join),
+        items: vec![proj_item(q3col(&s1, "id"), "id"), proj_item(qcol("items", "sku"), "sku")],
+    };
+    let input_tables = BTreeMap::from([
+        (s1, table_rows(&["id"], vec![row([CellValue::Int(1)]), row([CellValue::Int(2)])])),
+        (s2, table_rows(&["id"], vec![row([CellValue::Int(1)])])),
+        (
+            s3,
+            table_rows(
+                &["order_id", "sku"],
+                vec![
+                    row([CellValue::Int(1), CellValue::Text(String::from("widget"))]),
+                    row([CellValue::Int(2), CellValue::Text(String::from("skip"))]),
+                ],
+            ),
+        ),
+    ]);
+    let expected = table_rows(
+        &["id", "sku"],
+        vec![row([CellValue::Int(1), CellValue::Text(String::from("widget"))])],
+    );
+    assert_rendered_sql_matches_bag(&cat, &plan, &input_tables, &expected);
+}

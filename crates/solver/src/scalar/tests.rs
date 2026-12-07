@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlws_ir::{
     BinaryOp, ColumnName, ColumnRef, Date, Literal, RelationalExpression, ScalarExpression,
     SqlType, TableName, Timestamp, UnaryOp,
@@ -103,7 +105,8 @@ fn assert_scalar_bool(
     domain: &TextDomain,
     expected: TriBool,
 ) {
-    let val = eval_scalar(expr, schema, vals, domain).expect("expected Ok(Some(SymVal::Bool))");
+    let val = eval_scalar(expr, schema, &BTreeSet::new(), vals, domain)
+        .expect("expected Ok(Some(SymVal::Bool))");
     match val {
         Some(SymVal::Bool(sym)) => assert_sym_bool(&sym, expected),
         other => panic!("expected Some(SymVal::Bool), got {other:?}"),
@@ -117,7 +120,8 @@ fn assert_scalar_int(
     domain: &TextDomain,
     expected: Option<i64>,
 ) {
-    let val = eval_scalar(expr, schema, vals, domain).expect("expected Ok(Some(SymVal::Int))");
+    let val = eval_scalar(expr, schema, &BTreeSet::new(), vals, domain)
+        .expect("expected Ok(Some(SymVal::Int))");
     match val {
         Some(SymVal::Int(sym)) => {
             assert_eq!(eval_z3_bool(&sym.is_null), expected.is_none());
@@ -136,7 +140,8 @@ fn assert_scalar_text(
     domain: &TextDomain,
     expected: Option<i64>,
 ) {
-    let val = eval_scalar(expr, schema, vals, domain).expect("expected Ok(Some(SymVal::Text))");
+    let val = eval_scalar(expr, schema, &BTreeSet::new(), vals, domain)
+        .expect("expected Ok(Some(SymVal::Text))");
     match val {
         Some(SymVal::Text(sym)) => {
             assert_eq!(eval_z3_bool(&sym.is_null), expected.is_none());
@@ -155,7 +160,8 @@ fn assert_predicate_eq(
     domain: &TextDomain,
     expected: bool,
 ) {
-    let pred = eval_predicate(expr, schema, vals, domain).expect("expected Ok predicate");
+    let pred = eval_predicate(expr, schema, &BTreeSet::new(), vals, domain)
+        .expect("expected Ok predicate");
     assert_eq!(eval_z3_bool(&pred), expected);
 }
 
@@ -243,9 +249,10 @@ fn eq_and_neq_across_types_and_nulls() {
 fn uninterned_text_literal_returns_internal_invariant_not_solver_unknown() {
     with_z3_config(&Config::new(), || {
         let domain = text_domain_with(&["alpha"]);
-        assert_invariant_err(&eval_scalar(&lit_text("gamma"), &[], &[], &domain));
+        let scopes = BTreeSet::new();
+        assert_invariant_err(&eval_scalar(&lit_text("gamma"), &[], &scopes, &[], &domain));
         let uninterned_eq = bin(BinaryOp::Eq, lit_text("gamma"), lit_text("alpha"));
-        assert_invariant_err(&eval_scalar(&uninterned_eq, &[], &[], &domain));
+        assert_invariant_err(&eval_scalar(&uninterned_eq, &[], &scopes, &[], &domain));
     });
 }
 
@@ -285,10 +292,11 @@ fn eval_predicate_filters_unknown_and_rejects_non_bool() {
             assert_predicate_eq(&expr, &schema, &vals, &domain, expected);
         }
 
+        let scopes = BTreeSet::new();
         for expr in
             [lit_int(1), col_expr(None, "i_val"), lit_text("alpha"), col_expr(None, "t_val")]
         {
-            assert_invariant_err(&eval_predicate(&expr, &schema, &vals, &domain));
+            assert_invariant_err(&eval_predicate(&expr, &schema, &scopes, &vals, &domain));
         }
     });
 }
@@ -403,7 +411,10 @@ fn scalar_operator_mismatches_column_resolution_and_symbolic_eq() {
         assert_scalar_int(&col_expr(Some("orders"), "amount"), &schema, &vals, &domain, Some(25));
         assert_scalar_bool(&col_expr(None, "paid"), &schema, &vals, &domain, TriBool::True);
         assert_scalar_text(&col_expr(None, "label"), &schema, &vals, &domain, Some(hello_id));
-        assert!(eval_scalar(&lit_null(), &schema, &vals, &domain).expect("null").is_none());
+        let scopes = BTreeSet::new();
+        assert!(
+            eval_scalar(&lit_null(), &schema, &scopes, &vals, &domain).expect("null").is_none()
+        );
 
         for expr in [
             bin(BinaryOp::Eq, lit_int(1), lit_bool(true)),
@@ -415,7 +426,7 @@ fn scalar_operator_mismatches_column_resolution_and_symbolic_eq() {
             col_expr(None, "missing"),
             col_expr(Some("other"), "amount"),
         ] {
-            assert_invariant_err(&eval_scalar(&expr, &schema, &vals, &domain));
+            assert_invariant_err(&eval_scalar(&expr, &schema, &scopes, &vals, &domain));
         }
 
         let x = SymInt { is_null: Bool::new_const("x_null"), val: Int::new_const("x_val") };
@@ -425,6 +436,7 @@ fn scalar_operator_mismatches_column_resolution_and_symbolic_eq() {
         let eq_pred = eval_predicate(
             &bin(BinaryOp::Eq, col_expr(None, "x"), col_expr(None, "y")),
             &sym_schema,
+            &scopes,
             &sym_vals,
             &domain,
         )
@@ -473,8 +485,9 @@ fn temporal_ladders() -> [(SqlType, [ScalarExpression; 5]); 3] {
 fn temporal_ordering_places_infinities_around_every_finite_value() {
     with_z3_config(&Config::new(), || {
         let domain = empty_domain();
+        let scopes = BTreeSet::new();
         for (ty, ladder) in temporal_ladders() {
-            assert_eq!(infer_expr_type(&ladder[2], &[]), Ok(Some(ty)));
+            assert_eq!(infer_expr_type(&ladder[2], &[], &scopes), Ok(Some(ty)));
             assert_ladder_is_strictly_increasing(&ladder, &domain);
         }
     });
@@ -542,6 +555,7 @@ fn temporal_operands_reject_arithmetic_and_cross_type_comparisons() {
         let date = lit_date(civil_date(2026, 11, 1));
         let timestamp = lit_timestamp(civil_timestamp(2026, 11, 1, 0));
         let timestamptz = lit_timestamptz(civil_timestamp(2026, 11, 1, 0));
+        let scopes = BTreeSet::new();
         for expr in [
             bin(BinaryOp::Add, date.clone(), lit_int(1)),
             bin(BinaryOp::Sub, timestamp.clone(), timestamp.clone()),
@@ -554,7 +568,7 @@ fn temporal_operands_reject_arithmetic_and_cross_type_comparisons() {
             bin(BinaryOp::Eq, date, timestamp.clone()),
             bin(BinaryOp::Neq, timestamp, timestamptz),
         ] {
-            assert_invariant_err(&eval_scalar(&expr, &[], &[], &domain));
+            assert_invariant_err(&eval_scalar(&expr, &[], &scopes, &[], &domain));
         }
     });
 }
@@ -618,15 +632,17 @@ fn is_equality(expr: &ScalarExpression) -> bool {
 fn typed_nulls_evaluate_to_a_null_of_their_own_type() {
     with_z3_config(&Config::new(), || {
         let domain = empty_domain();
+        let scopes = BTreeSet::new();
         for ty in ALL_TYPES {
             let null = lit_typed_null(ty);
-            assert_eq!(infer_expr_type(&null, &[]), Ok(Some(ty)));
-            let value = eval_scalar(&null, &[], &[], &domain).expect("typed NULL evaluates");
+            assert_eq!(infer_expr_type(&null, &[], &scopes), Ok(Some(ty)));
+            let value =
+                eval_scalar(&null, &[], &scopes, &[], &domain).expect("typed NULL evaluates");
             let Some(value) = value else { panic!("NULL::{ty} must keep its type") };
             assert_eq!(value.sql_type(), ty);
             assert!(eval_z3_bool(value.is_null()), "NULL::{ty} must be NULL");
         }
-        assert_eq!(infer_expr_type(&lit_null(), &[]), Ok(None));
+        assert_eq!(infer_expr_type(&lit_null(), &[], &scopes), Ok(None));
     });
 }
 
@@ -686,6 +702,7 @@ fn typed_bool_null_follows_kleene_logic_in_and_or_not() {
 fn typed_int_null_propagates_through_arithmetic() {
     with_z3_config(&Config::new(), || {
         let domain = empty_domain();
+        let scopes = BTreeSet::new();
         let null = || lit_typed_null(SqlType::Int);
         for expr in [
             bin(BinaryOp::Add, null(), lit_int(1)),
@@ -694,7 +711,7 @@ fn typed_int_null_propagates_through_arithmetic() {
             bin(BinaryOp::Sub, null(), lit_null()),
             un(UnaryOp::Neg, null()),
         ] {
-            assert_eq!(infer_expr_type(&expr, &[]), Ok(Some(SqlType::Int)));
+            assert_eq!(infer_expr_type(&expr, &[], &scopes), Ok(Some(SqlType::Int)));
             assert_scalar_int(&expr, &[], &[], &domain, None);
         }
     });
@@ -704,13 +721,14 @@ fn typed_int_null_propagates_through_arithmetic() {
 fn typed_nulls_keep_the_type_rules_an_untyped_null_escapes() {
     with_z3_config(&Config::new(), || {
         let domain = text_domain_with(&["alpha"]);
+        let scopes = BTreeSet::new();
         for ty in ALL_TYPES {
             let other = non_null_literal(other_type(ty));
             for expr in [
                 bin(BinaryOp::Eq, lit_typed_null(ty), other.clone()),
                 bin(BinaryOp::Neq, other, lit_typed_null(ty)),
             ] {
-                assert_invariant_err(&eval_scalar(&expr, &[], &[], &domain));
+                assert_invariant_err(&eval_scalar(&expr, &[], &scopes, &[], &domain));
             }
         }
         for expr in [
@@ -722,8 +740,14 @@ fn typed_nulls_keep_the_type_rules_an_untyped_null_escapes() {
             un(UnaryOp::Not, lit_typed_null(SqlType::Int)),
             bin(BinaryOp::And, lit_typed_null(SqlType::Text), lit_bool(true)),
         ] {
-            assert_invariant_err(&eval_scalar(&expr, &[], &[], &domain));
+            assert_invariant_err(&eval_scalar(&expr, &[], &scopes, &[], &domain));
         }
-        assert_invariant_err(&eval_predicate(&lit_typed_null(SqlType::Int), &[], &[], &domain));
+        assert_invariant_err(&eval_predicate(
+            &lit_typed_null(SqlType::Int),
+            &[],
+            &scopes,
+            &[],
+            &domain,
+        ));
     });
 }

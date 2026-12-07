@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlws_ir::{Axiom, Catalog, ColumnName, ColumnRef, Date, Law, SqlType, TableSchema, Timestamp};
 use z3::ast::{Bool, Int};
 
@@ -31,7 +33,10 @@ pub(crate) fn alloc_input_tables(
             .map(|row_idx| alloc_row(&table_prefix, schema, row_idx, domain, &mut constraints))
             .collect();
         constraints.extend(prefix_packed_symmetry_constraints(&rows));
-        tables.insert(name.clone(), SymTable { schema: col_meta, rows });
+        tables.insert(
+            name.clone(),
+            SymTable { schema: col_meta, scopes: BTreeSet::from([qualifier]), rows },
+        );
     }
     (tables, constraints)
 }

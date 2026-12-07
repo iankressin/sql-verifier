@@ -1,12 +1,25 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
     AggOp, AggregateExpression, BinaryOp, CivilDate, ColumnRef, Date, JoinKind, Literal,
-    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, TableName, Timestamp,
-    UnaryOp,
+    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, TableName,
+    TableQualifier, Timestamp, UnaryOp,
 };
 
 use crate::oracle::{quote_ident, quote_table, sql_type_name};
+
+type QualifierRewrites = BTreeMap<TableQualifier, RelationName>;
+
+struct RenderedFrom {
+    sql: String,
+    rewrites: QualifierRewrites,
+}
+
+impl RenderedFrom {
+    fn plain(sql: String) -> Self {
+        Self { sql, rewrites: BTreeMap::new() }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SelectDistinct {
@@ -24,8 +37,8 @@ impl SelectDistinct {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ColumnScope {
-    Qualified,
+enum ColumnScope<'a> {
+    Qualified(&'a QualifierRewrites),
     Unqualified,
 }
 
@@ -107,7 +120,8 @@ impl SqlRenderer<'_> {
         distinct: SelectDistinct,
     ) -> String {
         let (base, predicates) = collect_filters(source);
-        let scope = column_scope_for_source(base);
+        let RenderedFrom { sql: from_sql, rewrites } = self.render_from_source(base);
+        let scope = column_scope_for_source(base, &rewrites);
         let projection = match select_list {
             SelectList::Star => String::from("*"),
             SelectList::Projection(items) => render_projection_items(items, scope),
@@ -115,7 +129,6 @@ impl SqlRenderer<'_> {
                 render_aggregate_select_list(group_by, aggregates, scope)
             }
         };
-        let from_sql = self.render_from_source(base);
         let where_sql = render_where_clause(&predicates, scope);
         let group_by_sql = match select_list {
             SelectList::Aggregate { group_by, .. } => render_group_by_clause(group_by, scope),
@@ -124,51 +137,67 @@ impl SqlRenderer<'_> {
         format!("{} {projection} FROM {from_sql}{where_sql}{group_by_sql}", distinct.keyword())
     }
 
-    fn render_from_source(&mut self, source: &RelationalExpression) -> String {
+    fn render_from_source(&mut self, source: &RelationalExpression) -> RenderedFrom {
         match source {
-            RelationalExpression::Scan { table, alias } => render_scan(table, alias.as_ref()),
+            RelationalExpression::Scan { table, alias } => {
+                RenderedFrom::plain(render_scan(table, alias.as_ref()))
+            }
             RelationalExpression::Join { kind, left, right, on } => {
                 self.render_join(*kind, left, right, on)
             }
             RelationalExpression::Rename { input, alias } => {
-                self.render_subquery(input, alias.as_str())
+                RenderedFrom::plain(self.render_subquery(input, alias.as_str()))
             }
             RelationalExpression::Filter { .. }
             | RelationalExpression::Project { .. }
             | RelationalExpression::Aggregate { .. }
-            | RelationalExpression::Distinct { .. } => self.render_auto_subquery(source),
+            | RelationalExpression::Distinct { .. } => {
+                RenderedFrom::plain(self.render_auto_subquery(source))
+            }
         }
     }
 
-    fn render_join_operand(&mut self, operand: &RelationalExpression) -> String {
+    fn render_join_operand(&mut self, operand: &RelationalExpression) -> RenderedFrom {
         match operand {
-            RelationalExpression::Scan { table, alias } => render_scan(table, alias.as_ref()),
+            RelationalExpression::Scan { table, alias } => {
+                RenderedFrom::plain(render_scan(table, alias.as_ref()))
+            }
             RelationalExpression::Join { kind, left, right, on } => {
-                format!("({})", self.render_join(*kind, left, right, on))
+                let inner = self.render_join(*kind, left, right, on);
+                RenderedFrom { sql: format!("({})", inner.sql), rewrites: inner.rewrites }
             }
             RelationalExpression::Rename { input, alias } => {
-                self.render_subquery(input, alias.as_str())
+                RenderedFrom::plain(self.render_subquery(input, alias.as_str()))
             }
-            RelationalExpression::Filter { .. } => {
-                let (base, _) = collect_filters(operand);
-                match base {
-                    RelationalExpression::Scan { table, alias } => {
-                        let exposed_alias = alias.as_ref().unwrap_or_else(|| table.name());
-                        self.render_subquery(operand, exposed_alias.as_str())
-                    }
-                    RelationalExpression::Rename { alias, .. } => {
-                        self.render_subquery(operand, alias.as_str())
-                    }
-                    RelationalExpression::Filter { .. }
-                    | RelationalExpression::Project { .. }
-                    | RelationalExpression::Join { .. }
-                    | RelationalExpression::Aggregate { .. }
-                    | RelationalExpression::Distinct { .. } => self.render_auto_subquery(operand),
-                }
-            }
+            RelationalExpression::Filter { .. } => self.render_filtered_join_operand(operand),
             RelationalExpression::Project { .. }
             | RelationalExpression::Aggregate { .. }
-            | RelationalExpression::Distinct { .. } => self.render_auto_subquery(operand),
+            | RelationalExpression::Distinct { .. } => {
+                RenderedFrom::plain(self.render_auto_subquery(operand))
+            }
+        }
+    }
+
+    fn render_filtered_join_operand(&mut self, operand: &RelationalExpression) -> RenderedFrom {
+        let (base, _) = collect_filters(operand);
+        match base {
+            RelationalExpression::Scan { alias: Some(alias), .. }
+            | RelationalExpression::Rename { alias, .. } => {
+                RenderedFrom::plain(self.render_subquery(operand, alias.as_str()))
+            }
+            RelationalExpression::Scan { table, alias: None } => {
+                let alias = self.next_subquery_alias();
+                let sql = self.render_subquery(operand, &alias);
+                let rewrites = BTreeMap::from([(table.qualifier(), RelationName::new(alias))]);
+                RenderedFrom { sql, rewrites }
+            }
+            RelationalExpression::Filter { .. }
+            | RelationalExpression::Project { .. }
+            | RelationalExpression::Join { .. }
+            | RelationalExpression::Aggregate { .. }
+            | RelationalExpression::Distinct { .. } => {
+                RenderedFrom::plain(self.render_auto_subquery(operand))
+            }
         }
     }
 
@@ -188,22 +217,25 @@ impl SqlRenderer<'_> {
         left: &RelationalExpression,
         right: &RelationalExpression,
         on: &ScalarExpression,
-    ) -> String {
-        let left_sql = self.render_join_operand(left);
-        let right_sql = self.render_join_operand(right);
+    ) -> RenderedFrom {
+        let left_rendered = self.render_join_operand(left);
+        let right_rendered = self.render_join_operand(right);
+        let mut rewrites = left_rendered.rewrites;
+        rewrites.extend(right_rendered.rewrites);
         let kind_sql = match kind {
             JoinKind::Inner => "INNER JOIN",
             JoinKind::Left => "LEFT JOIN",
         };
-        let on_sql = render_scalar(on, ColumnScope::Qualified);
-        format!("{left_sql} {kind_sql} {right_sql} ON ({on_sql})")
+        let on_sql = render_scalar(on, ColumnScope::Qualified(&rewrites));
+        let sql = format!("{} {kind_sql} {} ON ({on_sql})", left_rendered.sql, right_rendered.sql);
+        RenderedFrom { sql, rewrites }
     }
 }
 
 fn render_aggregate_select_list(
     group_by: &[ColumnRef],
     aggregates: &[AggregateExpression],
-    scope: ColumnScope,
+    scope: ColumnScope<'_>,
 ) -> String {
     let mut items = Vec::with_capacity(group_by.len() + aggregates.len());
     for col_ref in group_by {
@@ -220,7 +252,7 @@ fn render_aggregate_select_list(
     items.join(", ")
 }
 
-fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope) -> String {
+fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope<'_>) -> String {
     let alias = quote_ident(agg.alias.as_str());
     let op_sql = match &agg.op {
         AggOp::CountStar => String::from("COUNT(*)"),
@@ -233,7 +265,7 @@ fn render_aggregate_expr(agg: &AggregateExpression, scope: ColumnScope) -> Strin
     format!("{op_sql} AS {alias}")
 }
 
-fn render_group_by_clause(group_by: &[ColumnRef], scope: ColumnScope) -> String {
+fn render_group_by_clause(group_by: &[ColumnRef], scope: ColumnScope<'_>) -> String {
     if group_by.is_empty() {
         // SQL ungrouped global aggregates omit GROUP BY and return 1 row on empty input.
         return String::new();
@@ -269,11 +301,14 @@ fn collect_filters(
     }
 }
 
-fn column_scope_for_source(source: &RelationalExpression) -> ColumnScope {
+fn column_scope_for_source<'a>(
+    source: &RelationalExpression,
+    rewrites: &'a QualifierRewrites,
+) -> ColumnScope<'a> {
     match source {
         RelationalExpression::Scan { .. }
         | RelationalExpression::Join { .. }
-        | RelationalExpression::Rename { .. } => ColumnScope::Qualified,
+        | RelationalExpression::Rename { .. } => ColumnScope::Qualified(rewrites),
         RelationalExpression::Filter { .. }
         | RelationalExpression::Project { .. }
         | RelationalExpression::Aggregate { .. }
@@ -289,7 +324,7 @@ fn render_scan(table: &TableName, alias: Option<&RelationName>) -> String {
     }
 }
 
-fn render_projection_items(items: &[ProjectionItem], scope: ColumnScope) -> String {
+fn render_projection_items(items: &[ProjectionItem], scope: ColumnScope<'_>) -> String {
     if items.is_empty() {
         return String::from("*");
     }
@@ -302,7 +337,7 @@ fn render_projection_items(items: &[ProjectionItem], scope: ColumnScope) -> Stri
         .join(", ")
 }
 
-fn render_where_clause(predicates: &[&ScalarExpression], scope: ColumnScope) -> String {
+fn render_where_clause(predicates: &[&ScalarExpression], scope: ColumnScope<'_>) -> String {
     let mut rendered = predicates.iter().map(|pred| render_scalar(pred, scope));
     let Some(first) = rendered.next() else {
         return String::new();
@@ -311,7 +346,7 @@ fn render_where_clause(predicates: &[&ScalarExpression], scope: ColumnScope) -> 
     format!(" WHERE {combined}")
 }
 
-fn render_scalar(expr: &ScalarExpression, scope: ColumnScope) -> String {
+fn render_scalar(expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {
     match expr {
         ScalarExpression::Column(col_ref) => render_column_ref(col_ref, scope),
         ScalarExpression::Literal(literal) => render_literal(literal),
@@ -320,22 +355,40 @@ fn render_scalar(expr: &ScalarExpression, scope: ColumnScope) -> String {
     }
 }
 
-fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope) -> String {
+fn render_column_ref(col_ref: &ColumnRef, scope: ColumnScope<'_>) -> String {
     let column = quote_ident(col_ref.column.as_str());
     match scope {
-        ColumnScope::Qualified => match &col_ref.table {
-            Some(table) => match table.schema() {
-                Some(schema) => format!(
-                    "{}.{}.{column}",
-                    quote_ident(schema.as_str()),
-                    quote_ident(table.name().as_str())
-                ),
-                None => format!("{}.{column}", quote_ident(table.name().as_str())),
-            },
+        ColumnScope::Qualified(rewrites) => match &col_ref.table {
+            Some(table) => {
+                if let Some(alias) = resolve_rewrite(table, rewrites) {
+                    return format!("{}.{column}", quote_ident(alias.as_str()));
+                }
+                match table.schema() {
+                    Some(schema) => format!(
+                        "{}.{}.{column}",
+                        quote_ident(schema.as_str()),
+                        quote_ident(table.name().as_str())
+                    ),
+                    None => format!("{}.{column}", quote_ident(table.name().as_str())),
+                }
+            }
             None => column,
         },
         ColumnScope::Unqualified => column,
     }
+}
+
+fn resolve_rewrite<'a>(
+    table: &TableQualifier,
+    rewrites: &'a QualifierRewrites,
+) -> Option<&'a RelationName> {
+    if let Some(alias) = rewrites.get(table) {
+        return Some(alias);
+    }
+    let mut matches =
+        rewrites.iter().filter(|(scope, _)| table.matches_scope(scope)).map(|(_, alias)| alias);
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 fn render_literal(literal: &Literal) -> String {
@@ -385,7 +438,7 @@ fn duckdb_civil_date_text(date: CivilDate) -> String {
     format!("{year:04}-{:02}-{:02}{era}", date.month, date.day)
 }
 
-fn render_unary(op: UnaryOp, expr: &ScalarExpression, scope: ColumnScope) -> String {
+fn render_unary(op: UnaryOp, expr: &ScalarExpression, scope: ColumnScope<'_>) -> String {
     let inner = render_scalar(expr, scope);
     match op {
         UnaryOp::Not => format!("(NOT ({inner}))"),
@@ -399,7 +452,7 @@ fn render_binary(
     op: BinaryOp,
     left: &ScalarExpression,
     right: &ScalarExpression,
-    scope: ColumnScope,
+    scope: ColumnScope<'_>,
 ) -> String {
     let left_sql = render_scalar(left, scope);
     let right_sql = render_scalar(right, scope);

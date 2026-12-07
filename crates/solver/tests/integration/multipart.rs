@@ -390,3 +390,73 @@ fn duckdb_session_set_search_path_resolves_unqualified_tables_in_order() {
         .expect("fallback to public.customers");
     assert_eq!(fallback_public, table_rows(&["id"], vec![row([CellValue::Int(303)])]));
 }
+
+fn special_search_path_fixture() -> (Catalog, BTreeMap<TableName, sqlws_ir::TableInstance>) {
+    let entries = [
+        ("a,b", "orders", 1),
+        ("o'reilly", "orders", 2),
+        ("a\"b", "orders", 3),
+        ("o'reilly", "quote_only", 20),
+        ("a\"b", "dquote_only", 30),
+        ("public", "orders", 4),
+    ];
+    let cat = catalog(
+        entries
+            .iter()
+            .map(|&(schema, table, _)| {
+                qtable(schema, table, vec![not_null_col("id", SqlType::Int)])
+            })
+            .collect(),
+    );
+    let data = entries
+        .into_iter()
+        .map(|(schema, table, id)| {
+            (
+                TableName::qualified(schema, table),
+                table_rows(&["id"], vec![row([CellValue::Int(id)])]),
+            )
+        })
+        .collect();
+    (cat, data)
+}
+
+#[test]
+fn duckdb_session_set_search_path_handles_empty_and_special_schema_names() {
+    let (cat, data) = special_search_path_fixture();
+    let mut session = DuckDbSession::open().expect("session must open");
+
+    session.set_search_path(&[]).expect("empty search_path must succeed");
+    assert!(
+        session.execute_one("SELECT id FROM orders", &cat, &data).is_err(),
+        "empty search_path must not resolve unqualified public.orders"
+    );
+    let explicit = session
+        .execute_one("SELECT id FROM public.orders", &cat, &data)
+        .expect("qualified table lookup must still work with empty search_path");
+    assert_eq!(explicit, table_rows(&["id"], vec![row([CellValue::Int(4)])]));
+
+    for (schema, expected_id) in [("a,b", 1), ("o'reilly", 2), ("a\"b", 3)] {
+        session
+            .set_search_path(&[SchemaName::new(schema), SchemaName::public()])
+            .unwrap_or_else(|err| panic!("set_search_path({schema:?}) failed: {err:?}"));
+        let actual = session
+            .execute_one("SELECT id FROM orders", &cat, &data)
+            .unwrap_or_else(|err| panic!("query with search_path={schema:?} failed: {err:?}"));
+        assert_eq!(actual, table_rows(&["id"], vec![row([CellValue::Int(expected_id)])]));
+    }
+
+    session
+        .set_search_path(&[
+            SchemaName::new("a,b"),
+            SchemaName::new("o'reilly"),
+            SchemaName::new("a\"b"),
+        ])
+        .expect("combined special schemas search_path must succeed");
+    for (table, expected_id) in [("orders", 1), ("quote_only", 20), ("dquote_only", 30)] {
+        let sql = format!("SELECT id FROM {table}");
+        let actual = session
+            .execute_one(&sql, &cat, &data)
+            .unwrap_or_else(|err| panic!("{sql} failed: {err:?}"));
+        assert_eq!(actual, table_rows(&["id"], vec![row([CellValue::Int(expected_id)])]));
+    }
+}

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlws_ir::{
     CivilDate, CivilTime, ColumnName, Date, SqlType, TableName, TableQualifier, Timestamp,
 };
@@ -105,7 +107,16 @@ pub(crate) fn sym_row(present: bool, vals: Vec<SymVal>) -> SymRow {
 }
 
 pub(crate) fn sym_table(schema: Vec<SymColMeta>, rows: Vec<SymRow>) -> SymTable {
-    SymTable { schema, rows }
+    let scopes = schema.iter().filter_map(|col| col.qualifier.clone()).collect();
+    SymTable { schema, scopes, rows }
+}
+
+pub(crate) fn sym_table_with_scopes(
+    schema: Vec<SymColMeta>,
+    scopes: BTreeSet<TableQualifier>,
+    rows: Vec<SymRow>,
+) -> SymTable {
+    SymTable { schema, scopes, rows }
 }
 
 pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {

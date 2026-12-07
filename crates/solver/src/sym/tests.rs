@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlws_ir::{ColumnName, ColumnRef, Date, RelationName, SqlType, TableName, Timestamp};
 use z3::ast::{Bool, Int};
 use z3::{Config, SatResult, Solver, with_z3_config};
@@ -5,8 +7,8 @@ use z3::{Config, SatResult, Solver, with_z3_config};
 use crate::error::SolverError;
 use crate::test_support::{
     assert_invariant_err, civil_date, civil_timestamp, col_meta, col_meta_qualified, date_val,
-    eval_z3_bool, eval_z3_int, int_val, mk_bool, mk_int, sym_row, sym_table, text_val,
-    timestamp_val, timestamptz_val,
+    eval_z3_bool, eval_z3_int, int_val, mk_bool, mk_int, sym_row, sym_table, sym_table_with_scopes,
+    text_val, timestamp_val, timestamptz_val,
 };
 
 const ALL_TYPES: [SqlType; 6] = [
@@ -394,6 +396,33 @@ fn sym_table_resolve_checks_table_qualifier_ambiguity_before_column_lookup() {
         assert_eq!(
             table.resolve(&ColumnRef::qualified(RelationName::new("ghost"), ColumnName::new("id"))),
             Err(SolverError::invariant("unknown column `ghost.id`")),
+        );
+    });
+}
+
+#[test]
+fn sym_table_resolve_checks_scopes_including_empty_column_tables() {
+    with_z3_config(&Config::new(), || {
+        let s1 = TableName::qualified("s1", "orders");
+        let s2 = TableName::qualified("s2", "orders");
+        let table = sym_table_with_scopes(
+            vec![col_meta_qualified(Some(s1.qualifier()), "only_s1", SqlType::Int)],
+            BTreeSet::from([s1.qualifier(), s2.qualifier()]),
+            Vec::new(),
+        );
+
+        assert_eq!(table.resolve(&ColumnRef::qualified(s1, ColumnName::new("only_s1"))), Ok(0));
+        assert_eq!(table.resolve(&ColumnRef::unqualified(ColumnName::new("only_s1"))), Ok(0));
+        assert_eq!(
+            table.resolve(&ColumnRef::qualified(
+                RelationName::new("orders"),
+                ColumnName::new("only_s1"),
+            )),
+            Err(SolverError::invariant("ambiguous table reference `orders`")),
+        );
+        assert_eq!(
+            table.resolve(&ColumnRef::qualified(s2, ColumnName::new("only_s1"))),
+            Err(SolverError::invariant("unknown column `s2.orders.only_s1`")),
         );
     });
 }

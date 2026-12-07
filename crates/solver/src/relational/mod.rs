@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlws_ir::{
     AggOp, AggregateExpression, ColumnRef, JoinKind, ProjectionItem, RelationalExpression,
     ScalarExpression, SqlType, TableQualifier,
@@ -32,38 +34,10 @@ pub(crate) fn encode_rel(
             Ok(requalify(lookup_table(inputs, table)?.clone(), &qualifier))
         }
         RelationalExpression::Filter { input, predicate } => {
-            let table = encode_input(input)?;
-            let rows = table
-                .rows
-                .into_iter()
-                .map(|row| {
-                    let pred = eval_predicate(predicate, &table.schema, &row.vals, text_domain)?;
-                    Ok(SymRow { present: Bool::and(&[&row.present, &pred]), vals: row.vals })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(SymTable { schema: table.schema, rows })
+            encode_filter(encode_input(input)?, predicate, text_domain)
         }
         RelationalExpression::Project { input, items } => {
-            let table = encode_input(input)?;
-            let schema = items
-                .iter()
-                .map(|item| {
-                    let ty = infer_expr_type(&item.expr, &table.schema)?.unwrap_or(SqlType::Text);
-                    Ok(SymColMeta { qualifier: None, name: item.alias.clone(), ty })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let rows = table
-                .rows
-                .into_iter()
-                .map(|row| {
-                    let vals = items
-                        .iter()
-                        .map(|item| project_item(item, &table.schema, &row.vals, text_domain))
-                        .collect::<Result<Vec<_>>>()?;
-                    Ok(SymRow { present: row.present, vals })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(SymTable { schema, rows })
+            encode_project(encode_input(input)?, items, text_domain)
         }
         RelationalExpression::Join { kind, left, right, on } => {
             let left_table = encode_input(left)?;
@@ -80,21 +54,69 @@ pub(crate) fn encode_rel(
     }
 }
 
+fn encode_filter(
+    table: SymTable,
+    predicate: &ScalarExpression,
+    text_domain: &TextDomain,
+) -> Result<SymTable> {
+    let rows = table
+        .rows
+        .into_iter()
+        .map(|row| {
+            let pred =
+                eval_predicate(predicate, &table.schema, &table.scopes, &row.vals, text_domain)?;
+            Ok(SymRow { present: Bool::and(&[&row.present, &pred]), vals: row.vals })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(SymTable { schema: table.schema, scopes: table.scopes, rows })
+}
+
+fn encode_project(
+    table: SymTable,
+    items: &[ProjectionItem],
+    text_domain: &TextDomain,
+) -> Result<SymTable> {
+    let schema = items
+        .iter()
+        .map(|item| {
+            let ty =
+                infer_expr_type(&item.expr, &table.schema, &table.scopes)?.unwrap_or(SqlType::Text);
+            Ok(SymColMeta { qualifier: None, name: item.alias.clone(), ty })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let rows = table
+        .rows
+        .into_iter()
+        .map(|row| {
+            let vals = items
+                .iter()
+                .map(|item| {
+                    project_item(item, &table.schema, &table.scopes, &row.vals, text_domain)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(SymRow { present: row.present, vals })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(SymTable { schema, scopes: BTreeSet::new(), rows })
+}
+
 fn requalify(mut table: SymTable, qualifier: &TableQualifier) -> SymTable {
     for meta in &mut table.schema {
         meta.qualifier = Some(qualifier.clone());
     }
+    table.scopes = BTreeSet::from([qualifier.clone()]);
     table
 }
 
 fn project_item(
     item: &ProjectionItem,
     schema: &[SymColMeta],
+    scopes: &BTreeSet<TableQualifier>,
     vals: &[SymVal],
     text_domain: &TextDomain,
 ) -> Result<SymVal> {
     // Bare untyped NULL in a projection defaults to nullable TEXT, matching IR validation.
-    Ok(eval_scalar(&item.expr, schema, vals, text_domain)?
+    Ok(eval_scalar(&item.expr, schema, scopes, vals, text_domain)?
         .unwrap_or_else(|| SymVal::null_of_type(SqlType::Text)))
 }
 
@@ -106,6 +128,8 @@ fn encode_join(
     text_domain: &TextDomain,
 ) -> Result<SymTable> {
     let schema: Vec<SymColMeta> = [left.schema.as_slice(), &right.schema].concat();
+    let mut scopes = left.visible_scopes();
+    scopes.extend(right.visible_scopes());
     let right_nulls = match kind {
         JoinKind::Inner => Vec::new(),
         JoinKind::Left => right.schema.iter().map(|meta| SymVal::null_of_type(meta.ty)).collect(),
@@ -115,7 +139,7 @@ fn encode_join(
         let mut match_conds = Vec::with_capacity(right.rows.len());
         for r_row in &right.rows {
             let vals = [l_row.vals.as_slice(), &r_row.vals].concat();
-            let cond = eval_predicate(on, &schema, &vals, text_domain)?;
+            let cond = eval_predicate(on, &schema, &scopes, &vals, text_domain)?;
             let present = match kind {
                 JoinKind::Inner => Bool::and(&[&l_row.present, &r_row.present, &cond]),
                 JoinKind::Left => {
@@ -136,7 +160,7 @@ fn encode_join(
             }
         }
     }
-    Ok(SymTable { schema, rows })
+    Ok(SymTable { schema, scopes, rows })
 }
 
 pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {
@@ -150,7 +174,7 @@ pub(crate) fn encode_distinct(input: &SymTable) -> Result<SymTable> {
             Ok(SymRow { present, vals: row.vals.clone() })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(SymTable { schema: input.schema.clone(), rows: out_rows })
+    Ok(SymTable { schema: input.schema.clone(), scopes: input.scopes.clone(), rows: out_rows })
 }
 
 pub(crate) fn encode_aggregate(
@@ -162,6 +186,7 @@ pub(crate) fn encode_aggregate(
         group_by.iter().map(|col_ref| input.resolve(col_ref)).collect::<Result<_>>()?;
     let resolved_aggs = resolve_aggregates(input, aggregates)?;
     let schema = aggregate_schema(input, &group_indices, aggregates)?;
+    let scopes = input.visible_scopes();
     let rows = &input.rows;
     if group_indices.is_empty() {
         // SQL ungrouped aggregation always emits one row even when the input relation is empty.
@@ -169,6 +194,7 @@ pub(crate) fn encode_aggregate(
         let vals = eval_aggregates(rows, &members, &resolved_aggs)?;
         return Ok(SymTable {
             schema,
+            scopes,
             rows: vec![SymRow { present: Bool::from_bool(true), vals }],
         });
     }
@@ -189,7 +215,7 @@ pub(crate) fn encode_aggregate(
             Ok(SymRow { present, vals })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(SymTable { schema, rows: out_rows })
+    Ok(SymTable { schema, scopes, rows: out_rows })
 }
 
 fn resolve_aggregates(
