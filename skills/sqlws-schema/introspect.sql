@@ -24,7 +24,7 @@ WITH want AS (
     CASE
       -- Unqualified table names in a query resolve through search_path, first match wins.
       WHEN :'schemas' = '' THEN current_schemas(false)::text[]
-      ELSE (SELECT array_agg(btrim(s)) FROM unnest(string_to_array(:'schemas', ',')) AS s)
+      ELSE (SELECT array_agg(btrim(s) ORDER BY u.ord) FROM unnest(string_to_array(:'schemas', ',')) WITH ORDINALITY AS u (s, ord))
     END AS schemas
 ),
 requested AS (
@@ -79,32 +79,22 @@ resolved AS (
   ) m ON true
 ),
 by_default AS (
-  SELECT c.oid, c.nsp, c.rel, row_number() OVER (PARTITION BY c.rel ORDER BY c.path_rank) AS pick
+  SELECT c.oid, c.nsp, c.rel
   FROM candidate c
   WHERE c.path_rank IS NOT NULL AND c.kind = 'table'
 ),
 picked AS (
   SELECT oid, nsp, rel FROM resolved WHERE oid IS NOT NULL
   UNION
-  SELECT oid, nsp, rel FROM by_default WHERE pick = 1 AND (SELECT yes FROM uses_default)
+  SELECT oid, nsp, rel FROM by_default WHERE (SELECT yes FROM uses_default)
 ),
 problem AS (
   SELECT 'not found: ' || string_agg(raw, ', ' ORDER BY raw)
     || '. Names are case-sensitive and must match the catalog (see \dt).' AS text
   FROM resolved WHERE oid IS NULL HAVING count(*) > 0
   UNION ALL
-  SELECT 'sqlws has no schema-qualified names, and these names were asked for from more than one schema: '
-    || string_agg(DISTINCT rel, ', ')
-  FROM (SELECT rel FROM picked GROUP BY rel HAVING count(*) > 1) AS d HAVING count(*) > 0
-  UNION ALL
   SELECT 'no tables found in schemas: ' || array_to_string((SELECT schemas FROM want), ', ')
   WHERE NOT EXISTS (SELECT 1 FROM picked)
-),
-shadowed AS (
-  SELECT format('#   %s.%s: left out, "%s.%s" comes first in the schema list.', b.nsp, b.rel, p.nsp, p.rel) AS line
-  FROM by_default b
-  JOIN picked p ON p.rel = b.rel AND p.oid <> b.oid
-  WHERE b.pick > 1 AND (SELECT yes FROM uses_default)
 ),
 unlisted AS (
   SELECT
@@ -113,11 +103,11 @@ unlisted AS (
         count(*), CASE WHEN count(*) = 1 THEN ' is' ELSE 's are' END)
       ELSE format('#   Not listed (%s): %s%s. Add one with -v include=''name''.',
         u.kind,
-        string_agg(u.rel, ', ' ORDER BY u.rel COLLATE "C") FILTER (WHERE u.nth <= 10),
+        string_agg(u.nsp || '.' || u.rel, ', ' ORDER BY u.nsp COLLATE "C", u.rel COLLATE "C") FILTER (WHERE u.nth <= 10),
         CASE WHEN count(*) > 10 THEN format(' and %s more', count(*) - 10) ELSE '' END)
     END AS line
   FROM (
-    SELECT c.kind, c.rel, row_number() OVER (PARTITION BY c.kind ORDER BY c.rel COLLATE "C") AS nth
+    SELECT c.kind, c.nsp, c.rel, row_number() OVER (PARTITION BY c.kind ORDER BY c.nsp COLLATE "C", c.rel COLLATE "C") AS nth
     FROM candidate c
     WHERE c.path_rank IS NOT NULL
       AND c.kind <> 'table'
@@ -133,7 +123,7 @@ SELECT
     -- A PostgreSQL identifier may hold any character but NUL. A line break inside a name
     -- would end the comment line the name is written in.
     SELECT string_agg(regexp_replace(line, :'control_chars', '?', 'g'), E'\n' ORDER BY line COLLATE "C")
-    FROM (SELECT line FROM shadowed UNION ALL SELECT line FROM unlisted) AS n), ''), true) AS selection_notes
+    FROM unlisted), ''), true) AS selection_notes
 \gset sqlws_
 
 DO $sqlws$
@@ -144,15 +134,24 @@ BEGIN
 END
 $sqlws$;
 
-WITH RECURSIVE sel AS (
+WITH RECURSIVE want AS (
+  SELECT
+    CASE
+      WHEN :'schemas' = '' THEN current_schemas(false)::text[]
+      ELSE (SELECT array_agg(btrim(s) ORDER BY u.ord) FROM unnest(string_to_array(:'schemas', ',')) WITH ORDINALITY AS u (s, ord))
+    END AS schemas
+),
+sel AS (
   SELECT
     c.oid,
+    n.nspname::text AS nsp,
     c.relname::text AS rel,
     c.relkind,
     -- Plain inheritance: a scan of the parent returns child rows, which the parent's
     -- unique indexes and foreign keys never checked.
     c.relkind = 'r' AND EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhparent = c.oid) AS has_children
   FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE c.oid = ANY (string_to_array(current_setting('sqlws.relids'), ',')::oid[])
 ),
 domain_chain AS (
@@ -171,6 +170,7 @@ domain_base AS (
 col AS (
   SELECT
     s.oid AS relid,
+    s.nsp,
     s.rel,
     a.attnum,
     a.attname::text AS name,
@@ -255,7 +255,7 @@ session_value AS (
 toml_string AS (
   SELECT
     n.raw,
-    '"' || (
+    '"' || coalesce((
       SELECT string_agg(
         CASE
           WHEN ch.c = '\' THEN '\\'
@@ -264,17 +264,20 @@ toml_string AS (
           ELSE ch.c
         END, '' ORDER BY ch.ord)
       FROM regexp_split_to_table(n.raw, '') WITH ORDINALITY AS ch (c, ord)
-    ) || '"' AS quoted
+    ), '') || '"' AS quoted
   FROM (
-    SELECT rel AS raw FROM typed
+    SELECT nsp AS raw FROM typed
+    UNION SELECT rel FROM typed
     UNION SELECT name FROM typed
     UNION SELECT time_zone FROM session_value
     UNION SELECT date_order FROM session_value
+    UNION SELECT s FROM want, unnest(want.schemas) AS s
   ) n
 ),
 quoted AS (
-  SELECT t.*, r.quoted AS rel_q, c.quoted AS name_q
+  SELECT t.*, ns.quoted AS nsp_q, r.quoted AS rel_q, c.quoted AS name_q
   FROM typed t
+  JOIN toml_string ns ON ns.raw = t.nsp
   JOIN toml_string r ON r.raw = t.rel
   JOIN toml_string c ON c.raw = t.name
 ),
@@ -311,9 +314,11 @@ unique_axiom AS (
 ),
 unique_block AS (
   SELECT
+    min(q.nsp) AS nsp,
     min(q.rel) AS rel,
     string_agg(q.name, ',' ORDER BY k.ord) AS sort_key,
-    format(E'[[axioms]]\nkind = "unique"\ntable = %s\ncolumns = [%s]%s',
+    format(E'[[axioms]]\nkind = "unique"\nschema = %s\ntable = %s\ncolumns = [%s]%s',
+      min(q.nsp_q),
       min(q.rel_q),
       string_agg(q.name_q, ', ' ORDER BY k.ord),
       -- A PostgreSQL unique index lets any number of NULL keys coexist unless it is
@@ -344,9 +349,11 @@ foreign_key AS (
 fk_judged AS (
   SELECT
     f.name,
+    cs.nsp AS child_nsp,
     cs.rel AS child_rel,
-    cq.rel_q AS child_rel_q, cq.name_q AS child_col_q, cq.name AS child_col,
-    pq.rel_q AS parent_rel_q, pq.name_q AS parent_col_q, pq.rel AS parent_rel,
+    cq.nsp_q AS child_nsp_q, cq.rel_q AS child_rel_q, cq.name_q AS child_col_q, cq.name AS child_col,
+    pq.nsp_q AS parent_nsp_q, pq.rel_q AS parent_rel_q, pq.name_q AS parent_col_q,
+    pq.nsp AS parent_nsp, pq.rel AS parent_rel, pq.name AS parent_col,
     (SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE c.oid = f.parent) AS parent_full,
     CASE
@@ -367,23 +374,37 @@ fk_judged AS (
 ),
 fk_block AS (
   SELECT DISTINCT
+    child_nsp AS nsp,
     child_rel AS rel,
-    child_col || '>' || parent_rel AS sort_key,
-    format(E'[[axioms]]\nkind = "foreign_key"\nchild_table = %s\nchild_column = %s\nparent_table = %s\nparent_column = %s',
-      child_rel_q, child_col_q, parent_rel_q, parent_col_q) AS block
+    child_col || '>' || parent_nsp || '.' || parent_rel || '.' || parent_col AS sort_key,
+    format(E'[[axioms]]\nkind = "foreign_key"\nchild_schema = %s\nchild_table = %s\nchild_column = %s\nparent_schema = %s\nparent_table = %s\nparent_column = %s',
+      child_nsp_q, child_rel_q, child_col_q, parent_nsp_q, parent_rel_q, parent_col_q) AS block
   FROM fk_judged
   WHERE verdict = 'ok'
 ),
+session_search_path AS (
+  SELECT coalesce(
+    (SELECT string_agg(ts.quoted, ', ' ORDER BY u.ord)
+     FROM want w
+     CROSS JOIN LATERAL unnest(w.schemas) WITH ORDINALITY AS u (nsp, ord)
+     JOIN toml_string ts ON ts.raw = u.nsp),
+    ''
+  ) AS items
+),
 session_block AS (
-  SELECT format(E'[session]\ntime_zone = %s\ndate_order = %s', tz.quoted, d.quoted) AS block
+  SELECT format(E'[session]\ntime_zone = %s\ndate_order = %s\nsearch_path = [%s]',
+    tz.quoted, d.quoted, sp.items) AS block
   FROM session_value s
   JOIN toml_string tz ON tz.raw = s.time_zone
   JOIN toml_string d ON d.raw = s.date_order
+  CROSS JOIN session_search_path sp
 ),
 table_block AS (
   SELECT
+    q.nsp,
     q.rel,
-    format(E'[[tables]]\nname = %s\ncolumns = [\n%s\n]',
+    format(E'[[tables]]\nschema = %s\nname = %s\ncolumns = [\n%s\n]',
+      min(q.nsp_q),
       min(q.rel_q),
       string_agg(
         format('  { name = %s, type = "%s", nullable = %s },%s',
@@ -391,23 +412,23 @@ table_block AS (
           CASE WHEN q.opaque THEN ' # ' || regexp_replace(q.declared, :'control_chars', '?', 'g') ELSE '' END),
         E'\n' ORDER BY q.attnum)) AS block
   FROM quoted q
-  GROUP BY q.relid, q.rel
+  GROUP BY q.relid, q.nsp, q.rel
 ),
 note AS (
-  SELECT s.rel, 1 AS ord, CASE s.relkind
+  SELECT s.nsp, s.rel, 1 AS ord, CASE s.relkind
       WHEN 'v' THEN 'is a view. sqlws models it as a table of its own, unrelated to the tables it reads. The database enforces nothing on a view, so every column is nullable and it has no axioms.'
       WHEN 'm' THEN 'is a materialized view. sqlws models it as a table of its own, unrelated to the tables it reads. Its columns carry no NOT NULL, so every column is nullable.'
       ELSE 'is a foreign table. The database does not enforce its constraints, so every column is nullable and it has no axioms.'
     END AS text
   FROM sel s WHERE s.relkind IN ('v', 'm', 'f')
   UNION ALL
-  SELECT s.rel, 2, 'has child tables (inheritance). Its unique indexes and foreign keys do not cover child rows, so none are written.'
+  SELECT s.nsp, s.rel, 2, 'has child tables (inheritance). Its unique indexes and foreign keys do not cover child rows, so none are written.'
   FROM sel s WHERE s.has_children
   UNION ALL
-  SELECT q.rel, 3, format('NOT NULL on "%s" is NOT VALID, so older rows may hold NULL. Written as nullable.', q.name)
+  SELECT q.nsp, q.rel, 3, format('NOT NULL on "%s" is NOT VALID, so older rows may hold NULL. Written as nullable.', q.name)
   FROM quoted q WHERE q.declared_not_null AND q.not_null_unproven
   UNION ALL
-  SELECT s.rel, 4, format('unique index "%s" %s. Not written.', u.index_name,
+  SELECT s.nsp, s.rel, 4, format('unique index "%s" %s. Not written.', u.index_name,
     CASE
       WHEN u.is_partial THEN 'covers only the rows its WHERE clause selects'
       WHEN u.is_invalid THEN 'is marked invalid'
@@ -416,7 +437,7 @@ note AS (
   FROM unique_index u JOIN sel s ON s.oid = u.relid
   WHERE NOT s.has_children AND (u.is_partial OR u.is_invalid OR 0 = ANY (u.attnums))
   UNION ALL
-  SELECT f.child_rel, 5, format('foreign key "%s" %s', f.name,
+  SELECT f.child_nsp, f.child_rel, 5, format('foreign key "%s" %s', f.name,
     CASE f.verdict
       WHEN 'composite' THEN 'spans several columns. A sqlws foreign key takes one column. Not written.'
       WHEN 'not_enforced' THEN 'is NOT ENFORCED. Not written.'
@@ -426,14 +447,14 @@ note AS (
     END)
   FROM fk_judged f WHERE f.verdict NOT IN ('ok', 'inherited')
   UNION ALL
-  SELECT s.rel, 6, format('%s CHECK constraint%s not written. sqlws has no CHECK axiom.',
+  SELECT s.nsp, s.rel, 6, format('%s CHECK constraint%s not written. sqlws has no CHECK axiom.',
     count(*), CASE WHEN count(*) = 1 THEN ' is' ELSE 's are' END)
   FROM pg_constraint con JOIN sel s ON s.oid = con.conrelid
   WHERE con.contype = 'c'
-  GROUP BY s.rel
+  GROUP BY s.nsp, s.rel
 ),
 session_note AS (
-  SELECT 1 AS ord, 'TimeZone and DateStyle as this connection started: the server, database or role defaults, or PGTZ, PGDATESTYLE or PGOPTIONS where psql ran. A client may set others. Change [session] to the settings the queries run under.' AS text
+  SELECT 1 AS ord, 'TimeZone, DateStyle and search_path as this connection started (or from -v schemas): the server, database or role defaults, or PGTZ, PGDATESTYLE or PGOPTIONS where psql ran. A client may set others. Change [session] to the settings the queries run under.' AS text
   UNION ALL
   SELECT 2, format('time_zone "%s" is a named zone. sqlws reads its rules from the IANA time zone database it bundles, which can differ from this server''s copy for recent or future changes. If sqlws reports the name as unknown, write the zone''s offset or a name sqlws knows.', s.time_zone)
   FROM session_value s WHERE s.zone_is_named
@@ -446,19 +467,19 @@ notes_block AS (
       || E'\n#   ordering and arithmetic are rejected. Spell each literal value one way.'
       WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)),
     (SELECT string_agg(regexp_replace(format('#   [session]: %s', n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.ord) FROM session_note n),
-    (SELECT string_agg(regexp_replace(format('#   %s: %s', n.rel, n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.rel COLLATE "C", n.ord, n.text COLLATE "C") FROM note n),
+    (SELECT string_agg(regexp_replace(format('#   %s.%s: %s', n.nsp, n.rel, n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.nsp COLLATE "C", n.rel COLLATE "C", n.ord, n.text COLLATE "C") FROM note n),
     nullif(current_setting('sqlws.selection_notes'), '')) AS block
 ),
 block AS (
-  SELECT 0 AS section, '' AS rel, '' AS sort_key,
+  SELECT 0 AS section, '' AS nsp, '' AS rel, '' AS sort_key,
     format('# schema.toml for sqlws. Tables, types and constraints read from PostgreSQL %s.',
       regexp_replace(split_part(current_setting('server_version'), ' ', 1), :'control_chars', '?', 'g')) AS block
-  UNION ALL SELECT 1, '', '', block FROM session_block
-  UNION ALL SELECT 2, rel, '', block FROM table_block
-  UNION ALL SELECT 3, rel, sort_key, block FROM unique_block
-  UNION ALL SELECT 4, rel, sort_key, block FROM fk_block
-  UNION ALL SELECT 5, '', '', block FROM notes_block
+  UNION ALL SELECT 1, '', '', '', block FROM session_block
+  UNION ALL SELECT 2, nsp, rel, '', block FROM table_block
+  UNION ALL SELECT 3, nsp, rel, sort_key, block FROM unique_block
+  UNION ALL SELECT 4, nsp, rel, sort_key, block FROM fk_block
+  UNION ALL SELECT 5, '', '', '', block FROM notes_block
 )
-SELECT string_agg(block, E'\n\n' ORDER BY section, rel COLLATE "C", sort_key COLLATE "C") FROM block;
+SELECT string_agg(block, E'\n\n' ORDER BY section, nsp COLLATE "C", rel COLLATE "C", sort_key COLLATE "C") FROM block;
 
 ROLLBACK;

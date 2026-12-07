@@ -66,6 +66,15 @@ expect_text() {
   if grep -qF "$text" "$file"; then pass "$label"; else fail "$label: no line contains '$text'"; fi
 }
 
+expect_multiline() {
+  local label="$1" text="$2" file="$3"
+  if NEEDLE="$text" awk '{ buf = buf $0 "\n" } END { exit (index(buf, ENVIRON["NEEDLE"]) == 0) }' "$file"; then
+    pass "$label"
+  else
+    fail "$label: missing expected block"
+  fi
+}
+
 expect_before() {
   local label="$1" first="$2" second="$3" file="$4" a b
   a="$(grep -nE "$first" "$file" | head -1 | cut -d: -f1)"
@@ -154,11 +163,11 @@ for image in "${images[@]}"; do
     expect_session_flip "$here/cases/temporal-session-zone.sql" PGTZ -5.504166666666667
   fi
 
-  expect_note "partial unique index is reported" 'orders: unique index "orders_open_per_customer" covers only' "$schema"
-  expect_note "expression unique index is reported" 'customers: unique index "customers_email_lower_key" is on an expression' "$schema"
-  expect_note "composite foreign key is reported" 'shipments: foreign key .* spans several columns' "$schema"
-  expect_note "NOT VALID foreign key is reported" 'shipments: foreign key "shipments_warehouse_fk" is NOT VALID' "$schema"
-  expect_note "inheritance parent is reported" 'vehicles: has child tables' "$schema"
+  expect_note "partial unique index is reported" 'public\.orders: unique index "orders_open_per_customer" covers only' "$schema"
+  expect_note "expression unique index is reported" 'public\.customers: unique index "customers_email_lower_key" is on an expression' "$schema"
+  expect_note "composite foreign key is reported" 'public\.shipments: foreign key .* spans several columns' "$schema"
+  expect_note "NOT VALID foreign key is reported" 'public\.shipments: foreign key "shipments_warehouse_fk" is NOT VALID' "$schema"
+  expect_note "inheritance parent is reported" 'public\.vehicles: has child tables' "$schema"
   expect_note "opaque column carries its real type" 'name = "id", type = "text", nullable = false }, # uuid$' "$schema"
   for column in created_at:timestamptz happened_on:date open_time:timestamptz close_time:timestamptz \
     local_open:timestamp local_close:timestamp listed_on:date settles_on:date last_tick:timestamptz; do
@@ -168,19 +177,20 @@ for image in "${images[@]}"; do
   expect_note "domain over a timestamptz array stays opaque" 'name = "tick_batch", type = "text", nullable = true }, # tick_list$' "$schema"
   expect_note "time stays opaque" 'name = "open_clock", type = "text", nullable = true }, # time without time zone$' "$schema"
   expect_note "interval stays opaque" 'name = "bar_length", type = "text", nullable = true }, # interval$' "$schema"
-  expect_note "foreign key from date to timestamp is reported" 'candles: foreign key "candles_trade_day_fkey" joins columns that map to different sqlws types' "$schema"
+  expect_note "foreign key from date to timestamp is reported" 'public\.candles: foreign key "candles_trade_day_fkey" joins columns that map to different sqlws types' "$schema"
   expect_note "foreign key through a date domain is written" '^child_column = "listed_on"$' "$schema"
   expect_note "session time zone is written" '^time_zone = "UTC"$' "$schema"
   expect_note "session date order is written" '^date_order = "MDY"$' "$schema"
+  expect_text "session search_path is written" 'search_path = ["public"]' "$schema"
   expect_before "[session] comes before the first table" '^\[session\]$' '^\[\[tables\]\]$' "$schema"
-  expect_note "session settings are explained" '^#   \[session\]: TimeZone and DateStyle as this connection started' "$schema"
+  expect_note "session settings are explained" '^#   \[session\]: TimeZone, DateStyle and search_path as this connection started' "$schema"
   expect_absent "a UTC session has no named-zone note" 'is a named zone' "$schema"
   if [[ $major -ge 18 ]]; then
-    expect_note "NOT ENFORCED foreign key is reported" 'refunds: foreign key "refunds_order_fk" is NOT ENFORCED' "$schema"
-    expect_note "NOT VALID not-null is reported" 'refunds: NOT NULL on "reason" is NOT VALID' "$schema"
+    expect_note "NOT ENFORCED foreign key is reported" 'public\.refunds: foreign key "refunds_order_fk" is NOT ENFORCED' "$schema"
+    expect_note "NOT VALID not-null is reported" 'public\.refunds: NOT NULL on "reason" is NOT VALID' "$schema"
   fi
   expect_absent "connection details stay out of the file" '127\.0\.0\.1|postgresql://|POSTGRES_PASSWORD' "$schema"
-  expect_note "skipped view is named" 'Not listed \(view\): paid_orders' "$schema"
+  expect_note "skipped view is named" 'Not listed \(view\): public\.paid_orders' "$schema"
   expect_note "skipped partition is counted" '1 partition is not listed' "$schema"
   expect_absent "dropped column is left out" 'legacy_code' "$schema"
   expect_absent "partition is not listed by default" 'name = "events_2026"' "$schema"
@@ -190,21 +200,40 @@ for image in "${images[@]}"; do
   subset="$work/subset.toml"
   psql "$url" -X -v tables='orders,paid_orders' -f "$script" -o "$subset"
   expect_note "table filter keeps the named table" 'name = "orders"' "$subset"
-  expect_note "table filter admits a view by name" 'paid_orders: is a view' "$subset"
-  expect_note "foreign key to an absent parent is reported" 'orders: foreign key .* points at public.customers, which is not in this file' "$subset"
+  expect_note "table filter admits a view by name" 'public\.paid_orders: is a view' "$subset"
+  expect_note "foreign key to an absent parent is reported" 'public\.orders: foreign key .* points at public\.customers, which is not in this file' "$subset"
   expect_absent "table filter drops the other tables" 'name = "customers"' "$subset"
   expect_exit "filtered schema loads in sqlws" 0 "$subset" "$here/cases/precise-primary-key.sql"
 
   added="$work/added.toml"
   psql "$url" -X -v include='paid_orders' -f "$script" -o "$added"
-  expect_note "include adds a view" 'paid_orders: is a view' "$added"
+  expect_note "include adds a view" 'public\.paid_orders: is a view' "$added"
   expect_note "include keeps the default tables" 'name = "customers"' "$added"
-  expect_absent "an included view is no longer reported as skipped" 'Not listed \(view\): paid_orders' "$added"
+  expect_absent "an included view is no longer reported as skipped" 'Not listed \(view\): public\.paid_orders' "$added"
 
   both="$work/both.toml"
   psql "$url" -X -v schemas='billing,public' -f "$script" -o "$both"
-  expect_note "schema list order decides a name clash" 'public.orders: left out, "billing.orders" comes first' "$both"
-  expect_note "second schema is included" 'name = "invoices"' "$both"
+  expect_text "multi-schema search_path is written in order" 'search_path = ["billing", "public"]' "$both"
+  expect_multiline "billing.orders is emitted" $'[[tables]]\nschema = "billing"\nname = "orders"' "$both"
+  expect_multiline "public.orders is emitted alongside billing.orders" $'[[tables]]\nschema = "public"\nname = "orders"' "$both"
+  expect_multiline "billing.invoices is emitted" $'[[tables]]\nschema = "billing"\nname = "invoices"' "$both"
+  expect_multiline "cross-schema foreign key is written" $'[[axioms]]\nkind = "foreign_key"\nchild_schema = "billing"\nchild_table = "invoices"\nchild_column = "order_id"\nparent_schema = "public"\nparent_table = "orders"\nparent_column = "order_id"' "$both"
+  expect_absent "shadowing note is gone" 'left out' "$both"
+  expect_database "schema-cross-fk.sql holds on real rows" f "$here/cases/schema-cross-fk.sql"
+  expect_exit "schema-cross-fk.sql is proven" 0 "$both" "$here/cases/schema-cross-fk.sql"
+  PGOPTIONS='-c search_path=billing,public' expect_database "schema-search-path.sql holds on real rows" f "$here/cases/schema-search-path.sql"
+  unset PGOPTIONS
+  expect_exit "schema-search-path.sql is proven" 0 "$both" "$here/cases/schema-search-path.sql"
+
+  same_name="$work/same-name.toml"
+  psql "$url" -X -v tables='public.orders,billing.orders' -f "$script" -o "$same_name"
+  expect_multiline "same name from two schemas writes billing.orders" $'[[tables]]\nschema = "billing"\nname = "orders"' "$same_name"
+  expect_multiline "same name from two schemas writes public.orders" $'[[tables]]\nschema = "public"\nname = "orders"' "$same_name"
+
+  empty_path="$work/empty-path.toml"
+  PGOPTIONS='-c search_path=' psql "$url" -X -v tables='public.orders' -f "$script" -o "$empty_path"
+  expect_text "empty search_path is written as empty list" 'search_path = []' "$empty_path"
+  expect_multiline "empty search_path still writes qualified table" $'[[tables]]\nschema = "public"\nname = "orders"' "$empty_path"
 
   expect_zone UTC UTC fixed
   expect_zone GMT UTC fixed
@@ -234,7 +263,6 @@ for image in "${images[@]}"; do
 
   expect_refusal "unknown table is refused" 'sqlws-schema: not found: nope' -v tables='orders,nope'
   expect_refusal "unknown include is refused" 'sqlws-schema: not found: nope' -v include='nope'
-  expect_refusal "same name from two schemas is refused" 'more than one schema: orders' -v tables='public.orders,billing.orders'
   expect_refusal "empty schema list is refused" 'no tables found in schemas: nowhere' -v schemas='nowhere'
 
   docker rm -f "$name" >/dev/null
