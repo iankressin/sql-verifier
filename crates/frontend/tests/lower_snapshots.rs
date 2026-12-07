@@ -471,7 +471,8 @@ fn snapshot_cte_joined_to_base_table_sharing_column_name() {
     let sql = "WITH r AS (SELECT id, customer_id FROM orders WHERE amount > 0) \
                SELECT r.id AS cte_id, o.id AS base_id, o.amount \
                FROM r INNER JOIN orders o ON r.id = o.id";
-    let lowered = parse_and_lower_sql(sql, schema.catalog()).expect("query should lower");
+    let lowered =
+        parse_and_lower_sql(sql, schema.catalog(), schema.session()).expect("query should lower");
     insta::assert_snapshot!(format!("{}", lowered.plan));
     assert_eq!(
         schema_summary(&lowered.output_schema.columns),
@@ -484,7 +485,8 @@ fn snapshot_cte_joined_to_base_table_sharing_column_name() {
 
     let ambiguous =
         "WITH r AS (SELECT id FROM orders) SELECT id FROM r INNER JOIN orders o ON r.id = o.id";
-    let err = parse_and_lower_sql(ambiguous, schema.catalog()).expect_err("bare id is ambiguous");
+    let err = parse_and_lower_sql(ambiguous, schema.catalog(), schema.session())
+        .expect_err("bare id is ambiguous");
     let FrontendError::Ir { source, .. } = err else {
         panic!("expected Ir, got {err:?}");
     };

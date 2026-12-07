@@ -94,7 +94,8 @@ fn filter_predicate(plan: &RelationalExpression) -> String {
         RelationalExpression::Filter { predicate, .. } => predicate.to_string(),
         RelationalExpression::Project { input, .. }
         | RelationalExpression::Distinct { input }
-        | RelationalExpression::Aggregate { input, .. } => filter_predicate(input),
+        | RelationalExpression::Aggregate { input, .. }
+        | RelationalExpression::Rename { input, .. } => filter_predicate(input),
         RelationalExpression::Scan { .. } | RelationalExpression::Join { .. } => {
             panic!("expected a Filter in {plan}")
         }
