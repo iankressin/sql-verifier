@@ -1,5 +1,7 @@
 use sqlws_ir::{CivilDate, CivilTime, Date, Timestamp};
 
+use crate::oracle::duckdb_max_timestamp;
+
 fn civil_date(year: i32, month: u8, day: u8) -> Date {
     Date::from_civil(CivilDate::new(year, month, day)).expect("pool date must be valid")
 }
@@ -37,9 +39,4 @@ pub(crate) fn timestamp_pool() -> Vec<Timestamp> {
         duckdb_max_timestamp(),
         Timestamp::INFINITY,
     ]
-}
-
-#[must_use]
-pub(crate) fn duckdb_max_timestamp() -> Timestamp {
-    civil_timestamp(294_247, 1, 10, clock(4, 0, 54, 775_806))
 }

@@ -1,7 +1,7 @@
 use sqlws_ir::{Counterexample, Law, RelationalExpression, VerificationOutcome, VerificationSpec};
-use sqlws_solver::verify;
+use sqlws_solver::{verify, verify_in_domain};
 
-use crate::oracle::verify_counterexample;
+use crate::oracle::{duckdb_input_domain, verify_counterexample};
 use crate::support::dsl::bound;
 
 pub(crate) fn assert_proven(
@@ -30,7 +30,8 @@ pub(crate) fn expect_violated_oracle_ok(
     expected_law: &Law,
     sql: &str,
 ) -> Counterexample {
-    let results = verify(plan, spec).expect("verification must succeed");
+    let results =
+        verify_in_domain(plan, spec, duckdb_input_domain()).expect("verification must succeed");
     assert_eq!(results.len(), 1);
     let result = results.into_iter().next().expect("single law result must exist");
     assert_eq!(&result.law, expected_law);

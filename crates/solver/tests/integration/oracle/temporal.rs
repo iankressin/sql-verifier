@@ -1,6 +1,7 @@
 use duckdb::core::LogicalTypeId;
 use duckdb::types::{TimeUnit, Value};
 use sqlws_ir::{CellValue, Date, SqlType, Timestamp};
+use sqlws_solver::InputDomain;
 
 use super::error::OracleError;
 
@@ -10,6 +11,21 @@ const DUCKDB_DATE_INFINITY: i32 = i32::MAX;
 const DUCKDB_DATE_NEG_INFINITY: i32 = -i32::MAX;
 const DUCKDB_TIMESTAMP_INFINITY: i64 = i64::MAX;
 const DUCKDB_TIMESTAMP_NEG_INFINITY: i64 = -i64::MAX;
+
+// DuckDB stores TIMESTAMP and TIMESTAMPTZ as microseconds since 1970-01-01 and reserves i64::MAX
+// for 'infinity', so its largest finite value is 294247-01-10 04:00:54.775806, short of
+// PostgreSQL's 294276-12-31 23:59:59.999999; its minimum and its DATE range cover PostgreSQL's.
+pub(crate) fn duckdb_max_timestamp() -> Timestamp {
+    let unix_micros = DUCKDB_TIMESTAMP_INFINITY - 1;
+    Timestamp::from_micros(unix_micros - UNIX_EPOCH_MICROS_BEFORE_2000)
+        .expect("DuckDB's largest finite timestamp lies inside PostgreSQL's range")
+}
+
+pub(crate) fn duckdb_input_domain() -> InputDomain {
+    InputDomain::with_finite_timestamp_range(Timestamp::MIN, duckdb_max_timestamp()).expect(
+        "DuckDB represents every finite timestamp from PostgreSQL's minimum to its own maximum",
+    )
+}
 
 pub(super) fn date_value(date: Date) -> Option<Value> {
     let days = match date {
