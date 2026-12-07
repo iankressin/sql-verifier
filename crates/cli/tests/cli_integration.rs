@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::ops::RangeBounds;
 use std::process::Command;
@@ -35,6 +36,19 @@ const INVERTED_RANGE_QUERY_PATH: &str = "tests/fixtures/temporal_inverted_range.
 const NAMED_ZONE_LITERAL_QUERY_PATH: &str = "tests/fixtures/temporal_named_zone_literal.sql";
 const NOW_QUERY_PATH: &str = "tests/fixtures/temporal_now.sql";
 const MIXED_COLUMN_TYPES_QUERY_PATH: &str = "tests/fixtures/temporal_mixed_column_types.sql";
+
+const JOIN_USING_SCHEMA_PATH: &str = "tests/fixtures/schema_join_using.toml";
+const JOIN_USING_PASSING_QUERY_PATH: &str = "tests/fixtures/join_using_passing.sql";
+const JOIN_USING_LEFT_FANOUT_QUERY_PATH: &str = "tests/fixtures/join_using_left_fanout.sql";
+const JOIN_USING_ANTI_JOIN_QUERY_PATH: &str = "tests/fixtures/join_using_anti_join.sql";
+const JOIN_USING_ALIAS_QUERY_PATH: &str = "tests/fixtures/join_using_alias.sql";
+const JOIN_USING_NULLABLE_KEY_QUERY_PATH: &str = "tests/fixtures/join_using_nullable_key.sql";
+const JOIN_USING_NULLABLE_INNER_QUERY_PATH: &str = "tests/fixtures/join_using_nullable_inner.sql";
+const JOIN_USING_INVALID_MISSING_QUERY_PATH: &str = "tests/fixtures/join_using_invalid_missing.sql";
+const JOIN_USING_INVALID_AMBIGUOUS_QUERY_PATH: &str =
+    "tests/fixtures/join_using_invalid_ambiguous.sql";
+const JOIN_USING_INVALID_DUPLICATE_QUERY_PATH: &str =
+    "tests/fixtures/join_using_invalid_duplicate.sql";
 
 struct CliRun {
     status: ExitStatus,
@@ -83,6 +97,30 @@ fn outcome_names(report: &serde_json::Value) -> Vec<&str> {
             outcome.keys().next().expect("outcome should name its variant").as_str()
         })
         .collect()
+}
+
+fn violated_output_columns(result: &serde_json::Value) -> Vec<&str> {
+    result["outcome"]["Violated"]["output"]["columns"]
+        .as_array()
+        .expect("output columns should be a JSON array")
+        .iter()
+        .map(|name| name.as_str().expect("column name should be a JSON string"))
+        .collect()
+}
+
+fn violated_output_cells<'a>(
+    result: &'a serde_json::Value,
+    column: &str,
+) -> Vec<&'a serde_json::Value> {
+    let output = &result["outcome"]["Violated"]["output"];
+    let columns = output["columns"].as_array().expect("output columns should be a JSON array");
+    let index = columns
+        .iter()
+        .position(|name| name == column)
+        .unwrap_or_else(|| panic!("output should have column `{column}`, got: {columns:?}"));
+    let rows = output["rows"].as_array().expect("output rows should be a JSON array");
+    assert!(!rows.is_empty(), "a violated law should have output rows");
+    rows.iter().map(|row| &row["cells"][index]).collect()
 }
 
 fn violated_output_column(
@@ -601,4 +639,176 @@ fn timestamp_and_timestamptz_columns_do_not_compare() {
         "type mismatch in ordering comparison: expected TIMESTAMP, found TIMESTAMPTZ",
     );
     insta::assert_snapshot!("temporal_mixed_column_types_stderr", stderr);
+}
+
+#[test]
+fn join_using_passing_proves_grouped_laws() {
+    let run = run_check(SCHEMA_PATH, "text", JOIN_USING_PASSING_QUERY_PATH);
+    assert_eq!(run.status, ExitStatus::Pass);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    assert!(run.stdout.contains("PASS  unique(order_id)  [proven up to 3 rows/table]"));
+    assert!(run.stdout.contains("PASS  not_null(order_id)  [proven up to 3 rows/table]"));
+    assert!(!run.stdout.contains("FAIL"));
+
+    let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_PASSING_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound"]);
+}
+
+fn assert_has_duplicate_payment_rows(law_result: &serde_json::Value) {
+    let bag_payment_rows = law_result["outcome"]["Violated"]["inputs"]["payments"]["rows"]
+        .as_array()
+        .expect("payments input rows should be a JSON array");
+    let distinct_payment_rows: BTreeSet<String> =
+        bag_payment_rows.iter().map(serde_json::Value::to_string).collect();
+    assert!(
+        distinct_payment_rows.len() < bag_payment_rows.len(),
+        "bag-semantics fanout counterexample should contain identical duplicate payments rows, \
+         got: {bag_payment_rows:?}",
+    );
+}
+
+#[test]
+fn join_using_left_fanout_violates_uniqueness_and_sum_preservation() {
+    let text_run = run_check(SCHEMA_PATH, "text", JOIN_USING_LEFT_FANOUT_QUERY_PATH);
+    assert_eq!(text_run.status, ExitStatus::Violated);
+    assert!(text_run.stderr.is_empty(), "expected empty stderr, got: {}", text_run.stderr);
+    for expected in [
+        "FAIL  unique(order_id)",
+        "FAIL  preserves_sum(orders.amount -> amount)",
+        "FAIL  unique(order_id, payment_id)",
+        "Input table: orders",
+        "Input table: payments",
+        "Query output",
+    ] {
+        assert!(
+            text_run.stdout.contains(expected),
+            "missing `{expected}` in:\n{}",
+            text_run.stdout
+        );
+    }
+
+    let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_LEFT_FANOUT_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated", "Violated", "Violated"]);
+    let [unique_order_id, preserves_sum, unique_order_payment] = law_results(&report) else {
+        panic!("expected three law results, got: {report}");
+    };
+    for result in [unique_order_id, preserves_sum, unique_order_payment] {
+        assert_eq!(violated_output_columns(result), ["order_id", "amount", "payment_id"]);
+    }
+
+    let rendered_ids: Vec<String> = violated_output_cells(unique_order_id, "order_id")
+        .into_iter()
+        .map(|cell| {
+            assert!(cell["Int"].is_number(), "order_id should be an Int cell, got: {cell}");
+            cell["Int"].to_string()
+        })
+        .collect();
+    let distinct_ids: BTreeSet<&str> = rendered_ids.iter().map(String::as_str).collect();
+    assert!(
+        distinct_ids.len() < rendered_ids.len(),
+        "fanout should duplicate an order_id, got: {rendered_ids:?}",
+    );
+    assert_has_duplicate_payment_rows(unique_order_payment);
+}
+
+#[test]
+fn join_using_anti_join_keeps_left_key_non_null_when_right_is_null() {
+    let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_ANTI_JOIN_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound"]);
+}
+
+#[test]
+fn join_using_alias_exposes_merged_columns_via_qualified_wildcard_and_ref() {
+    let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_ALIAS_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound", "ProvenUpToBound"]);
+}
+
+#[test]
+fn join_using_nullable_key_contrasts_left_and_inner_join_with_select_star() {
+    let (left_status, left_report) =
+        run_check_json(JOIN_USING_SCHEMA_PATH, JOIN_USING_NULLABLE_KEY_QUERY_PATH);
+    assert_eq!(left_status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&left_report), ["ProvenUpToBound", "ProvenUpToBound", "Violated"]);
+    let [_, _, not_null_tracking] = law_results(&left_report) else {
+        panic!("expected three law results, got: {left_report}");
+    };
+    assert_eq!(
+        violated_output_columns(not_null_tracking),
+        ["tracking_code", "shipment_id", "weight", "carrier_id"],
+    );
+    let tracking_codes = violated_output_cells(not_null_tracking, "tracking_code");
+    let carrier_ids = violated_output_cells(not_null_tracking, "carrier_id");
+    assert!(
+        tracking_codes.iter().any(|cell| cell.as_str() == Some("Null")),
+        "expected a NULL tracking_code in LEFT JOIN counterexample, got: {tracking_codes:?}",
+    );
+    for (tracking_code, carrier_id) in tracking_codes.into_iter().zip(carrier_ids) {
+        if tracking_code.as_str() == Some("Null") {
+            assert_eq!(
+                carrier_id.as_str(),
+                Some("Null"),
+                "NULL join key must not match carriers row, got carrier_id: {carrier_id}",
+            );
+        }
+    }
+
+    let (inner_status, inner_report) =
+        run_check_json(JOIN_USING_SCHEMA_PATH, JOIN_USING_NULLABLE_INNER_QUERY_PATH);
+    assert_eq!(inner_status, ExitStatus::Pass);
+    assert_eq!(
+        outcome_names(&inner_report),
+        ["ProvenUpToBound", "ProvenUpToBound", "ProvenUpToBound"],
+    );
+}
+
+#[test]
+fn join_using_invalid_missing_column_reports_span() {
+    let stderr = check_error_stderr(
+        SCHEMA_PATH,
+        JOIN_USING_INVALID_MISSING_QUERY_PATH,
+        "column `amount` specified in USING clause does not exist in right table",
+    );
+    assert!(
+        stderr.contains("tests/fixtures/join_using_invalid_missing.sql:4:"),
+        "expected span on line 4, got: {stderr}",
+    );
+    assert!(stderr.contains("USING (amount)"), "expected source snippet in stderr, got: {stderr}");
+}
+
+#[test]
+fn join_using_invalid_ambiguous_left_column_reports_span() {
+    let stderr = check_error_stderr(
+        SCHEMA_PATH,
+        JOIN_USING_INVALID_AMBIGUOUS_QUERY_PATH,
+        "common column name `order_id` appears more than once in left table",
+    );
+    assert!(
+        stderr.contains("tests/fixtures/join_using_invalid_ambiguous.sql:5:"),
+        "expected span on line 5, got: {stderr}",
+    );
+    assert!(
+        stderr.contains("USING (order_id)"),
+        "expected source snippet in stderr, got: {stderr}"
+    );
+}
+
+#[test]
+fn join_using_invalid_duplicate_column_reports_span() {
+    let stderr = check_error_stderr(
+        SCHEMA_PATH,
+        JOIN_USING_INVALID_DUPLICATE_QUERY_PATH,
+        "column name `order_id` appears more than once in USING clause",
+    );
+    assert!(
+        stderr.contains("tests/fixtures/join_using_invalid_duplicate.sql:4:"),
+        "expected span on line 4, got: {stderr}",
+    );
+    assert!(
+        stderr.contains("USING (order_id, order_id)"),
+        "expected source snippet in stderr, got: {stderr}",
+    );
 }
