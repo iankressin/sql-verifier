@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -67,9 +67,29 @@ pub struct OutputColumn {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct OutputSchema {
     pub columns: Vec<OutputColumn>,
+    #[serde(default)]
+    pub scopes: BTreeSet<TableQualifier>,
 }
 
 impl OutputSchema {
+    #[must_use]
+    pub fn from_columns(columns: Vec<OutputColumn>) -> Self {
+        let scopes = columns.iter().filter_map(|col| col.qualifier.clone()).collect();
+        Self { columns, scopes }
+    }
+
+    #[must_use]
+    pub const fn with_scopes(columns: Vec<OutputColumn>, scopes: BTreeSet<TableQualifier>) -> Self {
+        Self { columns, scopes }
+    }
+
+    #[must_use]
+    pub fn visible_scopes(&self) -> BTreeSet<TableQualifier> {
+        let mut visible = self.scopes.clone();
+        visible.extend(self.columns.iter().filter_map(|col| col.qualifier.clone()));
+        visible
+    }
+
     /// # Errors
     /// Returns [`IrError::AmbiguousTable`] if `col_ref`'s table qualifier matches multiple scopes,
     /// [`IrError::UnknownColumn`] if no column matches `col_ref`, or [`IrError::AmbiguousColumn`]
@@ -78,11 +98,8 @@ impl OutputSchema {
         if let Some(table) = &col_ref.table {
             // PostgreSQL resolves a qualified table reference before looking up the column name,
             // so `orders.only_s1` is ambiguous whenever both `s1.orders` and `s2.orders` are in scope.
-            let mut matching_scopes = self
-                .columns
-                .iter()
-                .filter_map(|col| col.qualifier.as_ref())
-                .filter(|scope| table.matches_scope(scope));
+            let visible = self.visible_scopes();
+            let mut matching_scopes = visible.iter().filter(|scope| table.matches_scope(scope));
             let Some(first_scope) = matching_scopes.next() else {
                 return Err(IrError::UnknownColumn(col_ref.clone()));
             };
@@ -175,14 +192,12 @@ mod tests {
         let billing_order_id = sample_col(billing_orders, "id", true);
         let only_public = sample_col(public_orders, "only_public", false);
         let total = sample_col(None, "total", true);
-        let schema = OutputSchema {
-            columns: vec![
-                order_id.clone(),
-                only_public.clone(),
-                billing_order_id.clone(),
-                total.clone(),
-            ],
-        };
+        let schema = OutputSchema::from_columns(vec![
+            order_id.clone(),
+            only_public.clone(),
+            billing_order_id.clone(),
+            total.clone(),
+        ]);
 
         assert_eq!(
             schema
@@ -238,7 +253,8 @@ mod tests {
             ty: SqlType::Int,
             nullable: true,
         };
-        let both = OutputSchema { columns: vec![order_id.clone(), only_public, billing_order_id] };
+        let both =
+            OutputSchema::from_columns(vec![order_id.clone(), only_public, billing_order_id]);
 
         assert_eq!(
             both.resolve(&ColumnRef::qualified(RelationName::new("orders"), ColumnName::new("id"))),
@@ -254,7 +270,7 @@ mod tests {
         let ghost = ColumnRef::qualified(RelationName::new("ghost"), ColumnName::new("id"));
         assert_eq!(both.resolve(&ghost), Err(IrError::UnknownColumn(ghost)));
 
-        let single = OutputSchema { columns: vec![order_id.clone()] };
+        let single = OutputSchema::from_columns(vec![order_id.clone()]);
         assert_eq!(
             single
                 .resolve(&ColumnRef::qualified(RelationName::new("orders"), ColumnName::new("id"))),

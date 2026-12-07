@@ -66,7 +66,7 @@ fn validate_rename(input: OutputSchema, alias: &RelationName) -> Result<OutputSc
             Ok(OutputColumn { qualifier: Some(qualifier.clone()), ..col })
         })
         .collect::<Result<_, IrError>>()?;
-    Ok(OutputSchema { columns })
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::from([qualifier])))
 }
 
 fn validate_scan(
@@ -88,7 +88,7 @@ fn validate_scan(
             nullable: col.nullable,
         })
         .collect();
-    Ok(OutputSchema { columns })
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::from([qualifier])))
 }
 
 fn validate_join(
@@ -97,10 +97,10 @@ fn validate_join(
     right: OutputSchema,
     on: &ScalarExpression,
 ) -> Result<OutputSchema, IrError> {
-    let left_qualifiers: BTreeSet<&TableQualifier> =
-        left.columns.iter().filter_map(|col| col.qualifier.as_ref()).collect();
-    let mut right_qualifiers = right.columns.iter().filter_map(|col| col.qualifier.as_ref());
+    let left_qualifiers = left.visible_scopes();
+    let right_qualifiers = right.visible_scopes();
     if let Some(conflict) = right_qualifiers
+        .iter()
         .find(|right_q| left_qualifiers.iter().any(|left_q| left_q.conflicts_with(right_q)))
     {
         return Err(IrError::DuplicateTableScope(conflict.clone()));
@@ -114,8 +114,10 @@ fn validate_join(
         .columns
         .into_iter()
         .map(|col| OutputColumn { nullable: col.nullable || right_null_padded, ..col });
+    let mut scopes = left_qualifiers;
+    scopes.extend(right_qualifiers);
     let combined =
-        OutputSchema { columns: left.columns.into_iter().chain(right_columns).collect() };
+        OutputSchema::with_scopes(left.columns.into_iter().chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
     Ok(combined)
 }
@@ -142,7 +144,7 @@ fn validate_project(
             })
         })
         .collect::<Result<_, IrError>>()?;
-    Ok(OutputSchema { columns })
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::new()))
 }
 
 fn validate_aggregate(
@@ -172,7 +174,7 @@ fn validate_aggregate(
         columns.push(column);
     }
 
-    Ok(OutputSchema { columns })
+    Ok(OutputSchema::with_scopes(columns, input.visible_scopes()))
 }
 
 fn aggregate_column(

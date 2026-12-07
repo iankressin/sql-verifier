@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CivilDate, CivilTime, ColumnDef,
@@ -130,14 +130,12 @@ fn valid_full_plan_computes_exact_output_schema_and_nullability() {
 
     assert_eq!(
         validate_plan(&catalog, &plan),
-        Ok(OutputSchema {
-            columns: vec![
-                out_col(None, "customer_id", SqlType::Int, false),
-                out_col(None, "customer_name", SqlType::Text, true),
-                out_col(None, "total_amount", SqlType::Int, true),
-                out_col(None, "order_count", SqlType::Int, false),
-            ],
-        })
+        Ok(OutputSchema::from_columns(vec![
+            out_col(None, "customer_id", SqlType::Int, false),
+            out_col(None, "customer_name", SqlType::Text, true),
+            out_col(None, "total_amount", SqlType::Int, true),
+            out_col(None, "order_count", SqlType::Int, false),
+        ]))
     );
 }
 
@@ -223,12 +221,10 @@ fn rename_requalifies_columns_and_rejects_duplicate_names_and_scopes() {
     };
     assert_eq!(
         validate_plan(&catalog, &rename(project.clone(), "recent")),
-        Ok(OutputSchema {
-            columns: vec![
-                out_col(Some("recent"), "id", SqlType::Int, false),
-                out_col(Some("recent"), "d", SqlType::Int, true),
-            ],
-        })
+        Ok(OutputSchema::from_columns(vec![
+            out_col(Some("recent"), "id", SqlType::Int, false),
+            out_col(Some("recent"), "d", SqlType::Int, true),
+        ]))
     );
 
     let self_join = RelationalExpression::Join {
@@ -336,13 +332,14 @@ fn aggregate_typing_and_nullability_for_sum_and_count() {
     };
     assert_eq!(
         validate_plan(&catalog, &valid_agg),
-        Ok(OutputSchema {
-            columns: vec![
+        Ok(OutputSchema::with_scopes(
+            vec![
                 out_col(None, "sum_amount", SqlType::Int, true),
                 out_col(None, "cnt_star", SqlType::Int, false),
                 out_col(None, "cnt_note", SqlType::Int, false),
             ],
-        })
+            BTreeSet::from([TableName::public("orders").qualifier()]),
+        ))
     );
 }
 
@@ -397,20 +394,18 @@ fn is_null_and_is_not_null_always_yield_non_nullable_bool() {
     };
     assert_eq!(
         validate_plan(&catalog, &plan),
-        Ok(OutputSchema {
-            columns: vec![
-                out_col(None, "note_is_null", SqlType::Bool, false),
-                out_col(None, "discount_present", SqlType::Bool, false),
-                out_col(None, "null_is_null", SqlType::Bool, false),
-            ],
-        })
+        Ok(OutputSchema::from_columns(vec![
+            out_col(None, "note_is_null", SqlType::Bool, false),
+            out_col(None, "discount_present", SqlType::Bool, false),
+            out_col(None, "null_is_null", SqlType::Bool, false),
+        ]))
     );
 }
 
 #[test]
 fn validate_spec_rejects_foreign_key_mismatch() {
     let catalog = sample_catalog();
-    let output = OutputSchema { columns: vec![out_col(None, "amount", SqlType::Int, false)] };
+    let output = OutputSchema::from_columns(vec![out_col(None, "amount", SqlType::Int, false)]);
 
     let fk_mismatch = VerificationSpec {
         catalog,
@@ -432,12 +427,10 @@ fn validate_spec_rejects_foreign_key_mismatch() {
 #[test]
 fn validate_spec_rejects_preserves_sum_on_text_columns() {
     let catalog = sample_catalog();
-    let output = OutputSchema {
-        columns: vec![
-            out_col(None, "total", SqlType::Int, true),
-            out_col(None, "label", SqlType::Text, false),
-        ],
-    };
+    let output = OutputSchema::from_columns(vec![
+        out_col(None, "total", SqlType::Int, true),
+        out_col(None, "label", SqlType::Text, false),
+    ]);
 
     let text_input = VerificationSpec {
         catalog: catalog.clone(),
@@ -481,12 +474,10 @@ fn validate_spec_rejects_preserves_sum_on_text_columns() {
 #[test]
 fn validate_spec_rejects_empty_unique_missing_and_ambiguous_laws() {
     let catalog = sample_catalog();
-    let output = OutputSchema {
-        columns: vec![
-            out_col(Some("orders"), "id", SqlType::Int, false),
-            out_col(Some("customers"), "id", SqlType::Int, false),
-        ],
-    };
+    let output = OutputSchema::from_columns(vec![
+        out_col(Some("orders"), "id", SqlType::Int, false),
+        out_col(Some("customers"), "id", SqlType::Int, false),
+    ]);
 
     let empty_unique = VerificationSpec {
         catalog: catalog.clone(),
@@ -522,12 +513,10 @@ fn validate_spec_rejects_empty_unique_missing_and_ambiguous_laws() {
 #[test]
 fn validate_spec_accepts_valid_spec_and_empty_catalog() {
     let catalog = sample_catalog();
-    let output = OutputSchema {
-        columns: vec![
-            out_col(None, "customer_id", SqlType::Int, false),
-            out_col(None, "total_amount", SqlType::Int, true),
-        ],
-    };
+    let output = OutputSchema::from_columns(vec![
+        out_col(None, "customer_id", SqlType::Int, false),
+        out_col(None, "total_amount", SqlType::Int, true),
+    ]);
     let valid = VerificationSpec {
         catalog,
         axioms: vec![
@@ -591,7 +580,7 @@ fn project_edge_cases_empty_duplicate_aliases_and_bare_null() {
     };
     assert_eq!(
         validate_plan(&catalog, &bare_null),
-        Ok(OutputSchema { columns: vec![out_col(None, "nothing", SqlType::Text, true)] })
+        Ok(OutputSchema::from_columns(vec![out_col(None, "nothing", SqlType::Text, true)]))
     );
 }
 
@@ -639,13 +628,11 @@ fn aggregate_allows_distinct_qualified_group_by_columns_and_rejects_collisions()
     };
     assert_eq!(
         validate_plan(&catalog, &valid),
-        Ok(OutputSchema {
-            columns: vec![
-                out_col(Some("o"), "id", SqlType::Int, false),
-                out_col(Some("c"), "id", SqlType::Int, false),
-                out_col(None, "total", SqlType::Int, true),
-            ],
-        })
+        Ok(OutputSchema::from_columns(vec![
+            out_col(Some("o"), "id", SqlType::Int, false),
+            out_col(Some("c"), "id", SqlType::Int, false),
+            out_col(None, "total", SqlType::Int, true),
+        ]))
     );
 
     let duplicate_group_key = RelationalExpression::Aggregate {
@@ -712,16 +699,14 @@ fn null_comparisons_arithmetic_and_unary_ops_propagate_nullability() {
     };
     assert_eq!(
         validate_plan(&catalog, &plan),
-        Ok(OutputSchema {
-            columns: vec![
-                out_col(None, "eq_null", SqlType::Bool, true),
-                out_col(None, "add_null", SqlType::Int, true),
-                out_col(None, "sub_nullable", SqlType::Int, true),
-                out_col(None, "add_non_null", SqlType::Int, false),
-                out_col(None, "neg_nullable", SqlType::Int, true),
-                out_col(None, "not_nullable", SqlType::Bool, true),
-            ],
-        })
+        Ok(OutputSchema::from_columns(vec![
+            out_col(None, "eq_null", SqlType::Bool, true),
+            out_col(None, "add_null", SqlType::Int, true),
+            out_col(None, "sub_nullable", SqlType::Int, true),
+            out_col(None, "add_non_null", SqlType::Int, false),
+            out_col(None, "neg_nullable", SqlType::Int, true),
+            out_col(None, "not_nullable", SqlType::Bool, true),
+        ]))
     );
 }
 
@@ -809,7 +794,7 @@ fn validate_catalog_axiom_and_law_work_independently() {
         Err(IrError::UnknownTable(TableName::public("ghost").qualifier()))
     );
 
-    let output = OutputSchema { columns: vec![out_col(None, "total", SqlType::Int, true)] };
+    let output = OutputSchema::from_columns(vec![out_col(None, "total", SqlType::Int, true)]);
     let valid_law = Law::PreservesSum {
         input_table: TableName::public("orders"),
         input_column: ColumnName::new("amount"),
@@ -837,13 +822,11 @@ fn column_ref_matches_and_output_schema_resolve_via_public_api() {
     assert!(!ColumnRef::qualified(orders.clone(), id.clone()).matches(Some(&customers), &id));
     assert!(ColumnRef::unqualified(id.clone()).matches(Some(&customers), &id));
 
-    let schema = OutputSchema {
-        columns: vec![
-            public_out_col("orders", "id", SqlType::Int, false),
-            public_out_col("customers", "id", SqlType::Int, true),
-            out_col(None, "total", SqlType::Int, true),
-        ],
-    };
+    let schema = OutputSchema::from_columns(vec![
+        public_out_col("orders", "id", SqlType::Int, false),
+        public_out_col("customers", "id", SqlType::Int, true),
+        out_col(None, "total", SqlType::Int, true),
+    ]);
     assert_eq!(
         schema.resolve(&ColumnRef::qualified(orders, id.clone())),
         Ok(&public_out_col("orders", "id", SqlType::Int, false))
@@ -937,6 +920,70 @@ fn cross_schema_alias_conflict_and_foreign_key_validation() {
         parent_column: ColumnName::new("id"),
     };
     assert_eq!(validate_axiom(&catalog, &cross_schema_fk), Ok(()));
+}
+
+#[test]
+fn empty_column_table_and_post_aggregate_preserve_table_scopes() {
+    let s1_orders = TableName::qualified("s1", "orders");
+    let s2_orders = TableName::qualified("s2", "orders");
+    let catalog = Catalog {
+        tables: BTreeMap::from([
+            (s1_orders.clone(), TableSchema { columns: vec![col_def("id", SqlType::Int, false)] }),
+            (s2_orders.clone(), TableSchema { columns: vec![] }),
+        ]),
+    };
+
+    let join_with_empty = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(RelationalExpression::Scan { table: s1_orders.clone(), alias: None }),
+        right: Box::new(RelationalExpression::Scan { table: s2_orders.clone(), alias: None }),
+        on: ScalarExpression::Literal(Literal::Bool(true)),
+    };
+    let ambiguous_empty = RelationalExpression::Project {
+        input: Box::new(join_with_empty),
+        items: vec![proj(col_expr(Some("orders"), "id"), "id")],
+    };
+    assert_eq!(
+        validate_plan(&catalog, &ambiguous_empty),
+        Err(IrError::AmbiguousTable(RelationName::new("orders")))
+    );
+
+    let dup_empty = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(RelationalExpression::Scan { table: s2_orders.clone(), alias: None }),
+        right: Box::new(RelationalExpression::Scan { table: s2_orders.clone(), alias: None }),
+        on: ScalarExpression::Literal(Literal::Bool(true)),
+    };
+    assert_eq!(
+        validate_plan(&catalog, &dup_empty),
+        Err(IrError::DuplicateTableScope(s2_orders.qualifier()))
+    );
+
+    let full_catalog = Catalog {
+        tables: BTreeMap::from([
+            (s1_orders.clone(), TableSchema { columns: vec![col_def("id", SqlType::Int, false)] }),
+            (s2_orders.clone(), TableSchema { columns: vec![col_def("id", SqlType::Int, false)] }),
+        ]),
+    };
+    let join = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(RelationalExpression::Scan { table: s1_orders.clone(), alias: None }),
+        right: Box::new(RelationalExpression::Scan { table: s2_orders, alias: None }),
+        on: ScalarExpression::Literal(Literal::Bool(true)),
+    };
+    let agg = RelationalExpression::Aggregate {
+        input: Box::new(join),
+        group_by: vec![ColumnRef::qualified(s1_orders, ColumnName::new("id"))],
+        aggregates: vec![],
+    };
+    let post_agg_ambiguous = RelationalExpression::Project {
+        input: Box::new(agg),
+        items: vec![proj(col_expr(Some("orders"), "id"), "id")],
+    };
+    assert_eq!(
+        validate_plan(&full_catalog, &post_agg_ambiguous),
+        Err(IrError::AmbiguousTable(RelationName::new("orders")))
+    );
 }
 
 fn temporal_catalog() -> Catalog {

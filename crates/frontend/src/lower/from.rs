@@ -184,9 +184,13 @@ impl Lowerer<'_> {
         left: &RelationalExpression,
         right: &RelationalExpression,
     ) -> OutputSchema {
-        let mut columns = self.static_scope(left).columns;
-        columns.extend(self.static_scope(right).columns);
-        OutputSchema { columns }
+        let left_scope = self.static_scope(left);
+        let right_scope = self.static_scope(right);
+        let mut columns = left_scope.columns;
+        columns.extend(right_scope.columns);
+        let mut scopes = left_scope.scopes;
+        scopes.extend(right_scope.scopes);
+        OutputSchema::with_scopes(columns, scopes)
     }
 
     fn join_kind_and_constraint<'j>(
