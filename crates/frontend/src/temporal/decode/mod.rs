@@ -8,16 +8,18 @@ use super::calendar::{self, YearMonthDay};
 use super::fields::{Field, FieldKind};
 use super::keywords::{Era, Meridiem};
 use super::numbers::int_prefix;
+use super::rules::ZoneRules;
 use super::zones::{self, OffsetError};
 
 pub(super) use clock::TimeOfDay;
 use mask::FieldMask;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum DecodeError {
     Malformed,
     FieldOutOfRange,
     OffsetOutOfRange,
+    UnknownTimeZone { name: String },
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -32,8 +34,8 @@ pub(super) enum SpecialValue {
 pub(super) enum InputZone {
     Session,
     Fixed { seconds_east: i32 },
-    Dynamic { zone: &'static str },
-    Unverified { name: String },
+    Named { zone: ZoneRules },
+    Abbreviated { abbreviation: String, zone: ZoneRules },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,9 +69,8 @@ enum YearStyle {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ZoneName {
-    Utc,
-    Dynamic(&'static str),
-    Unverified(String),
+    Named(ZoneRules),
+    Abbreviated { abbreviation: String, zone: ZoneRules },
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -176,11 +177,9 @@ impl Decoder {
         if text.starts_with(|character: char| character.is_ascii_digit()) {
             return self.time_with_offset(text);
         }
-        self.zone_name = Some(if zones::is_utc_zone_name(text) {
-            ZoneName::Utc
-        } else {
-            ZoneName::Unverified(text.to_owned())
-        });
+        let zone = ZoneRules::named(text)
+            .ok_or_else(|| DecodeError::UnknownTimeZone { name: text.to_owned() })?;
+        self.zone_name = Some(ZoneName::Named(zone));
         Ok(FieldMask::ZONE)
     }
 
@@ -322,9 +321,10 @@ impl Decoder {
         let modified = self.seen.contains(FieldMask::DST_MODIFIER);
         match self.zone_name.take() {
             Some(_) if modified => Err(DecodeError::Malformed),
-            Some(ZoneName::Utc) => Ok(InputZone::Fixed { seconds_east: 0 }),
-            Some(ZoneName::Dynamic(zone)) => Ok(InputZone::Dynamic { zone }),
-            Some(ZoneName::Unverified(name)) => Ok(InputZone::Unverified { name }),
+            Some(ZoneName::Named(zone)) => Ok(InputZone::Named { zone }),
+            Some(ZoneName::Abbreviated { abbreviation, zone }) => {
+                Ok(InputZone::Abbreviated { abbreviation, zone })
+            }
             None if self.seen.contains(FieldMask::ZONE) => {
                 Ok(InputZone::Fixed { seconds_east: self.offset_east })
             }

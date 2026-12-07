@@ -102,8 +102,10 @@ impl SessionSettings {
 
 impl SessionTimeZone {
     /// Reads a `[session] time_zone` value: a name that always means UTC (`UTC`, `GMT`, `Z`,
-    /// `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset east of UTC such as `+05:30`, or
-    /// a zone name the bundled time-zone database knows.
+    /// `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset east of UTC such as `+05:30`, a
+    /// bare number of hours east of UTC such as `5.5`, or a zone `PostgreSQL` would accept: a
+    /// name the bundled time-zone database knows or a POSIX `TZ` specification such as `UTC+05`
+    /// (five hours WEST of UTC).
     #[must_use]
     pub fn from_setting(setting: &str) -> Option<Self> {
         let trimmed = setting.trim();
@@ -113,6 +115,10 @@ impl SessionTimeZone {
         if trimmed.is_empty() {
             return None;
         }
+        if trimmed.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+            let seconds_east = decimal_hours_in_seconds(trimmed)?;
+            return Some(Self::Fixed(UtcOffset::from_seconds_east(seconds_east)));
+        }
         if !trimmed.starts_with(['+', '-']) {
             return ZoneRules::named(trimmed).map(|_| Self::Named(trimmed.to_owned()));
         }
@@ -120,6 +126,29 @@ impl SessionTimeZone {
         let seconds_east = zones::parse_numeric_offset(trimmed).ok().filter(|_| has_digits)?;
         Some(Self::Fixed(UtcOffset::from_seconds_east(seconds_east)))
     }
+}
+
+// PostgreSQL's SET TimeZone reads a bare number as hours EAST of UTC (the SQL convention),
+// truncated to whole seconds, while the POSIX zone `UTC+5` counts hours west. Like a POSIX
+// offset, it must stay below 168 hours.
+fn decimal_hours_in_seconds(text: &str) -> Option<i32> {
+    const SECONDS_PER_HOUR: i64 = 3_600;
+    const LIMIT_SECONDS: i64 = 168 * SECONDS_PER_HOUR;
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let all_digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if (whole.is_empty() && fraction.is_empty()) || !all_digits(whole) || !all_digits(fraction) {
+        return None;
+    }
+    let whole_hours = if whole.is_empty() { 0 } else { whole.parse::<i64>().ok()? };
+    let fraction_digits = fraction.get(..9).unwrap_or(fraction);
+    let fraction_seconds = if fraction_digits.is_empty() {
+        0
+    } else {
+        let scale = 10_i64.checked_pow(u32::try_from(fraction_digits.len()).ok()?)?;
+        fraction_digits.parse::<i64>().ok()? * SECONDS_PER_HOUR / scale
+    };
+    let seconds = whole_hours.checked_mul(SECONDS_PER_HOUR)?.checked_add(fraction_seconds)?;
+    i32::try_from(seconds).ok().filter(|_| seconds < LIMIT_SECONDS)
 }
 
 impl DateOrder {

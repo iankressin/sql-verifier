@@ -5,6 +5,7 @@ use sqlws_ir::temporal::MICROS_PER_SECOND;
 use sqlws_ir::{SqlType, Timestamp};
 
 use super::TemporalError;
+use super::posix;
 use super::session::UtcOffset;
 
 /// IANA time zone database release bundled into sqlws through `jiff-tzdb`.
@@ -18,22 +19,34 @@ const SECONDS_PER_CYCLE: i64 = 146_097 * SECONDS_PER_DAY;
 const CYCLES_FROM_2000_TO_WINDOW_END: i64 = 17;
 const CYCLE_WINDOW_END: i64 =
     UNIX_SECONDS_AT_2000 + CYCLES_FROM_2000_TO_WINDOW_END * SECONDS_PER_CYCLE;
+const ABBREVIATION_SEARCH_END: i64 = UNIX_SECONDS_AT_2000 + SECONDS_PER_CYCLE;
 
 static BUNDLED_TZDB: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
 
 /// The UTC-offset rules of one time zone: a fixed offset, or a zone from the bundled IANA
-/// database.
-#[derive(Clone, Debug)]
+/// database or a POSIX `TZ` specification.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ZoneRules {
     Fixed(UtcOffset),
     Named(TimeZone),
 }
 
 impl ZoneRules {
-    /// Looks a zone name up in the bundled database, case-insensitively.
+    /// Resolves a zone name as `PostgreSQL`'s `pg_tzset` does: a name from the bundled database
+    /// (case-insensitively), else a POSIX `TZ` specification such as `UTC+05` (five hours WEST
+    /// of UTC) or `EST5EDT`.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        let zone = BUNDLED_TZDB.get(name).ok().filter(|zone| !zone.is_unknown())?;
-        Some(Self::Named(zone))
+        if let Some(zone) = BUNDLED_TZDB.get(name).ok().filter(|zone| !zone.is_unknown()) {
+            return Some(Self::Named(zone));
+        }
+        let spec = posix::parse(name)?;
+        let Some(daylight_spec) = spec.jiff_spec() else {
+            return spec
+                .daylight_west
+                .is_none()
+                .then(|| Self::Fixed(UtcOffset::from_seconds_east(-spec.standard_west)));
+        };
+        TimeZone::posix(&daylight_spec).ok().map(Self::Named)
     }
 
     /// The instant a local wall-clock time denotes, as `PostgreSQL` reads it: a time skipped by
@@ -83,6 +96,22 @@ impl ZoneRules {
             Self::Fixed(offset) => *offset,
             Self::Named(zone) => named_offset_of_local(zone, unix_seconds(local_micros)),
         }
+    }
+
+    /// The UTC offset `PostgreSQL` reads a local wall-clock time with when the literal carries
+    /// an abbreviation (such as `MSK`) whose meaning the zone's history decides.
+    pub(super) fn offset_of_local_abbreviation(
+        &self,
+        local_micros: i64,
+        abbreviation: &str,
+    ) -> UtcOffset {
+        let zone_offset = self.offset_of_local(local_micros);
+        let Self::Named(zone) = self else {
+            return zone_offset;
+        };
+        let instant = unix_seconds(local_micros) - i64::from(zone_offset.seconds_east());
+        abbreviation_offset(zone, instant, &abbreviation.to_ascii_uppercase())
+            .unwrap_or(zone_offset)
     }
 }
 
@@ -155,6 +184,24 @@ fn named_offset_of_local(zone: &TimeZone, local_seconds: i64) -> UtcOffset {
         }
     };
     UtcOffset::from_seconds_east(seconds_east)
+}
+
+// PostgreSQL (DetermineTimeZoneAbbrevOffset) gives an abbreviation the offset of the latest
+// transition at or before the instant that used it, else of the earliest one after; an
+// abbreviation the zone never used leaves the zone's own offset. Past the last tabulated
+// transition the rules repeat every year, so the search is capped at 2400.
+fn abbreviation_offset(zone: &TimeZone, instant: i64, abbreviation: &str) -> Option<UtcOffset> {
+    let cutoff = instant.min(ABBREVIATION_SEARCH_END);
+    let named =
+        |transition: &jiff::tz::TimeZoneTransition<'_>| transition.abbreviation() == abbreviation;
+    let latest = jiff_timestamp(cutoff + 1).and_then(|after| zone.preceding(after).find(named));
+    let found = latest.or_else(|| {
+        let from = jiff_timestamp(cutoff)?;
+        zone.following(from)
+            .take_while(|transition| transition.timestamp().as_second() <= ABBREVIATION_SEARCH_END)
+            .find(named)
+    })?;
+    Some(UtcOffset::from_seconds_east(found.offset().seconds()))
 }
 
 /// The Unix times in `first..=last` at which the zone's offset changes.

@@ -64,7 +64,10 @@ fn postgres_message(error: &TemporalError, ty: SqlType, input: &str) -> Option<S
         TemporalError::OutOfRange { .. } => {
             Some(format!("{range_subject} out of range: \"{input}\""))
         }
-        TemporalError::ClockDependent { .. } | TemporalError::NamedTimeZone { .. } => None,
+        TemporalError::NamedTimeZone { zone } => {
+            Some(format!("time zone \"{zone}\" not recognized"))
+        }
+        TemporalError::ClockDependent { .. } => None,
     }
 }
 
@@ -108,12 +111,11 @@ fn observe_timestamp(result: Result<Timestamp, TemporalError>, ty: SqlType, inpu
     }
 }
 
-fn observe(input: &str, session: Session) -> [Expect; 3] {
-    let settings = session.settings();
+fn observe(input: &str, settings: &SessionSettings) -> [Expect; 3] {
     [
-        observe_date(input, &settings),
-        observe_timestamp(parse_timestamp(input, &settings), SqlType::Timestamp, input),
-        observe_timestamp(parse_timestamptz(input, &settings), SqlType::TimestampTz, input),
+        observe_date(input, settings),
+        observe_timestamp(parse_timestamp(input, settings), SqlType::Timestamp, input),
+        observe_timestamp(parse_timestamptz(input, settings), SqlType::TimestampTz, input),
     ]
 }
 
@@ -123,7 +125,7 @@ fn matches_postgres_16_for_every_recorded_input() {
         .iter()
         .flat_map(|(input, sessions, expected)| {
             sessions.iter().filter_map(move |session| {
-                let observed = observe(input, *session);
+                let observed = observe(input, &session.settings());
                 (observed != *expected).then(|| {
                     format!("{input:?} {session:?}: expected {expected:?}, got {observed:?}")
                 })
@@ -196,12 +198,12 @@ fn named_session_zones_resolve_gaps_and_overlaps_like_postgres() {
 fn zone_errors_name_the_zone() {
     let session = SessionSettings::default();
     assert_eq!(
-        parse_timestamptz("2026-11-01 10:00 MSK", &session),
-        Err(TemporalError::NamedTimeZone { zone: "Europe/Moscow".to_owned() })
+        parse_timestamp("2026-11-01 10:00 Mars/Olympus", &session),
+        Err(TemporalError::NamedTimeZone { zone: "mars/olympus".to_owned() })
     );
     assert_eq!(
-        parse_timestamp("2026-11-01 10:00 America/New_York", &session),
-        Err(TemporalError::NamedTimeZone { zone: "america/new_york".to_owned() })
+        parse_timestamptz("2026-11-01 10:00 UTC+168", &session).map_err(|error| error.to_string()),
+        Err("time zone \"utc+168\" not recognized".to_owned())
     );
     assert_eq!(
         parse_timestamptz("now", &session).map_err(|error| error.to_string()),
@@ -232,6 +234,29 @@ fn session_time_zone_settings() {
         Some(SessionTimeZone::Named("america/new_york".to_owned()))
     );
     for invalid in ["+25:00", "-5:3x", "+", "", "   ", "Mars/Olympus", "Etc/Unknown", "America/"] {
+        assert_eq!(SessionTimeZone::from_setting(invalid), None, "{invalid:?}");
+    }
+}
+
+#[test]
+fn session_time_zone_numbers_and_posix_specs() {
+    let fixed = |seconds_east| SessionTimeZone::Fixed(UtcOffset::from_seconds_east(seconds_east));
+    for (hours, seconds_east) in
+        [("5", 18_000), ("5.5", 19_800), ("0.1", 360), ("5.123", 18_442), ("167.9", 604_440)]
+    {
+        assert_eq!(SessionTimeZone::from_setting(hours), Some(fixed(seconds_east)), "{hours}");
+    }
+    assert_eq!(SessionTimeZone::from_setting(".5"), Some(fixed(1_800)));
+    assert_eq!(
+        SessionTimeZone::from_setting("UTC+05"),
+        Some(SessionTimeZone::Named("UTC+05".to_owned()))
+    );
+    let posix = named_session("UTC+05");
+    assert_eq!(
+        parse_timestamptz("2026-01-01 00:00", &posix),
+        parse_timestamptz("2026-01-01 05:00+00", &SessionSettings::default())
+    );
+    for invalid in ["168", "0530", "5:30", "1e1", "UTC+168", "abc25def"] {
         assert_eq!(SessionTimeZone::from_setting(invalid), None, "{invalid:?}");
     }
 }

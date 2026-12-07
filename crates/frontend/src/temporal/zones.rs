@@ -41,35 +41,6 @@ const UTC_ZONE_NAMES: &[&str] = &[
     "zulu",
 ];
 
-const ALPHABETIC_ZONE_NAMES: &[&str] = &[
-    "cuba",
-    "egypt",
-    "eire",
-    "factory",
-    "gb",
-    "greenwich",
-    "hongkong",
-    "iceland",
-    "iran",
-    "israel",
-    "jamaica",
-    "japan",
-    "kwajalein",
-    "libya",
-    "localtime",
-    "navajo",
-    "nz",
-    "poland",
-    "portugal",
-    "posixrules",
-    "prc",
-    "roc",
-    "rok",
-    "singapore",
-    "turkey",
-    "universal",
-];
-
 const ABBREVIATIONS: &[(&str, ZoneAbbreviation)] = &[
     ("acdt", ZoneAbbreviation::Daylight(37_800)),
     ("acsst", ZoneAbbreviation::Daylight(37_800)),
@@ -278,11 +249,6 @@ pub(super) fn is_utc_zone_name(name: &str) -> bool {
     UTC_ZONE_NAMES.binary_search(&name).is_ok()
 }
 
-/// Whether a lower-cased word with no digits or punctuation names a time-zone database entry.
-pub(super) fn is_alphabetic_zone_name(word: &str) -> bool {
-    ALPHABETIC_ZONE_NAMES.binary_search(&word).is_ok()
-}
-
 /// Reads a signed numeric UTC offset (`-8`, `-0800`, `+05:30`, `+05:30:15`) into seconds east of
 /// UTC. Hours run to 15, and four or more characters without a colon are `hhmm`.
 pub(super) fn parse_numeric_offset(text: &str) -> Result<i32, OffsetError> {
@@ -325,12 +291,21 @@ fn offset_parts(digits: &str, signed_length: usize) -> Result<([i32; 3], &str), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temporal::rules::ZoneRules;
 
     #[test]
     fn tables_are_strictly_sorted() {
         assert!(ABBREVIATIONS.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(UTC_ZONE_NAMES.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(ALPHABETIC_ZONE_NAMES.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn dynamic_abbreviations_name_bundled_zones() {
+        for (name, abbreviation) in ABBREVIATIONS {
+            if let ZoneAbbreviation::Dynamic(zone) = abbreviation {
+                assert!(ZoneRules::named(zone).is_some(), "{name} -> {zone}");
+            }
+        }
     }
 
     #[test]
