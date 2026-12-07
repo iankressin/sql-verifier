@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlws_ir::{
     AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, Counterexample, Date, Law,
     RelationalExpression, ScalarExpression, SqlType, TableInstance, TableName, Timestamp,
@@ -117,7 +119,8 @@ fn timestamp_range_filter_violates_unique_with_duplicate_rows_inside_the_range()
     let output_instants = column_values(&cx.output, "seen_at", as_timestamp);
     assert!(output_instants.len() >= 2, "a duplicate needs two output rows: {cx:?}");
     assert!(output_instants.iter().all(|at| from <= *at && *at < until), "{cx:?}");
-    assert_eq!(output_instants.first(), output_instants.get(1), "duplicate rows survive: {cx:?}");
+    let distinct_instants: BTreeSet<&Timestamp> = output_instants.iter().collect();
+    assert!(distinct_instants.len() < output_instants.len(), "duplicate rows survive: {cx:?}");
 }
 
 fn days_catalog() -> Catalog {
