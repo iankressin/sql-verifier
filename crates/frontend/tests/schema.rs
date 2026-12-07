@@ -435,9 +435,9 @@ fn session_reads_time_zone_and_date_order_settings() {
         }
     );
 
-    for setting in ["+05:30", "America/Sao_Paulo"] {
+    for setting in ["+05:30", "America/Sao_Paulo", "america/new_york", "Pacific/Apia"] {
         let input = with_session(&format!("[session]\ntime_zone = \"{setting}\""));
-        let spec = parse_schema_toml(&input).expect("time zone settings are resolved lazily");
+        let spec = parse_schema_toml(&input).expect("offsets and bundled zone names resolve");
         assert_eq!(Some(spec.session().time_zone.clone()), SessionTimeZone::from_setting(setting));
         assert_eq!(spec.session().date_order, DateOrder::Mdy);
     }
@@ -463,6 +463,12 @@ fn session_rejects_invalid_values_with_spans() {
     let err = parse_schema_toml(&bad_offset).expect_err("offset beyond 15 hours");
     assert!(err.to_string().contains("invalid time_zone \"+25:00\""), "{err}");
     assert_eq!(span_text(&bad_offset, &err), "\"+25:00\"");
+
+    let unknown_zone = with_session("[session]\ntime_zone = \"Mars/Olympus_Mons\"");
+    let err = parse_schema_toml(&unknown_zone).expect_err("zone missing from the bundled tzdb");
+    assert!(err.to_string().contains("invalid time_zone \"Mars/Olympus_Mons\""), "{err}");
+    assert!(err.to_string().contains("IANA time zone database release"), "{err}");
+    assert_eq!(span_text(&unknown_zone, &err), "\"Mars/Olympus_Mons\"");
 
     let numeric_zone = with_session("[session]\ntime_zone = 5");
     let err = parse_schema_toml(&numeric_zone).expect_err("non-string time zone");
