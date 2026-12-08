@@ -3,21 +3,28 @@ use std::collections::BTreeMap;
 use sqlws_ir::numeric::{MAX_FRACTIONAL_DIGITS, MAX_INTEGER_DIGITS};
 use sqlws_ir::{
     Catalog, CellValue, ColumnName, Counterexample, Date, Decimal, Numeric, NumericParseError,
-    OutputSchema, Row, SqlType, TableInstance, Timestamp,
+    OutputSchema, Row, SqlType, TableInstance, Timestamp, Witness,
 };
 use z3::Model;
 use z3::ast::{Bool, Int, Real};
 
 use crate::domain::DecimalRefinement;
+use crate::engine::Encoded;
 use crate::error::{Result, SolverError};
 use crate::sym::{
-    NumericKind, SymColMeta, SymInputs, SymNumericVal, SymTable, SymVal, lookup_table,
+    NumericKind, SymColMeta, SymInputs, SymNumericVal, SymRow, SymTable, SymVal, lookup_table,
 };
 use crate::text_domain::{TextDecoder, TextDomain};
 
 #[derive(Debug)]
 pub(crate) enum ExtractOutcome {
     Counterexample(Counterexample),
+    NeedsRefinement(DecimalRefinement),
+}
+
+#[derive(Debug)]
+pub(crate) enum ViolationReading {
+    Found { counterexample: Counterexample, witness: Witness },
     NeedsRefinement(DecimalRefinement),
 }
 
@@ -63,6 +70,35 @@ impl<'a> Extractor<'a> {
         inputs: &SymInputs,
         output: &SymTable,
     ) -> Result<ExtractOutcome> {
+        let counterexample = self.inputs_and_output(catalog, output_schema, inputs, output)?;
+        Ok(match self.refinement {
+            Some(refinement) => ExtractOutcome::NeedsRefinement(refinement),
+            None => ExtractOutcome::Counterexample(counterexample),
+        })
+    }
+
+    pub(crate) fn violation(
+        mut self,
+        catalog: &Catalog,
+        output_schema: &OutputSchema,
+        encoded: &Encoded,
+    ) -> Result<ViolationReading> {
+        let counterexample =
+            self.inputs_and_output(catalog, output_schema, &encoded.inputs, &encoded.output)?;
+        let witness = self.witness(&encoded.probes)?;
+        Ok(match self.refinement {
+            Some(refinement) => ViolationReading::NeedsRefinement(refinement),
+            None => ViolationReading::Found { counterexample, witness },
+        })
+    }
+
+    fn inputs_and_output(
+        &mut self,
+        catalog: &Catalog,
+        output_schema: &OutputSchema,
+        inputs: &SymInputs,
+        output: &SymTable,
+    ) -> Result<Counterexample> {
         let mut input_instances = BTreeMap::new();
         for (table_name, schema) in &catalog.tables {
             let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
@@ -72,12 +108,28 @@ impl<'a> Extractor<'a> {
         }
         let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
         let output = self.table(output, "output", output_columns.collect())?;
-        Ok(match self.refinement {
-            Some(refinement) => ExtractOutcome::NeedsRefinement(refinement),
-            None => {
-                ExtractOutcome::Counterexample(Counterexample { inputs: input_instances, output })
+        Ok(Counterexample { inputs: input_instances, output })
+    }
+
+    fn witness(&mut self, probes: &[SymTable]) -> Result<Witness> {
+        for (probe_idx, probe) in probes.iter().enumerate() {
+            if let Some(row) = self.first_present_row(probe, &format!("probe{probe_idx}"))? {
+                return Ok(Witness { probe: probe_idx, row });
             }
-        })
+        }
+        Err(SolverError::invariant("model satisfies the law claim but no probe row is present"))
+    }
+
+    fn first_present_row(&mut self, sym_table: &SymTable, label: &str) -> Result<Option<Row>> {
+        let columns: Vec<ColumnName> =
+            sym_table.schema.iter().map(|meta| meta.name.clone()).collect();
+        for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
+            let row_label = format!("{label}[{row_idx}]");
+            if eval_bool(self.model, &sym_row.present, &format!("{row_label}.present"))? {
+                return self.row(sym_row, &columns, &row_label).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     fn table(
@@ -89,17 +141,22 @@ impl<'a> Extractor<'a> {
         validate_table_schema(&sym_table.schema, &columns, label)?;
         let mut rows = Vec::new();
         for (row_idx, sym_row) in sym_table.rows.iter().enumerate() {
-            if !eval_bool(self.model, &sym_row.present, &format!("{label}[{row_idx}].present"))? {
+            let row_label = format!("{label}[{row_idx}]");
+            if !eval_bool(self.model, &sym_row.present, &format!("{row_label}.present"))? {
                 continue;
             }
-            let mut cells = Vec::with_capacity(columns.len());
-            for (col_idx, name) in columns.iter().enumerate() {
-                let val = sym_row.val(col_idx)?;
-                cells.push(self.cell(val, &format!("{label}[{row_idx}].{name}"))?);
-            }
-            rows.push(Row { cells });
+            rows.push(self.row(sym_row, &columns, &row_label)?);
         }
         Ok(TableInstance { columns, rows })
+    }
+
+    fn row(&mut self, sym_row: &SymRow, columns: &[ColumnName], row_label: &str) -> Result<Row> {
+        let mut cells = Vec::with_capacity(columns.len());
+        for (col_idx, name) in columns.iter().enumerate() {
+            let val = sym_row.val(col_idx)?;
+            cells.push(self.cell(val, &format!("{row_label}.{name}"))?);
+        }
+        Ok(Row { cells })
     }
 
     fn cell(&mut self, val: &SymVal, cell_label: &str) -> Result<CellValue> {

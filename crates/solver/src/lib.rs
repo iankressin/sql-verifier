@@ -5,6 +5,7 @@
 
 mod domain;
 mod encode;
+mod engine;
 mod error;
 mod extract;
 mod relational;
@@ -17,8 +18,8 @@ mod z3_ops;
 mod test_support;
 
 use sqlws_ir::{
-    Counterexample, Law, LawResult, OutputSchema, RelationalExpression, VerificationBound,
-    VerificationOutcome, VerificationSpec,
+    Catalog, Claim, ClaimResult, Counterexample, Law, LawResult, OutputSchema,
+    RelationalExpression, VerificationBound, VerificationOutcome, VerificationSpec,
 };
 use z3::{Config, SatResult, Solver};
 
@@ -27,6 +28,7 @@ use crate::encode::{
     alloc_input_tables, decimal_refinement_constraints, encode_axioms, encode_law_violation,
     output_magnitude_constraints, unconstrained_numeric_cells,
 };
+use crate::engine::Engine;
 use crate::extract::{ExtractOutcome, Extractor};
 use crate::relational::encode_rel;
 use crate::sym::{SymInputs, SymTable};
@@ -34,6 +36,52 @@ use crate::text_domain::TextDomain;
 
 pub use domain::{InputDomain, InputDomainError, MAX_BOUNDED_NUMERIC_PRECISION, NumericDomain};
 pub use error::SolverError;
+
+/// The claims to check against one query: axiom claims every input database satisfies, and law
+/// claims the query's result must satisfy.
+#[derive(Clone, Copy, Debug)]
+pub struct ClaimProblem<'a> {
+    pub catalog: &'a Catalog,
+    pub axioms: &'a [Claim],
+    pub laws: &'a [Claim],
+    pub max_bound: VerificationBound,
+}
+
+/// Checks every law claim of `problem` against `plan` with iterative deepening from bound `1` up
+/// to `problem.max_bound`, over every database `PostgreSQL` can store ([`InputDomain::POSTGRES`]).
+///
+/// # Errors
+/// Returns [`SolverError`] if `plan`, the catalog or a claim fails IR validation, encoding fails,
+/// Z3 returns `Unknown`, or counterexample extraction fails.
+pub fn verify_claims(
+    plan: &RelationalExpression,
+    problem: &ClaimProblem<'_>,
+) -> Result<Vec<ClaimResult>, SolverError> {
+    verify_claims_in_domain(plan, problem, InputDomain::POSTGRES)
+}
+
+/// Checks like [`verify_claims`], but symbolic input cells only take values inside `domain`.
+///
+/// # Errors
+/// Returns [`SolverError`] if `plan`, the catalog or a claim fails IR validation, encoding fails,
+/// Z3 returns `Unknown`, or counterexample extraction fails.
+pub fn verify_claims_in_domain(
+    plan: &RelationalExpression,
+    problem: &ClaimProblem<'_>,
+    domain: InputDomain,
+) -> Result<Vec<ClaimResult>, SolverError> {
+    let output_schema = sqlws_ir::validate_plan(problem.catalog, plan)?;
+    sqlws_ir::validate_catalog(problem.catalog)?;
+    for claim in problem.axioms.iter().chain(problem.laws) {
+        sqlws_ir::validate_claim(problem.catalog, claim)?;
+    }
+    let engine = Engine::new(plan, problem.catalog, problem.axioms, output_schema, domain);
+    let verify_law = |law: &Claim| {
+        let outcome = engine.verify(law, problem.max_bound)?;
+        Ok(ClaimResult { label: law.label.clone(), outcome })
+    };
+    problem.laws.iter().map(verify_law).collect()
+}
 
 /// Verifies every law in `spec` against `plan` using iterative deepening from bound `1` up to
 /// `spec.max_bound`, over every database `PostgreSQL` can store ([`InputDomain::POSTGRES`]).

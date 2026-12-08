@@ -2,6 +2,8 @@
 
 #[path = "integration/aggregations.rs"]
 mod aggregations;
+#[path = "integration/claims.rs"]
+mod claims;
 #[path = "integration/core_solver.rs"]
 mod core_solver;
 #[path = "integration/fuzz/mod.rs"]
