@@ -1,4 +1,4 @@
-# ADR 0006: Opaque column type (`opaque`)
+# ADR 0008: Opaque column type (`opaque`)
 
 * Status: Proposed
 * Date: 2026-12-07

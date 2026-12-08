@@ -400,7 +400,7 @@ mod tests {
             let solver = Solver::new();
             assert_eq!(solver.check(), SatResult::Sat);
             let model = solver.get_model().expect("empty solver must produce a model");
-            let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
+            let plan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
             let text_domain = TextDomain::from_plan(&plan);
             let mut extractor = Extractor::new(&model, &text_domain);
             let opaque = |label: &str| CellValue::Opaque(String::from(label));

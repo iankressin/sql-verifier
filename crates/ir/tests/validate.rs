@@ -1370,7 +1370,7 @@ fn numeric_sum_and_preserves_sum_validation() {
 fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
     let catalog = Catalog {
         tables: BTreeMap::from([(
-            TableName::new("items"),
+            TableName::public("items"),
             TableSchema {
                 columns: vec![
                     col_def("id", SqlType::Opaque, false),

@@ -370,13 +370,13 @@ fn opaque_columns_allocate_unconstrained_integer_ids() {
             column_def("ref", SqlType::Opaque, true),
         ];
         let catalog =
-            Catalog { tables: BTreeMap::from([(TableName::new("t"), TableSchema { columns })]) };
+            Catalog { tables: BTreeMap::from([(TableName::public("t"), TableSchema { columns })]) };
         let (inputs, constraints) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
         let symmetry = 1;
         let id_not_null = 2;
         assert_eq!(constraints.len(), symmetry + id_not_null);
 
-        let rows = &inputs[&TableName::new("t")].rows;
+        let rows = &inputs[&TableName::public("t")].rows;
         assert!(rows.iter().flat_map(|row| &row.vals).all(|val| val.sql_type() == SqlType::Opaque));
         for value in [i128::from(i64::MIN) - 1, -1, 0, 7, i128::from(i64::MAX) + 1] {
             assert!(admits(&constraints, opaque_term(&rows[0].vals[0]), value), "{value}");

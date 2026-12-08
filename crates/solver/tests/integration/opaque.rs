@@ -210,7 +210,7 @@ fn left_join_on_an_opaque_key_pads_unmatched_sessions_until_a_foreign_key_holds(
 
     let optional = spec(accounts_sessions_catalog(true), vec![fk.clone()], vec![law.clone()], 3);
     let cx = expect_violated_oracle_ok(&plan, &optional, &law, SESSIONS_LEFT_JOIN_SQL);
-    let sessions = &cx.inputs[&TableName::new("sessions")];
+    let sessions = &cx.inputs[&TableName::public("sessions")];
     assert!(column_cells(sessions, "account_id").iter().any(CellValue::is_null), "{cx:?}");
 
     let axioms = vec![fk, not_null_axiom("sessions", "account_id")];
@@ -226,7 +226,7 @@ fn left_join_fans_out_on_duplicate_opaque_keys_until_the_key_is_unique() {
     let fan_out =
         spec(accounts_sessions_catalog(false), vec![session_key.clone()], vec![law.clone()], 3);
     let cx = expect_violated_oracle_ok(&plan, &fan_out, &law, SESSIONS_LEFT_JOIN_SQL);
-    let accounts = &cx.inputs[&TableName::new("accounts")];
+    let accounts = &cx.inputs[&TableName::public("accounts")];
     assert_eq!(accounts.rows.len(), 2, "{cx:?}");
     assert!(is_synthetic_token(cell(accounts, 0, "id")), "{cx:?}");
     assert_eq!(cell(accounts, 0, "id"), cell(accounts, 1, "id"), "{cx:?}");
@@ -424,13 +424,13 @@ fn oracle_checks_opaque_foreign_keys_and_cell_types() {
     else {
         panic!("a dangling opaque child key must violate the foreign key");
     };
-    assert_eq!(axiom, fk);
+    assert_eq!(*axiom, fk);
 
     let text_key = CellValue::Text(String::from("v3"));
     assert_eq!(
         check_schema_and_axioms(&verification, &dataset(text_key.clone())),
         Err(OracleError::CellTypeMismatch {
-            table: TableName::new("sessions"),
+            table: TableName::public("sessions"),
             column: sqlws_ir::ColumnName::new("account_id"),
             expected: SqlType::Opaque,
             actual: text_key,

@@ -920,8 +920,9 @@ fn opaque_columns_compare_by_identity_with_three_valued_nulls() {
             (un(UnaryOp::IsNotNull, col("missing")), TriBool::False),
             (un(UnaryOp::IsNotNull, col("a")), TriBool::True),
         ];
+        let empty_scopes = BTreeSet::new();
         for (expr, expected) in cases {
-            assert_eq!(infer_expr_type(&expr, &schema), Ok(Some(SqlType::Bool)));
+            assert_eq!(infer_expr_type(&expr, &schema, &empty_scopes), Ok(Some(SqlType::Bool)));
             assert_scalar_bool(&expr, &schema, &vals, &domain, expected);
             assert_predicate_eq(&expr, &schema, &vals, &domain, expected == TriBool::True);
         }
@@ -933,6 +934,7 @@ fn opaque_operands_reject_ordering_arithmetic_text_and_boolean_contexts() {
     with_z3_config(&Config::new(), || {
         let domain = text_domain_with(&["alpha"]);
         let (schema, vals) = opaque_row();
+        let empty_scopes = BTreeSet::new();
         let col = |name| col_expr(None, name);
         for expr in [
             bin(BinaryOp::Lt, col("a"), col("b")),
@@ -950,8 +952,8 @@ fn opaque_operands_reject_ordering_arithmetic_text_and_boolean_contexts() {
             bin(BinaryOp::Eq, col("a"), lit_int(7)),
             bin(BinaryOp::Eq, lit_typed_null(SqlType::Opaque), lit_typed_null(SqlType::Text)),
         ] {
-            assert_invariant_err(&eval_scalar(&expr, &schema, &vals, &domain));
+            assert_invariant_err(&eval_scalar(&expr, &schema, &empty_scopes, &vals, &domain));
         }
-        assert_invariant_err(&eval_predicate(&col("a"), &schema, &vals, &domain));
+        assert_invariant_err(&eval_predicate(&col("a"), &schema, &empty_scopes, &vals, &domain));
     });
 }
