@@ -15,6 +15,7 @@ pub(crate) struct TextDecoder<'a> {
 }
 
 impl TextDomain {
+    #[cfg(test)]
     pub(crate) fn from_plan(plan: &RelationalExpression) -> Self {
         Self::from_plans([plan])
     }

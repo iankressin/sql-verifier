@@ -17,12 +17,6 @@ use crate::sym::{
 use crate::text_domain::{TextDecoder, TextDomain};
 
 #[derive(Debug)]
-pub(crate) enum ExtractOutcome {
-    Counterexample(Counterexample),
-    NeedsRefinement(DecimalRefinement),
-}
-
-#[derive(Debug)]
 pub(crate) enum ViolationReading {
     Found { counterexample: Counterexample, witness: Witness },
     NeedsRefinement(DecimalRefinement),
@@ -61,20 +55,6 @@ impl<'a> Extractor<'a> {
             opaque_decoder: OpaqueDecoder::default(),
             refinement: None,
         }
-    }
-
-    pub(crate) fn counterexample(
-        mut self,
-        catalog: &Catalog,
-        output_schema: &OutputSchema,
-        inputs: &SymInputs,
-        output: &SymTable,
-    ) -> Result<ExtractOutcome> {
-        let counterexample = self.inputs_and_output(catalog, output_schema, inputs, output)?;
-        Ok(match self.refinement {
-            Some(refinement) => ExtractOutcome::NeedsRefinement(refinement),
-            None => ExtractOutcome::Counterexample(counterexample),
-        })
     }
 
     pub(crate) fn violation(

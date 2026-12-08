@@ -56,6 +56,11 @@ impl<'a> Engine<'a> {
         Ok(Outcome::Proven { bound: max_bound, uses: Vec::new() })
     }
 
+    pub(crate) fn dump_smt2(&self, law: &Claim, bound: VerificationBound) -> Result<String> {
+        let text_domain = self.text_domain(law);
+        self.solve(law, bound.get(), &text_domain, |solver, _| Ok(solver.to_string()))
+    }
+
     fn text_domain(&self, law: &Claim) -> TextDomain {
         let axiom_probes = self.axioms.iter().flat_map(|axiom| &axiom.probes);
         let probe_plans = axiom_probes.chain(&law.probes).map(|probe| &probe.rows);

@@ -9,6 +9,7 @@ use z3::ast::{Bool, Int, Real};
 use z3::{Config, SatResult, Solver};
 
 use crate::domain::{DecimalRefinement, InputDomain};
+use crate::legacy::old_encoders::{encode_axioms, encode_law_violation, keys_collide};
 use crate::relational::encode_rel;
 use crate::sym::{NumericKind, SymInputs, SymNumericVal, SymTable, SymVal};
 use crate::test_support::{
@@ -18,10 +19,7 @@ use crate::test_support::{
 use crate::text_domain::TextDomain;
 use crate::z3_ops::pow10_int;
 
-use super::{
-    alloc_input_tables, decimal_refinement_constraints, encode_axioms, encode_law_violation,
-    keys_collide, unconstrained_numeric_cells,
-};
+use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
 
 fn column_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }

@@ -2,8 +2,13 @@ mod probes;
 
 #[cfg(test)]
 mod agreement_tests;
+#[cfg(test)]
+pub(crate) mod old_encoders;
 
-use sqlws_ir::{Axiom, Claim, ClaimLabel, Law, LawName, Probe, RelationalExpression, TableName};
+use sqlws_ir::{
+    Axiom, Claim, ClaimLabel, Law, LawName, LawResult, Outcome, Probe, RelationalExpression,
+    TableName, VerificationOutcome,
+};
 
 use self::probes::{duplicate_keys, missing_parents, null_rows, scan, totals_differ};
 
@@ -39,6 +44,16 @@ pub(crate) fn axiom_claim(axiom: &Axiom) -> Claim {
     single_probe_claim(name, axiom.to_string(), Some(on.clone()), probe)
 }
 
+pub(crate) fn law_result(law: &Law, outcome: Outcome) -> LawResult {
+    let outcome = match outcome {
+        Outcome::Proven { bound, uses: _ } => VerificationOutcome::ProvenUpToBound { bound },
+        Outcome::Violated { counterexample, witness: _ } => {
+            VerificationOutcome::Violated(counterexample)
+        }
+    };
+    LawResult { law: law.clone(), outcome }
+}
+
 fn single_probe_claim(law: LawName, text: String, on: Option<TableName>, probe: Probe) -> Claim {
     let label = ClaimLabel { law, text, part_of: None, on };
     Claim { label, probes: vec![probe] }
@@ -49,12 +64,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sqlws_ir::{
-        Axiom, Catalog, Claim, ClaimLabel, ColumnDef, ColumnName, Law, LawName, Piece,
-        RelationalExpression, SqlType, TableName, TableSchema, validate_claim,
+        Axiom, Catalog, Claim, ClaimLabel, ColumnDef, ColumnName, Counterexample, Law, LawName,
+        LawResult, Outcome, Piece, RelationalExpression, Row, SqlType, TableInstance, TableName,
+        TableSchema, VerificationBound, VerificationOutcome, Witness, validate_claim,
     };
 
     use super::probes::{duplicate_keys, missing_parents, null_rows, scan, totals_differ};
-    use super::{axiom_claim, law_claim};
+    use super::{axiom_claim, law_claim, law_result};
 
     fn col(name: &str) -> ColumnName {
         ColumnName::new(name)
@@ -196,5 +212,25 @@ mod tests {
         assert_eq!(validate_claim(&catalog, &claim), Ok(()));
         let twice = duplicate_keys(scan(&table), &cols(&["dup_count_", "dup_count"]), false);
         assert!(twice.says.0.contains(&count("dup_count__")));
+    }
+
+    #[test]
+    fn law_result_keeps_the_law_and_drops_the_witness() {
+        let law = Law::NotNull { column: col("total") };
+        let proven = Outcome::Proven { bound: VerificationBound::MIN, uses: Vec::new() };
+        assert_eq!(
+            law_result(&law, proven),
+            LawResult {
+                law: law.clone(),
+                outcome: VerificationOutcome::ProvenUpToBound { bound: VerificationBound::MIN },
+            },
+        );
+        let cx = Counterexample { inputs: BTreeMap::new(), output: TableInstance::default() };
+        let witness = Witness { probe: 0, row: Row::default() };
+        let violated = Outcome::Violated { counterexample: cx.clone(), witness };
+        assert_eq!(
+            law_result(&law, violated),
+            LawResult { law, outcome: VerificationOutcome::Violated(cx) },
+        );
     }
 }

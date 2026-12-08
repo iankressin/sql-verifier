@@ -17,7 +17,6 @@ mod z3_ops;
 #[cfg(test)]
 #[path = "legacy/fuzz_shim.rs"]
 mod fuzz;
-#[cfg(test)]
 mod legacy;
 #[cfg(test)]
 #[path = "legacy/oracle_shim.rs"]
@@ -26,21 +25,12 @@ mod oracle;
 mod test_support;
 
 use sqlws_ir::{
-    Catalog, Claim, ClaimResult, Counterexample, Law, LawResult, OutputSchema,
-    RelationalExpression, VerificationBound, VerificationOutcome, VerificationSpec,
+    Catalog, Claim, ClaimResult, Law, LawResult, RelationalExpression, VerificationBound,
+    VerificationSpec,
 };
-use z3::{Config, SatResult, Solver};
 
-use crate::domain::DecimalRefinement;
-use crate::encode::{
-    alloc_input_tables, decimal_refinement_constraints, encode_axioms, encode_law_violation,
-    output_magnitude_constraints, unconstrained_numeric_cells,
-};
 use crate::engine::Engine;
-use crate::extract::{ExtractOutcome, Extractor};
-use crate::relational::encode_rel;
-use crate::sym::{SymInputs, SymTable};
-use crate::text_domain::TextDomain;
+use crate::legacy::{axiom_claim, law_claim, law_result};
 
 pub use domain::{InputDomain, InputDomainError, MAX_BOUNDED_NUMERIC_PRECISION, NumericDomain};
 pub use error::SolverError;
@@ -117,8 +107,14 @@ pub fn verify_in_domain(
     spec: &VerificationSpec,
     domain: InputDomain,
 ) -> Result<Vec<LawResult>, SolverError> {
-    let problem = Problem::new(plan, spec, domain)?;
-    let verify_law = |law: &Law| Ok(LawResult { law: law.clone(), outcome: problem.verify(law)? });
+    let output_schema = sqlws_ir::validate_plan(&spec.catalog, plan)?;
+    sqlws_ir::validate_spec(spec, &output_schema)?;
+    let axioms: Vec<Claim> = spec.axioms.iter().map(axiom_claim).collect();
+    let engine = Engine::new(plan, &spec.catalog, &axioms, output_schema, domain);
+    let verify_law = |law: &Law| {
+        let outcome = engine.verify(&law_claim(plan, law), spec.max_bound)?;
+        Ok(law_result(law, outcome))
+    };
     spec.laws.iter().map(verify_law).collect()
 }
 
@@ -138,126 +134,7 @@ pub fn dump_smt2(
     sqlws_ir::validate_catalog(&spec.catalog)?;
     spec.axioms.iter().try_for_each(|axiom| sqlws_ir::validate_axiom(&spec.catalog, axiom))?;
     sqlws_ir::validate_law(&spec.catalog, &output_schema, law)?;
-    let problem = Problem {
-        plan,
-        spec,
-        output_schema,
-        text_domain: TextDomain::from_plan(plan),
-        input_domain: InputDomain::POSTGRES,
-    };
-    problem.solve(law, bound.get(), |solver, _, _| Ok(solver.to_string()))
-}
-
-pub(crate) struct Problem<'a> {
-    plan: &'a RelationalExpression,
-    spec: &'a VerificationSpec,
-    output_schema: OutputSchema,
-    text_domain: TextDomain,
-    input_domain: InputDomain,
-}
-
-impl<'a> Problem<'a> {
-    fn new(
-        plan: &'a RelationalExpression,
-        spec: &'a VerificationSpec,
-        input_domain: InputDomain,
-    ) -> Result<Self, SolverError> {
-        let output_schema = sqlws_ir::validate_plan(&spec.catalog, plan)?;
-        sqlws_ir::validate_spec(spec, &output_schema)?;
-        let text_domain = TextDomain::from_plan(plan);
-        Ok(Self { plan, spec, output_schema, text_domain, input_domain })
-    }
-
-    fn verify(&self, law: &Law) -> Result<VerificationOutcome, SolverError> {
-        for bound in 1..=self.spec.max_bound.get() {
-            let counterexample = self.solve(law, bound, |solver, inputs, output| {
-                self.find_counterexample(solver, &inputs, &output)
-            })?;
-            if let Some(cx) = counterexample {
-                return Ok(VerificationOutcome::Violated(cx));
-            }
-        }
-        Ok(VerificationOutcome::ProvenUpToBound { bound: self.spec.max_bound })
-    }
-
-    /// Solves over the reals first; a model whose unconstrained `numeric` cell holds a value
-    /// `PostgreSQL` cannot store triggers a re-solve with those cells restricted to `PostgreSQL`'s
-    /// decimals, so both verdicts stay exact.
-    fn find_counterexample(
-        &self,
-        solver: &Solver,
-        inputs: &SymInputs,
-        output: &SymTable,
-    ) -> Result<Option<Counterexample>, SolverError> {
-        let mut applied: Option<DecimalRefinement> = None;
-        loop {
-            let needed = match self.check_and_extract(solver, inputs, output)? {
-                None => return Ok(None),
-                Some(ExtractOutcome::Counterexample(cx)) => return Ok(Some(cx)),
-                Some(ExtractOutcome::NeedsRefinement(needed)) => needed,
-            };
-            if applied >= Some(needed) {
-                return Err(SolverError::invariant(format!(
-                    "model holds a numeric value PostgreSQL cannot store after {needed:?} refinement"
-                )));
-            }
-            let cells = unconstrained_numeric_cells(&self.spec.catalog, inputs, self.input_domain)?;
-            let mut constraints = decimal_refinement_constraints(&cells, needed);
-            if needed == DecimalRefinement::ScaleAndMagnitude {
-                constraints.extend(output_magnitude_constraints(output)?);
-            }
-            if constraints.is_empty() {
-                return Err(SolverError::invariant(
-                    "non-decimal value without unconstrained numeric inputs",
-                ));
-            }
-            for constraint in constraints {
-                solver.assert(&constraint);
-            }
-            applied = Some(needed);
-        }
-    }
-
-    fn check_and_extract(
-        &self,
-        solver: &Solver,
-        inputs: &SymInputs,
-        output: &SymTable,
-    ) -> Result<Option<ExtractOutcome>, SolverError> {
-        match solver.check() {
-            SatResult::Unsat => Ok(None),
-            SatResult::Sat => {
-                let model = solver.get_model().ok_or(SolverError::ModelMissing)?;
-                let extractor = Extractor::new(&model, &self.text_domain);
-                let catalog = &self.spec.catalog;
-                extractor.counterexample(catalog, &self.output_schema, inputs, output).map(Some)
-            }
-            SatResult::Unknown => {
-                let reason = solver.get_reason_unknown();
-                let reason = reason.unwrap_or_else(|| String::from("unspecified"));
-                Err(SolverError::SolverUnknown { reason })
-            }
-        }
-    }
-
-    fn solve<T: Send + Sync>(
-        &self,
-        law: &Law,
-        bound: usize,
-        inspect: impl FnOnce(&Solver, SymInputs, SymTable) -> Result<T, SolverError> + Send + Sync,
-    ) -> Result<T, SolverError> {
-        z3::with_z3_config(&Config::new(), || {
-            let solver = Solver::new();
-            let (inputs, schema_constraints) =
-                alloc_input_tables(&self.spec.catalog, bound, self.input_domain);
-            let axiom_constraints = encode_axioms(&self.spec.axioms, &inputs)?;
-            let output = encode_rel(self.plan, &inputs, &self.text_domain)?;
-            let violation = encode_law_violation(law, &inputs, &output)?;
-            for constraint in schema_constraints.iter().chain(&axiom_constraints) {
-                solver.assert(constraint);
-            }
-            solver.assert(&violation);
-            inspect(&solver, inputs, output)
-        })
-    }
+    let axioms: Vec<Claim> = spec.axioms.iter().map(axiom_claim).collect();
+    let engine = Engine::new(plan, &spec.catalog, &axioms, output_schema, InputDomain::POSTGRES);
+    engine.dump_smt2(&law_claim(plan, law), bound)
 }

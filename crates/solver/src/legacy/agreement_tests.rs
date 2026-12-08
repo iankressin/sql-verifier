@@ -11,11 +11,12 @@ use z3::ast::Bool;
 use z3::{Config, SatResult, Solver};
 
 use crate::domain::InputDomain;
-use crate::encode::{alloc_input_tables, encode_axioms, encode_law_violation};
+use crate::encode::alloc_input_tables;
 use crate::error::SolverError;
 use crate::fuzz::r#gen::{
     FuzzCase, join_aggregate_case_strategy, join_case_strategy, single_table_case_strategy,
 };
+use crate::legacy::old_encoders::{encode_axioms, encode_law_violation};
 use crate::relational::encode_rel;
 use crate::sym::{SymInputs, SymTable};
 use crate::text_domain::TextDomain;
