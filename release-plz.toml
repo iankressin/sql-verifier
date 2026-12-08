@@ -2,11 +2,3 @@
 changelog_update = false
 git_tag_enable = false
 git_release_enable = false
-
-[[package]]
-name = "sqlws"
-git_tag_enable = true
-git_tag_name = "v{{ version }}"
-git_release_enable = true
-git_release_body = ""
-git_release_generate_notes = true

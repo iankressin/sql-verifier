@@ -6,6 +6,11 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit on main to release. Leave empty to release the tip of main.
+        type: string
+        required: false
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -37,11 +42,25 @@ jobs:
       - run: release-plz update
       - run: git diff
 
+  dispatch:
+    name: dispatch
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start a release of the commit that passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main --raw-field sha="$HEAD_SHA"
+
   release:
     name: release
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency:
       group: release
@@ -55,14 +74,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ inputs.sha || github.sha }}
           fetch-depth: 0
       - run: rustup toolchain install
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: release-plz@0.4.3,cargo-semver-checks
       - name: Bump the workspace version
-        if: github.event_name == 'workflow_run'
         run: |
           release-plz update
           if git diff --quiet; then
@@ -74,7 +92,17 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --all --message "Release v${version}"
           git push origin HEAD:main
-      - name: Publish and create the GitHub Release
+      - name: Publish to crates.io
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: release-plz release --git-token "$GITHUB_TOKEN"
+      - name: Create the tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sqlws") | .version')"
+          if gh release view "v${version}" > /dev/null 2>&1; then
+            echo "GitHub Release v${version} already exists."
+            exit 0
+          fi
+          gh release create "v${version}" --target "$(git rev-parse HEAD)" --title "v${version}" --generate-notes
