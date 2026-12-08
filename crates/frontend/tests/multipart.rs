@@ -542,3 +542,34 @@ fn lowers_adr_0004_motivating_analytics_query_verbatim() {
         lowered.plan
     );
 }
+
+#[test]
+fn join_using_across_schemas_follows_postgresql_table_reference_rules() {
+    let session = SessionSettings::default();
+    let merged = lower_ok(
+        "SELECT s1.orders.amount, s2.orders.amount AS a2, id \
+         FROM s1.orders JOIN s2.orders USING (id)",
+    );
+    assert_eq!(output_names(&merged.output_schema.columns), vec!["amount", "a2", "id"]);
+
+    let alias = lower_ok("SELECT j.id FROM s1.orders JOIN s2.orders USING (id) AS j");
+    assert_eq!(output_names(&alias.output_schema.columns), vec!["id"]);
+
+    let left_star = lower_ok("SELECT s1.orders.* FROM s1.orders JOIN s2.orders USING (id)");
+    assert_eq!(output_names(&left_star.output_schema.columns), vec!["id", "amount", "only_s1"]);
+
+    let ambiguous = "SELECT orders.id FROM s1.orders JOIN s2.orders USING (id)";
+    assert_ir_error(
+        ambiguous,
+        &session,
+        &IrError::AmbiguousTable(RelationName::new("orders")),
+        "orders.id",
+    );
+
+    let alias_conflict = "SELECT 1 AS one FROM s1.orders JOIN s2.orders USING (id) AS orders";
+    assert_ir_source(
+        alias_conflict,
+        &session,
+        &IrError::DuplicateTableScope(TableQualifier::unqualified(RelationName::new("orders"))),
+    );
+}
