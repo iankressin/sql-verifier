@@ -15,6 +15,14 @@ mod text_domain;
 mod z3_ops;
 
 #[cfg(test)]
+#[path = "legacy/fuzz_shim.rs"]
+mod fuzz;
+#[cfg(test)]
+mod legacy;
+#[cfg(test)]
+#[path = "legacy/oracle_shim.rs"]
+mod oracle;
+#[cfg(test)]
 mod test_support;
 
 use sqlws_ir::{
