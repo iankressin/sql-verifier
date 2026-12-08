@@ -1,0 +1,13 @@
+[[tables]]
+schema = "a.b"
+name = "c"
+columns = [
+  { name = "id", type = "int", nullable = false },
+]
+
+[[tables]]
+schema = "a"
+name = "b.c"
+columns = [
+  { name = "id", type = "int", nullable = false },
+]

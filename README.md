@@ -27,8 +27,8 @@ sqlws check --schema schema.toml order_revenue.sql
 
 ```text
 ==> order_revenue.sql (bound: 3)
-FAIL  preserves_sum(orders.amount -> total_amount)  [counterexample found: 4 input rows]
-  Input table: orders (2 rows)
+FAIL  preserves_sum(public.orders.amount -> total_amount)  [counterexample found: 4 input rows]
+  Input table: public.orders (2 rows)
   ┌──────────┬────────┐
   │ order_id ┆ amount │
   ╞══════════╪════════╡
@@ -36,7 +36,7 @@ FAIL  preserves_sum(orders.amount -> total_amount)  [counterexample found: 4 inp
   ├╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┤
   │ 0        ┆ 0      │
   └──────────┴────────┘
-  Input table: payments (2 rows)
+  Input table: public.payments (2 rows)
   ┌────────────┬──────────┐
   │ payment_id ┆ order_id │
   ╞════════════╪══════════╡
@@ -79,8 +79,8 @@ FROM orders o
 ```text
 ==> empty_sum.sql (bound: 3)
 FAIL  not_null(total_amount)  [counterexample found: 0 input rows]
-  Input table: orders (0 rows)
-  Input table: payments (0 rows)
+  Input table: public.orders (0 rows)
+  Input table: public.payments (0 rows)
   Query output (1 row)
   ┌──────────────┐
   │ total_amount │
@@ -193,7 +193,7 @@ Re-run the check:
 ```text
 ==> order_revenue.sql (bound: 3)
 PASS  unique(order_id)  [proven up to 3 rows/table]
-PASS  preserves_sum(orders.amount -> total_amount)  [proven up to 3 rows/table]
+PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]
 ```
 
 If orders genuinely can have multiple payments, the counterexample showed a real bug in the query, and you should remove the fanout join instead of adding a false axiom.
@@ -230,18 +230,18 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 | :--- | :--- |
 | `-- @law unique(c1, c2[, nulls_distinct = true\|false])` | No two output rows collide on `(c1, c2)`. Defaults to `nulls_distinct = false`, meaning `NULL`s collide (`IS NOT DISTINCT FROM`), the opposite of PostgreSQL's default `UNIQUE`. |
 | `-- @law not_null(col)` | Output column `col` is never `NULL`. |
-| `-- @law preserves_sum(table.in_col -> out_col)` | `COALESCE(SUM(table.in_col), 0) = COALESCE(SUM(out_col), 0)` where the input side sums the raw base table. Both columns must be `int`. |
+| `-- @law preserves_sum([schema.]table.in_col -> out_col)` | `COALESCE(SUM(table.in_col), 0) = COALESCE(SUM(out_col), 0)` where the input side sums the raw base table. Unqualified `table.in_col` resolves through `[session].search_path`; `schema.table.in_col` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Both columns must be `int`. |
 | `-- @bound N` | Overrides `max_bound` from `schema.toml` for this file (`N >= 1`). |
 
 ### Schema & Axioms (`schema.toml`)
 
-Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional, see [Dates & Times](#dates--times)). Columns support `int`, `bool`, `text`, `date`, `timestamp`, and `timestamptz`, with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Table and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case names in SQL.
+Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional: `time_zone`, `date_order`, and `search_path`; see [Dates & Times](#dates--times)). Every `[[tables]]` entry accepts an optional `schema` field defaulting to `"public"` (so tables sharing a bare name in different schemas, such as `billing.orders` and `public.orders`, can coexist). Columns support `int`, `bool`, `text`, `date`, `timestamp`, and `timestamptz`, with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Schema, table, and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case or dotted names in SQL.
 
-| Axiom `kind` | Required fields | Behavior |
+| Axiom `kind` | Required fields | Optional fields & behavior |
 | :--- | :--- | :--- |
-| `unique` | `table`, `columns` (optional `nulls_distinct`, default `false`) | Forbids duplicate keys across rows of `table`. |
-| `not_null` | `table`, `column` | Forbids `NULL` in `table.column` (equivalent to `nullable = false`). |
-| `foreign_key` | `child_table`, `child_column`, `parent_table`, `parent_column` | Non-null child values must match a non-null parent value of the same type. `NULL` child values satisfy the key; parent uniqueness is not implied. |
+| `unique` | `table`, `columns` | `schema` (default `"public"`), `nulls_distinct` (default `false`). Forbids duplicate keys across rows of the table. |
+| `not_null` | `table`, `column` | `schema` (default `"public"`). Forbids `NULL` in the column (equivalent to `nullable = false`). |
+| `foreign_key` | `child_table`, `child_column`, `parent_table`, `parent_column` | `child_schema`, `parent_schema` (both default `"public"`). Non-null child values must match a non-null parent value of the same type. `NULL` child values satisfy the key; parent uniqueness is not implied. |
 
 ### Supported SQL Subset
 
@@ -249,25 +249,25 @@ Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) an
 
 | Supported | Explicitly Rejected (Exit 2) |
 | :--- | :--- |
-| Single `SELECT` statement with `FROM` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, schema-qualified table names (`public.orders`) |
-| `WITH` CTEs, including chained, nested, and self-joined CTEs; a CTE shadows a table of the same name; `[NOT] MATERIALIZED` is accepted and ignored | `WITH RECURSIVE`, CTE column lists `name(a, b)`, a CTE name declared twice in one `WITH` |
-| `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained and self-joins with aliases) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN`, subqueries in `FROM` |
-| `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*`, expressions with `AS alias` | `ORDER BY`, `LIMIT`/`OFFSET`, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
-| `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, non-aggregate functions |
+| Single `SELECT` statement with `FROM`, including 2-part `schema.table`, 3-part `schema.table.column`, and `schema.table.*` | `UNION`/`INTERSECT`/`EXCEPT`, `VALUES`, non-`SELECT`, 3-part catalog-qualified table names (`database.schema.table`, `database.schema.table.col`, `database.schema.table.*`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path` |
+| `WITH` CTEs, including chained, nested, and self-joined CTEs; unqualified `FROM t` matches a visible CTE before `[session].search_path`, while schema-qualified `FROM s.t` bypasses CTEs and `search_path` to read the base table; `[NOT] MATERIALIZED` is accepted and ignored | `WITH RECURSIVE`, CTE column lists `name(a, b)`, a CTE name declared twice in one `WITH` |
+| `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN`, subqueries in `FROM` |
+| `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias` | `ORDER BY`, `LIMIT`/`OFFSET`, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
+| `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, non-aggregate functions, qualified function names (`pg_catalog.sum`) |
 | `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `date`, `timestamp`, `timestamptz` | `*`, `/`, `IN`, `LIKE`, `CASE`, `COALESCE`, scalar subqueries, float/decimal literals, ordering on `text` or `bool` |
 | `x [NOT] BETWEEN a AND b` | |
-| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Casts of non-`NULL` values to non-temporal types (`'5'::int`), casts of a column to another type, `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
+| Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Casts of non-`NULL` values to non-temporal types (`'5'::int`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | `elem <@ range` and `range @> elem` over a constant `daterange`/`tsrange`/`tstzrange` | Range-typed columns, range bounds that reference columns, range-to-range operators |
 
 ### Dates & Times
 
-`date`, `timestamp`, and `timestamptz` columns follow PostgreSQL 16 semantics. A typical time-window query verifies once its table name is unqualified:
+`date`, `timestamp`, and `timestamptz` columns follow PostgreSQL 16 semantics. A typical time-window query verifies directly:
 
 ```sql
 -- @law unique(open_time)
 -- @law not_null(open_time)
 SELECT token, open_time, close_time, open, high, low, close
-FROM int_binance_token_prices
+FROM analytics.int_binance_token_prices
 WHERE token = 'BTC'
   AND open_time <@ tstzrange('2026-11-01+00', '2026-11-08+00')
 ```
@@ -284,20 +284,22 @@ With a `unique` axiom on `(token, open_time)` both laws pass. Without it, `uniqu
 
 Calendar math is proleptic Gregorian, as in PostgreSQL. Column precision is not modelled: declare a `timestamp(3)` column as `timestamp`, and it ranges over every microsecond, which only widens the set of databases a proof covers.
 
-**Session settings (`[session]`).** PostgreSQL reads some literals through the session's `TimeZone` and `DateStyle`. sqlws reads them through an optional `[session]` table in `schema.toml`:
+**Session settings (`[session]`).** PostgreSQL resolves some literals and unqualified table names through the session's `TimeZone`, `DateStyle`, and `search_path`. sqlws reads them through an optional `[session]` table in `schema.toml`:
 
 ```toml
 [session]
-time_zone = "UTC"   # default
-date_order = "MDY"  # default
+time_zone = "UTC"          # default
+date_order = "MDY"         # default
+search_path = ["public"]   # default
 ```
 
 | Key | Default | Accepted values | Affects |
 | :--- | :--- | :--- | :--- |
 | `time_zone` | `"UTC"` | `UTC` and its aliases (`GMT`, `Z`, `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset such as `"+05:30"` or `"-08"` (positive is east of UTC), a bare number of hours east (`"5.5"`), an IANA zone name (`"America/Sao_Paulo"`), or a POSIX zone spec (`"UTC+05"`, `"EST5EDT"`; positive is *west* of UTC, as in PostgreSQL) | `timestamptz` literals without an explicit zone, and implicit conversions between `timestamptz` and `date`/`timestamp` |
 | `date_order` | `"MDY"` | `"MDY"`, `"DMY"`, `"YMD"` | Field order of ambiguous numeric dates such as `03/02/2026` |
+| `search_path` | `["public"]` | List of concrete schema names; `[]` is allowed (requiring every base table reference to be schema-qualified); `"$user"`, empty strings, and NUL bytes are rejected (exit `2`) | Unqualified table lookups in `FROM`/`JOIN` (after in-scope CTEs) and `-- @law preserves_sum`; never changes which schema a `[[tables]]` or `[[axioms]]` entry belongs to |
 
-Offsets with a leading sign use the ISO 8601 sign. PostgreSQL reads `SET TimeZone = '+05:30'` as a POSIX zone 5:30 *west* of UTC; write that session as `time_zone = "-05:30"`. Session-dependent literals are resolved statically, so a proof holds for the configured session only.
+Offsets with a leading sign use the ISO 8601 sign. PostgreSQL reads `SET TimeZone = '+05:30'` as a POSIX zone 5:30 *west* of UTC; write that session as `time_zone = "-05:30"`. Session-dependent literals and unqualified table names are resolved statically, so a proof holds for the configured session only.
 
 **Named time zones.** Zone names resolve through the IANA time zone database, release 2026f, which is bundled into sqlws: the host's `zoneinfo` is never read, so a verdict does not depend on the machine. An unknown `time_zone` exits `2` when the schema loads. Daylight-saving changes follow PostgreSQL:
 
@@ -330,7 +332,7 @@ A `NULL` or omitted bound is unbounded on that side, an empty range matches no r
 
 **Counterexample rendering.** Cells print in PostgreSQL's ISO output style: `2026-11-01` (`date`), `2026-11-01 08:00:00` (`timestamp`), `2026-11-01 00:00:00.5+00` (`timestamptz`, always in UTC whatever the session `time_zone`), `0001-12-31 BC`, `infinity`, `-infinity`. JSON output tags each cell with its type: `{"Date": "2026-11-01"}`, `{"Timestamp": "2026-11-01 08:00:00"}`, `{"TimestampTz": "2026-11-01 00:00:00+00"}`.
 
-**Not supported.** Intervals and date/time arithmetic (`event_day + 1`, `INTERVAL '1 day'`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `date_trunc`/`EXTRACT`, `time`/`timetz`, casts of columns to other types, range-typed columns and range-to-range operators, POSIX zone specs with explicit transition rules (`EST5EDT,M3.2.0,M11.1.0`) or a daylight-saving offset beyond 24:59:59, schema-qualified table names (write `int_binance_token_prices`, not `public.int_binance_token_prices`), and `timestamp(p)` column precision.
+**Not supported.** Intervals and date/time arithmetic (`event_day + 1`, `INTERVAL '1 day'`), `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP` and other clock-dependent input, `date_trunc`/`EXTRACT`, `time`/`timetz`, casts of columns to other types, range-typed columns and range-to-range operators, POSIX zone specs with explicit transition rules (`EST5EDT,M3.2.0,M11.1.0`) or a daylight-saving offset beyond 24:59:59, 3-part catalog-qualified names (`database.schema.table`), qualified functions/types (`pg_catalog.sum`), `$user` in `[session].search_path`, and `timestamp(p)` column precision.
 
 ---
 
@@ -347,7 +349,7 @@ The workspace is split into four crates with a strict one-way dependency DAG:
 | `crates/solver` | Encodes `ir` plans, axioms, and negated laws into Z3 constraints and extracts concrete counterexamples. | Owns `z3`. |
 | `crates/cli` | CLI parsing, text/JSON rendering, exit codes, and `miette` diagnostics. | Owns `clap`, `comfy-table`, `miette`. |
 
-All collections across IR and solver use deterministic ordered maps (`BTreeMap`/`BTreeSet`) and stable Z3 symbol names (`t_{table}__r{i}__present`, `t_{table}__r{i}__c_{col}__null`, `t_{table}__r{i}__c_{col}__val`), keeping SMT output reproducible across runs.
+All collections across IR and solver use deterministic ordered maps (`BTreeMap`/`BTreeSet`) and stable Z3 symbol names (`t{i}_{table}__r{r}__present`, `t{i}_{table}__r{r}__c{j}_{col}__null`, `t{i}_{table}__r{r}__c{j}_{col}__val`), keeping SMT output reproducible across runs.
 
 ### Bounded Model Checking with Iterative Deepening
 
@@ -391,7 +393,7 @@ Every base table gets `k` symbolic row slots, and each slot has a boolean `prese
 
 | IR Operator | Output Slots | Encoding |
 | :--- | :--- | :--- |
-| `Scan` | `k` | Reuses base table slots, re-qualifying columns under the table alias. |
+| `Scan` | `k` | Reuses base table slots, qualifying columns under the table alias when aliased or `schema.table` otherwise. |
 | `Filter` | `n` | `present' = present ∧ is_true(pred)`. |
 | `Project` | `n` | Same `present` flags; evaluates each projection expression per slot (no deduplication). |
 | `Inner Join` | `n × m` | Cross product with `present = l.present ∧ r.present ∧ is_true(on)`. |
@@ -410,7 +412,7 @@ Aggregate functions over a member mask `m_i`:
 
 * `¬NotNull(col)`: `⋁ (present ∧ col.is_null)`
 * `¬Unique(cols)`: `⋁_{i < j} (present_i ∧ present_j ∧ keys_collide(i, j, nulls_distinct))`
-* `¬PreservesSum(table.in_col -> out_col)`: `COALESCE(SUM(table.in_col), 0) ≠ COALESCE(SUM(out_col), 0)`
+* `¬PreservesSum([schema.]table.in_col -> out_col)`: `COALESCE(SUM(table.in_col), 0) ≠ COALESCE(SUM(out_col), 0)`
 
 ### Guarantees, Limitations & Oracle Testing
 
