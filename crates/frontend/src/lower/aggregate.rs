@@ -9,6 +9,7 @@ use sqlws_ir::{
     RelationalExpression, ScalarExpression, validate_plan,
 };
 
+use super::scope::FromScope;
 use super::{Lowerer, Result, normalize_ident};
 
 #[derive(Debug)]
@@ -27,6 +28,7 @@ impl SelectAggregates {
         lowerer: &Lowerer<'_>,
         input: &RelationalExpression,
         group_by: &[Expr],
+        from_scope: &FromScope,
         select_span: Span,
     ) -> Result<Self> {
         if group_by.is_empty() {
@@ -40,8 +42,10 @@ impl SelectAggregates {
                 next_synthetic_id: 0,
             });
         }
-        let group_by: Vec<_> =
-            group_by.iter().map(|expr| group_by_column(lowerer, expr)).collect::<Result<_>>()?;
+        let group_by: Vec<_> = group_by
+            .iter()
+            .map(|expr| group_by_column(lowerer, expr, from_scope))
+            .collect::<Result<_>>()?;
         let pre_agg_schema = validate_plan(lowerer.catalog, input)
             .map_err(|source| lowerer.ir_error(source, select_span))?;
         let mut grouped_columns = BTreeSet::new();
@@ -81,8 +85,9 @@ impl SelectAggregates {
         lowerer: &Lowerer<'_>,
         func: &Function,
         alias: Option<&ColumnName>,
+        from_scope: &FromScope,
     ) -> Result<ScalarExpression> {
-        let op = lower_aggregate_call(lowerer, func)?;
+        let op = lower_aggregate_call(lowerer, func, from_scope)?;
         let output_name = match alias {
             Some(alias) if self.used_output_names.insert(alias.clone()) => alias.clone(),
             Some(_) | None => self.synthetic_name(),
@@ -129,9 +134,18 @@ impl SelectAggregates {
     }
 }
 
-fn group_by_column(lowerer: &Lowerer<'_>, expr: &Expr) -> Result<(ColumnRef, Span)> {
+fn group_by_column(
+    lowerer: &Lowerer<'_>,
+    expr: &Expr,
+    from_scope: &FromScope,
+) -> Result<(ColumnRef, Span)> {
     match lowerer.column_ref(expr)? {
-        Some(col_ref) => Ok((col_ref, expr.span())),
+        Some(col_ref) => {
+            let resolved = from_scope
+                .resolve_ref(col_ref)
+                .map_err(|source| lowerer.ir_error(source, expr.span()))?;
+            Ok((resolved, expr.span()))
+        }
         None => Err(lowerer.unsupported(
             "GROUP BY expression (only column references are supported)",
             expr.span(),
@@ -139,7 +153,11 @@ fn group_by_column(lowerer: &Lowerer<'_>, expr: &Expr) -> Result<(ColumnRef, Spa
     }
 }
 
-fn lower_aggregate_call(lowerer: &Lowerer<'_>, func: &Function) -> Result<AggOp> {
+fn lower_aggregate_call(
+    lowerer: &Lowerer<'_>,
+    func: &Function,
+    from_scope: &FromScope,
+) -> Result<AggOp> {
     let Function {
         name,
         uses_odbc_syntax,
@@ -175,7 +193,7 @@ fn lower_aggregate_call(lowerer: &Lowerer<'_>, func: &Function) -> Result<AggOp>
         }
     };
     let (argument, argument_span) = single_argument(lowerer, args, func_span)?;
-    lower_argument(lowerer, argument, argument_span, func_span)
+    lower_argument(lowerer, argument, argument_span, func_span, from_scope)
 }
 
 fn single_argument<'f>(
@@ -217,11 +235,12 @@ fn lower_count_arg(
     arg: &FunctionArgExpr,
     arg_span: Span,
     func_span: Span,
+    from_scope: &FromScope,
 ) -> Result<AggOp> {
     match arg {
         FunctionArgExpr::Wildcard => Ok(AggOp::CountStar),
         FunctionArgExpr::Expr(expr) => {
-            Ok(AggOp::CountColumn(argument_column(lowerer, expr, "COUNT")?))
+            Ok(AggOp::CountColumn(argument_column(lowerer, expr, "COUNT", from_scope)?))
         }
         FunctionArgExpr::QualifiedWildcard(_) => {
             Err(lowerer.unsupported_or("qualified wildcard in COUNT", arg_span, func_span))
@@ -237,9 +256,12 @@ fn lower_sum_arg(
     arg: &FunctionArgExpr,
     arg_span: Span,
     func_span: Span,
+    from_scope: &FromScope,
 ) -> Result<AggOp> {
     match arg {
-        FunctionArgExpr::Expr(expr) => Ok(AggOp::Sum(argument_column(lowerer, expr, "SUM")?)),
+        FunctionArgExpr::Expr(expr) => {
+            Ok(AggOp::Sum(argument_column(lowerer, expr, "SUM", from_scope)?))
+        }
         FunctionArgExpr::Wildcard
         | FunctionArgExpr::QualifiedWildcard(_)
         | FunctionArgExpr::WildcardWithOptions(_) => {
@@ -248,9 +270,16 @@ fn lower_sum_arg(
     }
 }
 
-fn argument_column(lowerer: &Lowerer<'_>, expr: &Expr, fn_name: &str) -> Result<ColumnRef> {
+fn argument_column(
+    lowerer: &Lowerer<'_>,
+    expr: &Expr,
+    fn_name: &str,
+    from_scope: &FromScope,
+) -> Result<ColumnRef> {
     if let Some(col_ref) = lowerer.column_ref(expr)? {
-        return Ok(col_ref);
+        return from_scope
+            .resolve_ref(col_ref)
+            .map_err(|source| lowerer.ir_error(source, expr.span()));
     }
     let problem = if let Expr::Function(_) = expr {
         "nested aggregate inside"

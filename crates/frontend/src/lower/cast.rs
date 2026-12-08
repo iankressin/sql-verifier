@@ -104,7 +104,11 @@ impl Lowerer<'_> {
         target: CastTarget,
         cx: &mut ExprCx<'_>,
     ) -> Result<ScalarExpression> {
-        let source_type = cx.scope.resolve(col_ref).ok().map(|column| column.ty);
+        let resolved = cx
+            .from_scope
+            .resolve_ref(col_ref.clone())
+            .map_err(|source| self.ir_error(source, operand.span()))?;
+        let source_type = cx.scope.resolve(&resolved).ok().map(|column| column.ty);
         let is_noop = target.temporal().is_some()
             && target.rounding.is_none()
             && source_type.is_none_or(|ty| ty == target.ty.sql_type());
