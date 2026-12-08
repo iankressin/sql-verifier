@@ -4,6 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/../introspect.sql"
 sqlws_bin="${SQLWS:-sqlws}"
+numeric="${SQLWS_NUMERIC:-1}"
 unset PGTZ PGDATESTYLE PGOPTIONS
 images=("$@")
 if [[ ${#images[@]} -eq 0 ]]; then
@@ -14,8 +15,15 @@ failures=0
 fail() { echo "  FAIL $1"; failures=$((failures + 1)); }
 pass() { echo "  ok   $1"; }
 
+without_numeric() {
+  local out="${1%.toml}.pre-numeric.toml"
+  sed -E 's/type = "numeric[^"]*"/type = "text"/' "$1" >"$out"
+  echo "$out"
+}
+
 expect_exit() {
   local label="$1" expected="$2" schema="$3" query="$4" actual=0
+  if [[ $numeric == 0 ]]; then schema="$(without_numeric "$schema")"; fi
   "$sqlws_bin" check --schema "$schema" "$query" >/dev/null 2>&1 || actual=$?
   if [[ $actual -eq $expected ]]; then pass "$label"; else fail "$label: sqlws exit $actual, expected $expected"; fi
 }
@@ -32,6 +40,11 @@ law_breaks_in_database() {
     not_null\(*)
       law="${law#not_null(}"
       psql "$url" -X -A -t -c "SELECT EXISTS (SELECT 1 FROM ($body) q WHERE ${law%)} IS NULL)"
+      ;;
+    preserves_sum\(*)
+      law="${law#preserves_sum(}"
+      law="${law%)}"
+      psql "$url" -X -A -t -c "SELECT (SELECT COALESCE(SUM(${law% -> *}), 0) FROM ${law%%.*}) IS DISTINCT FROM (SELECT COALESCE(SUM(${law#* -> }), 0) FROM ($body) q)"
       ;;
     *) echo "unsupported law in $query" >&2; return 1 ;;
   esac
@@ -144,6 +157,10 @@ for image in "${images[@]}"; do
   sound=("$here"/cases/sound-*.sql "$here"/cases/temporal-sound-*.sql)
   precise=("$here"/cases/precise-*.sql "$here"/cases/temporal-precise-*.sql)
   if [[ $major -ge 18 ]]; then sound+=("$here"/cases/pg18-sound-*.sql); fi
+  if [[ $numeric != 0 ]]; then
+    sound+=("$here"/cases/numeric-sound-*.sql)
+    precise+=("$here"/cases/numeric-precise-*.sql)
+  fi
   for query in "${sound[@]}"; do
     expect_database "$(basename "$query") breaks on real rows" t "$query"
     expect_exit "$(basename "$query") reports a counterexample" 1 "$schema" "$query"
@@ -174,12 +191,24 @@ for image in "${images[@]}"; do
   expect_note "interval stays opaque" 'name = "bar_length", type = "text", nullable = true }, # interval$' "$schema"
   expect_note "foreign key from date to timestamp is reported" 'public\.candles: foreign key "candles_trade_day_fkey" joins columns that map to different sqlws types' "$schema"
   expect_note "foreign key through a date domain is written" '^child_column = "listed_on"$' "$schema"
+  expect_note "numeric(20,0) is written as numeric(20,0), not int" 'name = "total", type = "numeric\(20,0\)", nullable = false },$' "$schema"
+  expect_note "numeric(5,2) is written as numeric(5,2)" 'name = "discount", type = "numeric\(5,2\)", nullable = true },$' "$schema"
+  expect_note "unconstrained numeric is written as numeric" 'name = "ratio", type = "numeric", nullable = true },$' "$schema"
+  expect_note "domain over numeric(10,2) is written as numeric(10,2)" 'name = "fee", type = "numeric\(10,2\)", nullable = true },$' "$schema"
+  expect_note "domain over a domain over numeric(10,2) is written as numeric(10,2)" 'name = "extra_fee", type = "numeric\(10,2\)", nullable = true },$' "$schema"
+  expect_note "numeric array stays opaque" 'name = "legs", type = "text", nullable = true }, # numeric\[\]$' "$schema"
+  expect_note "foreign key from numeric(10,2) to numeric(12,4) is written" '^child_column = "price"$' "$schema"
+  expect_note "foreign key from int to numeric is reported" 'public\.fills: foreign key "fills_lots_fkey" joins columns that map to different sqlws types' "$schema"
   expect_note "session time zone is written" '^time_zone = "UTC"$' "$schema"
   expect_note "session date order is written" '^date_order = "MDY"$' "$schema"
   expect_text "session search_path is written" 'search_path = ["public"]' "$schema"
   expect_before "[session] comes before the first table" '^\[session\]$' '^\[\[tables\]\]$' "$schema"
   expect_note "session settings are explained" '^#   \[session\]: TimeZone, DateStyle and search_path as this connection started' "$schema"
   expect_absent "a UTC session has no named-zone note" 'is a named zone' "$schema"
+  if [[ $major -ge 15 ]]; then
+    expect_note "negative numeric scale is kept" 'name = "rounded_qty", type = "numeric\(2,-3\)", nullable = true },$' "$schema"
+    expect_note "numeric scale above precision is kept" 'name = "tiny_rate", type = "numeric\(3,5\)", nullable = true },$' "$schema"
+  fi
   if [[ $major -ge 18 ]]; then
     expect_note "NOT ENFORCED foreign key is reported" 'public\.refunds: foreign key "refunds_order_fk" is NOT ENFORCED' "$schema"
     expect_note "NOT VALID not-null is reported" 'public\.refunds: NOT NULL on "reason" is NOT VALID' "$schema"
@@ -206,6 +235,11 @@ for image in "${images[@]}"; do
   expect_note "include adds a view" 'public\.paid_orders: is a view' "$added"
   expect_note "include keeps the default tables" 'name = "customers"' "$added"
   expect_absent "an included view is no longer reported as skipped" 'Not listed \(view\): public\.paid_orders' "$added"
+
+  foreign="$work/foreign.toml"
+  psql "$url" -X -v tables='remote_prices' -f "$script" -o "$foreign"
+  expect_note "foreign table drops numeric precision and scale" 'name = "amount", type = "numeric", nullable = true },$' "$foreign"
+  expect_note "foreign table note mentions numeric precision/scale" 'public\.remote_prices: is a foreign table\. The database does not enforce its constraints or numeric precision/scale' "$foreign"
 
   both="$work/both.toml"
   psql "$url" -X -v schemas='billing,public' -f "$script" -o "$both"

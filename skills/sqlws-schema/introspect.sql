@@ -182,6 +182,7 @@ col AS (
     s.oid AS relid,
     s.nsp,
     s.rel,
+    s.relkind,
     a.attnum,
     a.attname::text AS name,
     format_type(a.atttypid, a.atttypmod) AS declared,
@@ -205,9 +206,8 @@ typed AS (
     c.declared_not_null AND NOT c.not_null_unproven AS not_null,
     CASE
       WHEN c.base IN ('int2'::regtype, 'int4'::regtype, 'int8'::regtype) THEN 'int'
-      -- numeric with a scale of zero or less stores whole numbers only.
-      WHEN c.base = 'numeric'::regtype
-        AND format_type(c.base, c.base_typmod) ~ '^numeric\(\d+,(0|-\d+)\)$' THEN 'int'
+      -- Precision/scale on a foreign table is not enforced by every FDW, so drop typmod.
+      WHEN c.base = 'numeric'::regtype THEN format_type(c.base, CASE WHEN c.relkind = 'f' THEN -1 ELSE c.base_typmod END)
       WHEN c.base = 'bool'::regtype THEN 'bool'
       WHEN c.base = 'date'::regtype THEN 'date'
       WHEN c.base = 'timestamp'::regtype THEN 'timestamp'
@@ -218,8 +218,7 @@ typed AS (
       'int2'::regtype, 'int4'::regtype, 'int8'::regtype, 'numeric'::regtype,
       'bool'::regtype, 'text'::regtype, 'varchar'::regtype,
       'date'::regtype, 'timestamp'::regtype, 'timestamptz'::regtype
-    ) OR (c.base = 'numeric'::regtype
-      AND format_type(c.base, c.base_typmod) !~ '^numeric\(\d+,(0|-\d+)\)$') AS opaque
+    ) AS opaque
   FROM col c
 ),
 session_zone AS (
@@ -374,7 +373,7 @@ fk_judged AS (
       WHEN NOT f.validated THEN 'not_valid'
       WHEN cs.has_children THEN 'inherited'
       WHEN pq.relid IS NULL THEN 'parent_missing'
-      WHEN cq.ty <> pq.ty THEN 'type_mismatch'
+      WHEN split_part(cq.ty, '(', 1) <> split_part(pq.ty, '(', 1) THEN 'type_mismatch'
       ELSE 'ok'
     END AS verdict
   FROM foreign_key f
@@ -428,7 +427,7 @@ note AS (
   SELECT s.nsp, s.rel, 1 AS ord, CASE s.relkind
       WHEN 'v' THEN 'is a view. sqlws models it as a table of its own, unrelated to the tables it reads. The database enforces nothing on a view, so every column is nullable and it has no axioms.'
       WHEN 'm' THEN 'is a materialized view. sqlws models it as a table of its own, unrelated to the tables it reads. Its columns carry no NOT NULL, so every column is nullable.'
-      ELSE 'is a foreign table. The database does not enforce its constraints, so every column is nullable and it has no axioms.'
+      ELSE 'is a foreign table. The database does not enforce its constraints or numeric precision/scale, so every column is nullable, numeric columns drop precision/scale, and it has no axioms.'
     END AS text
   FROM sel s WHERE s.relkind IN ('v', 'm', 'f')
   UNION ALL
