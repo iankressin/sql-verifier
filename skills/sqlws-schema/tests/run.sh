@@ -195,6 +195,7 @@ for image in "${images[@]}"; do
   expect_note "numeric(5,2) is written as numeric(5,2)" 'name = "discount", type = "numeric\(5,2\)", nullable = true },$' "$schema"
   expect_note "unconstrained numeric is written as numeric" 'name = "ratio", type = "numeric", nullable = true },$' "$schema"
   expect_note "domain over numeric(10,2) is written as numeric(10,2)" 'name = "fee", type = "numeric\(10,2\)", nullable = true },$' "$schema"
+  expect_note "domain over a domain over numeric(10,2) is written as numeric(10,2)" 'name = "extra_fee", type = "numeric\(10,2\)", nullable = true },$' "$schema"
   expect_note "numeric array stays opaque" 'name = "legs", type = "text", nullable = true }, # numeric\[\]$' "$schema"
   expect_note "foreign key from numeric(10,2) to numeric(12,4) is written" '^child_column = "price"$' "$schema"
   expect_note "foreign key from int to numeric is reported" 'public\.fills: foreign key "fills_lots_fkey" joins columns that map to different sqlws types' "$schema"
@@ -234,6 +235,11 @@ for image in "${images[@]}"; do
   expect_note "include adds a view" 'public\.paid_orders: is a view' "$added"
   expect_note "include keeps the default tables" 'name = "customers"' "$added"
   expect_absent "an included view is no longer reported as skipped" 'Not listed \(view\): public\.paid_orders' "$added"
+
+  foreign="$work/foreign.toml"
+  psql "$url" -X -v tables='remote_prices' -f "$script" -o "$foreign"
+  expect_note "foreign table drops numeric precision and scale" 'name = "amount", type = "numeric", nullable = true },$' "$foreign"
+  expect_note "foreign table note mentions numeric precision/scale" 'public\.remote_prices: is a foreign table\. The database does not enforce its constraints or numeric precision/scale' "$foreign"
 
   both="$work/both.toml"
   psql "$url" -X -v schemas='billing,public' -f "$script" -o "$both"

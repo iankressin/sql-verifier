@@ -144,6 +144,7 @@ INSERT INTO candles (token, open_time, close_time) VALUES
 INSERT INTO orders (customer_id, status, amount_cents, quantity, total, discount) VALUES
   ('00000000-0000-0000-0000-000000000002', 'void', 0, 1, 'NaN', 2.5);
 CREATE DOMAIN money_amount AS numeric(10, 2);
+CREATE DOMAIN fee_amount AS money_amount;
 CREATE TABLE price_levels (price numeric(12, 4) PRIMARY KEY);
 CREATE TABLE lot_sizes (size numeric PRIMARY KEY);
 CREATE TABLE fills (
@@ -151,9 +152,13 @@ CREATE TABLE fills (
   price numeric(10, 2) REFERENCES price_levels (price),
   lots integer REFERENCES lot_sizes (size),
   fee money_amount,
+  extra_fee fee_amount,
   ratio numeric,
   legs numeric[]
 );
+CREATE FOREIGN DATA WRAPPER dummy_fdw;
+CREATE SERVER dummy_srv FOREIGN DATA WRAPPER dummy_fdw;
+CREATE FOREIGN TABLE remote_prices (amount numeric(10, 2) NOT NULL) SERVER dummy_srv;
 INSERT INTO price_levels (price) VALUES (1.5), ('NaN');
 INSERT INTO lot_sizes (size) VALUES (1), (10);
 INSERT INTO fills (fill_id, price, lots, fee, ratio, legs) VALUES

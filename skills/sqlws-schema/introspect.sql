@@ -182,6 +182,7 @@ col AS (
     s.oid AS relid,
     s.nsp,
     s.rel,
+    s.relkind,
     a.attnum,
     a.attname::text AS name,
     format_type(a.atttypid, a.atttypmod) AS declared,
@@ -205,7 +206,8 @@ typed AS (
     c.declared_not_null AND NOT c.not_null_unproven AS not_null,
     CASE
       WHEN c.base IN ('int2'::regtype, 'int4'::regtype, 'int8'::regtype) THEN 'int'
-      WHEN c.base = 'numeric'::regtype THEN format_type(c.base, c.base_typmod)
+      -- Precision/scale on a foreign table is not enforced by every FDW, so drop typmod.
+      WHEN c.base = 'numeric'::regtype THEN format_type(c.base, CASE WHEN c.relkind = 'f' THEN -1 ELSE c.base_typmod END)
       WHEN c.base = 'bool'::regtype THEN 'bool'
       WHEN c.base = 'date'::regtype THEN 'date'
       WHEN c.base = 'timestamp'::regtype THEN 'timestamp'
@@ -425,7 +427,7 @@ note AS (
   SELECT s.nsp, s.rel, 1 AS ord, CASE s.relkind
       WHEN 'v' THEN 'is a view. sqlws models it as a table of its own, unrelated to the tables it reads. The database enforces nothing on a view, so every column is nullable and it has no axioms.'
       WHEN 'm' THEN 'is a materialized view. sqlws models it as a table of its own, unrelated to the tables it reads. Its columns carry no NOT NULL, so every column is nullable.'
-      ELSE 'is a foreign table. The database does not enforce its constraints, so every column is nullable and it has no axioms.'
+      ELSE 'is a foreign table. The database does not enforce its constraints or numeric precision/scale, so every column is nullable, numeric columns drop precision/scale, and it has no axioms.'
     END AS text
   FROM sel s WHERE s.relkind IN ('v', 'm', 'f')
   UNION ALL
