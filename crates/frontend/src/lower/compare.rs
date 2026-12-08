@@ -2,8 +2,9 @@ use std::cmp::Ordering;
 
 use sqlparser::ast::{Expr, Value, ValueWithSpan};
 use sqlparser::tokenizer::Span;
-use sqlws_ir::{BinaryOp, Literal, OutputSchema, ScalarExpression, SqlType, UnaryOp};
+use sqlws_ir::{BinaryOp, Literal, Numeric, OutputSchema, ScalarExpression, SqlType, UnaryOp};
 
+use crate::numeric::parse_numeric;
 use crate::temporal::TemporalError;
 
 use super::expr::{ExprCx, unwrap_nested};
@@ -156,6 +157,38 @@ impl Lowerer<'_> {
             .map_err(|source| self.temporal_error(source, span))
     }
 
+    pub(super) fn parse_numeric_text(&self, text: &str, span: Span) -> Result<Numeric> {
+        parse_numeric(text).map_err(|source| self.numeric_error(source, span))
+    }
+
+    // PostgreSQL resolves an unknown-typed string literal added to or subtracted from a numeric
+    // operand as numeric; any other unknown-typed operand of `+` or `-` is read as text here.
+    pub(super) fn resolve_arithmetic_operands(
+        &self,
+        [left, right]: [Operand; 2],
+        scope: &OutputSchema,
+    ) -> Result<[ScalarExpression; 2]> {
+        let left_type = left.static_type(scope);
+        let right_type = right.static_type(scope);
+        let left = self.resolve_arithmetic_operand(left, right_type)?;
+        let right = self.resolve_arithmetic_operand(right, left_type)?;
+        Ok([left, right])
+    }
+
+    fn resolve_arithmetic_operand(
+        &self,
+        operand: Operand,
+        counterpart: Option<SqlType>,
+    ) -> Result<ScalarExpression> {
+        if counterpart != Some(SqlType::Numeric) {
+            return Ok(operand.into_text_expr());
+        }
+        match operand {
+            Operand::Untyped { text, span } => self.untyped_numeric(&text, span),
+            Operand::Typed(expr) => Ok(expr),
+        }
+    }
+
     // PostgreSQL resolves an unknown-typed string literal compared with a typed operand as a value
     // of that operand's type.
     fn resolve_operand(
@@ -163,16 +196,31 @@ impl Lowerer<'_> {
         operand: Operand,
         counterpart: Option<SqlType>,
     ) -> Result<ScalarExpression> {
-        let Some(ty) = counterpart.and_then(TemporalType::from_sql_type) else {
-            return Ok(operand.into_text_expr());
-        };
         match operand {
-            Operand::Untyped { text, span } => {
-                let value = self.parse_temporal(ty, &text, span)?;
-                Ok(ScalarExpression::Literal(value.literal()))
-            }
+            Operand::Untyped { text, span } => self.resolve_untyped(text, span, counterpart),
             Operand::Typed(expr) => Ok(expr),
         }
+    }
+
+    fn resolve_untyped(
+        &self,
+        text: String,
+        span: Span,
+        counterpart: Option<SqlType>,
+    ) -> Result<ScalarExpression> {
+        if counterpart == Some(SqlType::Numeric) {
+            return self.untyped_numeric(&text, span);
+        }
+        let Some(ty) = counterpart.and_then(TemporalType::from_sql_type) else {
+            return Ok(ScalarExpression::Literal(Literal::Text(text)));
+        };
+        let value = self.parse_temporal(ty, &text, span)?;
+        Ok(ScalarExpression::Literal(value.literal()))
+    }
+
+    fn untyped_numeric(&self, text: &str, span: Span) -> Result<ScalarExpression> {
+        let value = self.parse_numeric_text(text, span)?;
+        Ok(ScalarExpression::Literal(Literal::Numeric(value)))
     }
 
     // PostgreSQL compares different temporal types by converting the narrower operand to the wider
@@ -249,11 +297,11 @@ pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Opti
     match expr {
         ScalarExpression::Column(col_ref) => scope.resolve(col_ref).ok().map(|column| column.ty),
         ScalarExpression::Literal(literal) => literal.sql_type(),
-        ScalarExpression::Unary { op, .. } => Some(match op {
+        ScalarExpression::Unary { op, expr } => Some(match op {
             UnaryOp::Not | UnaryOp::IsNull | UnaryOp::IsNotNull => SqlType::Bool,
-            UnaryOp::Neg => SqlType::Int,
+            UnaryOp::Neg => arithmetic_type(&[static_type(scope, expr)]),
         }),
-        ScalarExpression::Binary { op, .. } => Some(match op {
+        ScalarExpression::Binary { op, left, right } => Some(match op {
             BinaryOp::Eq
             | BinaryOp::Neq
             | BinaryOp::Lt
@@ -262,9 +310,17 @@ pub(super) fn static_type(scope: &OutputSchema, expr: &ScalarExpression) -> Opti
             | BinaryOp::Gte
             | BinaryOp::And
             | BinaryOp::Or => SqlType::Bool,
-            BinaryOp::Add | BinaryOp::Sub => SqlType::Int,
+            BinaryOp::Add | BinaryOp::Sub => {
+                arithmetic_type(&[static_type(scope, left), static_type(scope, right)])
+            }
         }),
     }
+}
+
+// PostgreSQL promotes an integer operand of `+`, `-` or unary `-` to numeric when another
+// operand is numeric, so the result is numeric; otherwise it is an integer.
+fn arithmetic_type(operands: &[Option<SqlType>]) -> SqlType {
+    if operands.contains(&Some(SqlType::Numeric)) { SqlType::Numeric } else { SqlType::Int }
 }
 
 fn temporal_operand(

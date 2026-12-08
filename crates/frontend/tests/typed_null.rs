@@ -32,7 +32,7 @@ enum Postgres16 {
 
 use Postgres16::{CannotCast as NO, Casts as OK};
 
-const CAST_TYPES: [(&str, CastType); 9] = [
+const CAST_TYPES: [(&str, CastType); 10] = [
     ("smallint", CastType::SmallInt),
     ("integer", CastType::Int),
     ("bigint", CastType::BigInt),
@@ -42,18 +42,20 @@ const CAST_TYPES: [(&str, CastType); 9] = [
     ("date", CastType::Date),
     ("timestamp", CastType::Timestamp),
     ("timestamptz", CastType::TimestampTz),
+    ("numeric", CastType::Numeric),
 ];
 
-const POSTGRES_16_NULL_CASTS: [[Postgres16; 9]; 9] = [
-    [OK, OK, OK, NO, OK, OK, NO, NO, NO],
-    [OK, OK, OK, OK, OK, OK, NO, NO, NO],
-    [OK, OK, OK, NO, OK, OK, NO, NO, NO],
-    [NO, OK, NO, OK, OK, OK, NO, NO, NO],
-    [OK, OK, OK, OK, OK, OK, OK, OK, OK],
-    [OK, OK, OK, OK, OK, OK, OK, OK, OK],
-    [NO, NO, NO, NO, OK, OK, OK, OK, OK],
-    [NO, NO, NO, NO, OK, OK, OK, OK, OK],
-    [NO, NO, NO, NO, OK, OK, OK, OK, OK],
+const POSTGRES_16_NULL_CASTS: [[Postgres16; 10]; 10] = [
+    [OK, OK, OK, NO, OK, OK, NO, NO, NO, OK],
+    [OK, OK, OK, OK, OK, OK, NO, NO, NO, OK],
+    [OK, OK, OK, NO, OK, OK, NO, NO, NO, OK],
+    [NO, OK, NO, OK, OK, OK, NO, NO, NO, NO],
+    [OK, OK, OK, OK, OK, OK, OK, OK, OK, OK],
+    [OK, OK, OK, OK, OK, OK, OK, OK, OK, OK],
+    [NO, NO, NO, NO, OK, OK, OK, OK, OK, NO],
+    [NO, NO, NO, NO, OK, OK, OK, OK, OK, NO],
+    [NO, NO, NO, NO, OK, OK, OK, OK, OK, NO],
+    [OK, OK, OK, NO, OK, OK, NO, NO, NO, OK],
 ];
 
 fn lower(sql: &str) -> Result<LoweredQuery, FrontendError> {
@@ -240,7 +242,8 @@ fn every_type_spelling_projects_its_sql_type() {
          NULL::bool AS e, NULL::character varying AS f, NULL::character varying(3) AS g, \
          NULL::timestamp without time zone AS h, NULL::timestamp with time zone AS i, \
          NULL::timestamptz(0) AS j, NULL::timestamp(7) AS k, \
-         CAST(NULL AS varchar(10485760)) AS l FROM events",
+         CAST(NULL AS varchar(10485760)) AS l, NULL::numeric AS m, NULL::decimal AS n, \
+         NULL::dec(3) AS o, NULL::numeric(5,2) AS p FROM events",
     );
     let types: Vec<_> = lowered.output_schema.columns.iter().map(|col| col.ty).collect();
     assert_eq!(
@@ -258,6 +261,10 @@ fn every_type_spelling_projects_its_sql_type() {
             SqlType::TimestampTz,
             SqlType::Timestamp,
             SqlType::Text,
+            SqlType::Numeric,
+            SqlType::Numeric,
+            SqlType::Numeric,
+            SqlType::Numeric,
         ]
     );
 }
@@ -314,6 +321,9 @@ fn invalid_casts_of_typed_null_report_postgres_errors_and_spans() {
             "SELECT id FROM events WHERE instant = NULL::bool::timestamptz",
             "cannot cast type BOOL to TIMESTAMPTZ",
         ),
+        ("SELECT NULL::bool::numeric AS n FROM events", "cannot cast type BOOL to NUMERIC"),
+        ("SELECT NULL::date::numeric(5,2) AS n FROM events", "cannot cast type DATE to NUMERIC"),
+        ("SELECT NULL::numeric::boolean AS f FROM events", "cannot cast type NUMERIC to BOOL"),
     ];
     for (sql, message) in cases {
         let err = lower_err(sql);
@@ -328,7 +338,6 @@ fn unsupported_null_casts_report_spans() {
     let cases = [
         ("SELECT NULL::int::bool AS f FROM events", "NULL"),
         ("SELECT NULL::bigint::boolean AS f FROM events", "NULL"),
-        ("SELECT NULL::numeric AS n FROM events", "NULL"),
         ("SELECT NULL::real AS n FROM events", "NULL"),
         ("SELECT NULL::double precision AS n FROM events", "NULL"),
         ("SELECT NULL::char(3) AS c FROM events", "NULL"),
@@ -340,7 +349,6 @@ fn unsupported_null_casts_report_spans() {
         ("SELECT NULL::varchar(10485761) AS v FROM events", "NULL"),
         ("SELECT NULL::int4(5) AS v FROM events", "NULL"),
         ("SELECT NULL::text(5) AS v FROM events", "NULL"),
-        ("SELECT NULL::date::numeric AS n FROM events", "NULL"),
         ("SELECT '5'::int AS n FROM events", "'5'"),
         ("SELECT 5::bigint AS n FROM events", "5"),
         ("SELECT TRUE::bool AS f FROM events", "TRUE"),
@@ -363,8 +371,8 @@ fn integer_to_boolean_is_unsupported_because_int_has_no_width() {
         "unsupported SQL construct: cast of INT to BOOL (PostgreSQL casts only a 4-byte integer \
          to boolean, and sqlws INT does not keep the width)"
     );
-    let err = lower_err("SELECT NULL::numeric AS n FROM events");
-    assert_eq!(err.to_string(), "unsupported SQL construct: cast to NUMERIC");
+    let err = lower_err("SELECT NULL::real AS n FROM events");
+    assert_eq!(err.to_string(), "unsupported SQL construct: cast to REAL");
 }
 
 #[test]
