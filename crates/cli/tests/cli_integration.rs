@@ -656,7 +656,7 @@ fn join_using_passing_proves_grouped_laws() {
 }
 
 fn assert_has_duplicate_payment_rows(law_result: &serde_json::Value) {
-    let bag_payment_rows = law_result["outcome"]["Violated"]["inputs"]["payments"]["rows"]
+    let bag_payment_rows = law_result["outcome"]["Violated"]["inputs"]["public.payments"]["rows"]
         .as_array()
         .expect("payments input rows should be a JSON array");
     let distinct_payment_rows: BTreeSet<String> =
