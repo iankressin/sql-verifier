@@ -78,6 +78,7 @@ pub(crate) enum SymVal {
     Timestamp(SymInt),
     TimestampTz(SymInt),
     Numeric(SymNumeric),
+    Opaque(SymInt),
 }
 
 enum Z3Value<'a> {
@@ -96,6 +97,7 @@ impl SymVal {
             SqlType::Timestamp => Self::Timestamp(SymInt::null()),
             SqlType::TimestampTz => Self::TimestampTz(SymInt::null()),
             SqlType::Numeric => Self::Numeric(SymNumeric::null()),
+            SqlType::Opaque => Self::Opaque(SymInt::null()),
         }
     }
 
@@ -108,6 +110,7 @@ impl SymVal {
             Self::Timestamp(_) => SqlType::Timestamp,
             Self::TimestampTz(_) => SqlType::TimestampTz,
             Self::Numeric(_) => SqlType::Numeric,
+            Self::Opaque(_) => SqlType::Opaque,
         }
     }
 
@@ -117,7 +120,8 @@ impl SymVal {
             | Self::Text(sym)
             | Self::Date(sym)
             | Self::Timestamp(sym)
-            | Self::TimestampTz(sym) => &sym.is_null,
+            | Self::TimestampTz(sym)
+            | Self::Opaque(sym) => &sym.is_null,
             Self::Bool(sym) => &sym.is_null,
             Self::Numeric(sym) => &sym.is_null,
         }
@@ -129,7 +133,8 @@ impl SymVal {
             | Self::Text(sym)
             | Self::Date(sym)
             | Self::Timestamp(sym)
-            | Self::TimestampTz(sym) => Z3Value::Int(&sym.val),
+            | Self::TimestampTz(sym)
+            | Self::Opaque(sym) => Z3Value::Int(&sym.val),
             Self::Bool(sym) => Z3Value::Bool(&sym.val),
             Self::Numeric(sym) => Z3Value::Numeric(&sym.val),
         }
@@ -143,7 +148,8 @@ impl SymVal {
             | Self::Date(_)
             | Self::Timestamp(_)
             | Self::TimestampTz(_)
-            | Self::Numeric(_) => Err(self.unexpected_type("INT")),
+            | Self::Numeric(_)
+            | Self::Opaque(_) => Err(self.unexpected_type("INT")),
         }
     }
 
@@ -152,7 +158,7 @@ impl SymVal {
             Self::Int(sym) | Self::Date(sym) | Self::Timestamp(sym) | Self::TimestampTz(sym) => {
                 Ok(sym)
             }
-            Self::Bool(_) | Self::Text(_) | Self::Numeric(_) => {
+            Self::Bool(_) | Self::Text(_) | Self::Numeric(_) | Self::Opaque(_) => {
                 Err(self.unexpected_type("integer-encoded orderable"))
             }
         }
@@ -166,7 +172,8 @@ impl SymVal {
             | Self::Text(_)
             | Self::Date(_)
             | Self::Timestamp(_)
-            | Self::TimestampTz(_) => Err(self.unexpected_type("NUMERIC")),
+            | Self::TimestampTz(_)
+            | Self::Opaque(_) => Err(self.unexpected_type("NUMERIC")),
         }
     }
 
@@ -178,7 +185,8 @@ impl SymVal {
             | Self::Text(_)
             | Self::Date(_)
             | Self::Timestamp(_)
-            | Self::TimestampTz(_) => false,
+            | Self::TimestampTz(_)
+            | Self::Opaque(_) => false,
         }
     }
 
@@ -191,7 +199,8 @@ impl SymVal {
             | Self::Text(_)
             | Self::Date(_)
             | Self::Timestamp(_)
-            | Self::TimestampTz(_) => Err(self.unexpected_type("INT or NUMERIC")),
+            | Self::TimestampTz(_)
+            | Self::Opaque(_) => Err(self.unexpected_type("INT or NUMERIC")),
         }
     }
 
@@ -203,7 +212,8 @@ impl SymVal {
             | Self::Date(_)
             | Self::Timestamp(_)
             | Self::TimestampTz(_)
-            | Self::Numeric(_) => Err(self.unexpected_type("BOOL")),
+            | Self::Numeric(_)
+            | Self::Opaque(_) => Err(self.unexpected_type("BOOL")),
         }
     }
 

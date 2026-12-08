@@ -31,7 +31,8 @@ fn assert_int_val(val: &SymVal, expected: Option<i64>) {
         | SymVal::Date(_)
         | SymVal::Timestamp(_)
         | SymVal::TimestampTz(_)
-        | SymVal::Numeric(_) => {
+        | SymVal::Numeric(_)
+        | SymVal::Opaque(_) => {
             panic!("expected SymVal::Int, got {}", val.sql_type());
         }
     }

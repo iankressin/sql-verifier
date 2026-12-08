@@ -68,6 +68,7 @@ impl CastType {
             SqlType::Bool => self.cast_from_boolean(),
             SqlType::Date | SqlType::Timestamp | SqlType::TimestampTz => self.cast_from_temporal(),
             SqlType::Numeric => self.cast_from_numeric(),
+            SqlType::Opaque => ExplicitCast::Missing,
         }
     }
 

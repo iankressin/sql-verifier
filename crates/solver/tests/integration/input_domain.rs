@@ -30,7 +30,8 @@ fn lit_of(ty: SqlType, value: Timestamp) -> ScalarExpression {
         | SqlType::Text
         | SqlType::Date
         | SqlType::Timestamp
-        | SqlType::Numeric => timestamp_lit(value),
+        | SqlType::Numeric
+        | SqlType::Opaque => timestamp_lit(value),
     }
 }
 
@@ -83,7 +84,8 @@ fn event_instants(cx: &Counterexample) -> Vec<Timestamp> {
             | CellValue::Bool(_)
             | CellValue::Text(_)
             | CellValue::Date(_)
-            | CellValue::Numeric(_)) => panic!("unexpected `at` cell {other:?}"),
+            | CellValue::Numeric(_)
+            | CellValue::Opaque(_)) => panic!("unexpected `at` cell {other:?}"),
         })
         .collect()
 }

@@ -66,6 +66,11 @@ const INVALID_NUMERIC_LITERAL_QUERY_PATH: &str = "tests/fixtures/numeric_invalid
 const NUMERIC_FIELD_OVERFLOW_QUERY_PATH: &str = "tests/fixtures/numeric_field_overflow.sql";
 const NUMERIC_CAST_TO_BOOL_QUERY_PATH: &str = "tests/fixtures/numeric_cast_to_bool.sql";
 
+const OPAQUE_SCHEMA_PATH: &str = "tests/fixtures/schema_opaque.toml";
+const OPAQUE_JOIN_UNIQUE_QUERY_PATH: &str = "tests/fixtures/opaque_join_unique.sql";
+const OPAQUE_JOIN_FANOUT_QUERY_PATH: &str = "tests/fixtures/opaque_join_fanout.sql";
+const OPAQUE_UUID_LITERAL_QUERY_PATH: &str = "tests/fixtures/opaque_uuid_literal.sql";
+
 struct CliRun {
     status: ExitStatus,
     stdout: String,
@@ -1046,4 +1051,36 @@ fn numeric_exit_codes_from_compiled_binary() {
     let (error_code, _, error_stderr) =
         run_binary(&["check", "--schema", NUMERIC_SCHEMA_PATH, INVALID_NUMERIC_LITERAL_QUERY_PATH]);
     assert_eq!(error_code, Some(2), "stderr: {error_stderr}");
+}
+
+#[test]
+fn opaque_column_join_verifies_uniqueness_and_not_null() {
+    let run = run_check(OPAQUE_SCHEMA_PATH, "text", OPAQUE_JOIN_UNIQUE_QUERY_PATH);
+    assert_eq!(run.status, ExitStatus::Pass, "stdout: {}\nstderr: {}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("PASS  unique(entry_id)"), "{}", run.stdout);
+    assert!(run.stdout.contains("PASS  not_null(account_id)"), "{}", run.stdout);
+}
+
+#[test]
+fn opaque_join_fanout_renders_bare_token_and_json_tag() {
+    let text_run = run_check(OPAQUE_SCHEMA_PATH, "text", OPAQUE_JOIN_FANOUT_QUERY_PATH);
+    assert_eq!(text_run.status, ExitStatus::Violated);
+    assert!(text_run.stdout.contains("FAIL  unique(account_id)"), "{}", text_run.stdout);
+    assert!(text_run.stdout.contains("v0"), "{}", text_run.stdout);
+    assert!(!text_run.stdout.contains("\"v0\""), "{}", text_run.stdout);
+
+    let (json_status, report) = run_check_json(OPAQUE_SCHEMA_PATH, OPAQUE_JOIN_FANOUT_QUERY_PATH);
+    assert_eq!(json_status, ExitStatus::Violated);
+    let cells = violated_output_column(&report["files"][0]["results"][0], "account_id", "Opaque");
+    assert!(cells.len() >= 2, "expected duplicate opaque keys in {cells:?}");
+}
+
+#[test]
+fn opaque_column_compared_with_uuid_string_literals_exits_error() {
+    let stderr = check_error_stderr(
+        OPAQUE_SCHEMA_PATH,
+        OPAQUE_UUID_LITERAL_QUERY_PATH,
+        "comparing an opaque column with a string literal",
+    );
+    assert!(stderr.contains("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"), "{stderr}");
 }

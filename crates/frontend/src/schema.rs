@@ -15,7 +15,7 @@ use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, TZDB_RELEASE}
 const DEFAULT_MAX_BOUND: usize = 3;
 
 const COLUMN_TYPE_NAMES: &[&str] =
-    &["int", "bool", "text", "date", "timestamp", "timestamptz", "numeric"];
+    &["int", "bool", "text", "date", "timestamp", "timestamptz", "numeric", "opaque"];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchemaSpec {
@@ -101,6 +101,7 @@ impl ColumnType {
             "timestamp" => Ok(Self::plain(SqlType::Timestamp)),
             "timestamptz" => Ok(Self::plain(SqlType::TimestampTz)),
             "numeric" => Ok(Self::plain(SqlType::Numeric)),
+            "opaque" => Ok(Self::plain(SqlType::Opaque)),
             _ => Self::parse_numeric_with_typmod(raw),
         }
     }

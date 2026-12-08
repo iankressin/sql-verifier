@@ -212,7 +212,8 @@ fn assert_nonzero_int(cell: &CellValue) {
         | CellValue::Date(_)
         | CellValue::Timestamp(_)
         | CellValue::TimestampTz(_)
-        | CellValue::Numeric(_) => {
+        | CellValue::Numeric(_)
+        | CellValue::Opaque(_) => {
             panic!("expected non-zero Int cell, got {cell:?}")
         }
     }

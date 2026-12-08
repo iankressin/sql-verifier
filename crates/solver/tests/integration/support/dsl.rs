@@ -41,6 +41,14 @@ pub(crate) fn numeric_cell(text: &str) -> CellValue {
     CellValue::Numeric(numeric(text))
 }
 
+pub(crate) fn opaque_cell(label: &str) -> CellValue {
+    CellValue::Opaque(label.to_owned())
+}
+
+pub(crate) fn typed_null_lit(ty: SqlType) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::TypedNull(ty))
+}
+
 pub(crate) fn bound(value: usize) -> VerificationBound {
     VerificationBound::new(value).expect("test bound must be non-zero")
 }

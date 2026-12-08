@@ -207,7 +207,8 @@ fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<
             | SqlType::Date
             | SqlType::Timestamp
             | SqlType::TimestampTz
-            | SqlType::Numeric),
+            | SqlType::Numeric
+            | SqlType::Opaque),
         ) => Err(IrError::PredicateNotBool { actual }),
     }
 }
@@ -295,7 +296,8 @@ const fn is_numeric_compatible(ty: Option<SqlType>) -> bool {
             | SqlType::Text
             | SqlType::Date
             | SqlType::Timestamp
-            | SqlType::TimestampTz,
+            | SqlType::TimestampTz
+            | SqlType::Opaque,
         ) => false,
     }
 }

@@ -12,6 +12,9 @@ use super::preimage::Preimage;
 use super::temporal::{Placement, TemporalType, TemporalValue};
 use super::{Lowerer, Result};
 
+const OPAQUE_LITERAL_COMPARISON: &str = "comparing an opaque column with a string literal (literal \
+     parsing and equivalence depend on the unmodelled PostgreSQL type)";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ComparisonOp {
     Eq,
@@ -202,12 +205,18 @@ impl Lowerer<'_> {
         }
     }
 
+    // PostgreSQL reads a string literal compared with an opaque operand through the input function
+    // of the unmodelled type, which can give distinct spellings one value (`uuid` ignores letter
+    // case, `jsonb` key order, `inet` a `/32` suffix), so the literal's value cannot be modelled.
     fn resolve_untyped(
         &self,
         text: String,
         span: Span,
         counterpart: Option<SqlType>,
     ) -> Result<ScalarExpression> {
+        if counterpart == Some(SqlType::Opaque) {
+            return Err(self.unsupported(OPAQUE_LITERAL_COMPARISON, span));
+        }
         if counterpart == Some(SqlType::Numeric) {
             return self.untyped_numeric(&text, span);
         }

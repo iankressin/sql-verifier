@@ -1365,3 +1365,69 @@ fn numeric_sum_and_preserves_sum_validation() {
         .is_ok()
     );
 }
+
+#[test]
+fn opaque_allows_equality_and_rejects_ordering_arithmetic_text_and_typmod() {
+    let catalog = Catalog {
+        tables: BTreeMap::from([(
+            TableName::public("items"),
+            TableSchema {
+                columns: vec![
+                    col_def("id", SqlType::Opaque, false),
+                    col_def("other_id", SqlType::Opaque, true),
+                    col_def("label", SqlType::Text, true),
+                ],
+            },
+        )]),
+    };
+    assert!(validate_catalog(&catalog).is_ok());
+
+    let eq_filter = RelationalExpression::Filter {
+        input: Box::new(scan("items", None)),
+        predicate: bin(BinaryOp::Eq, col_expr(None, "id"), col_expr(None, "other_id")),
+    };
+    assert!(validate_plan(&catalog, &eq_filter).is_ok());
+
+    let text_eq = RelationalExpression::Filter {
+        input: Box::new(scan("items", None)),
+        predicate: bin(BinaryOp::Eq, col_expr(None, "id"), col_expr(None, "label")),
+    };
+    assert_eq!(
+        validate_plan(&catalog, &text_eq),
+        Err(IrError::TypeMismatch {
+            expected: SqlType::Opaque,
+            actual: SqlType::Text,
+            context: TypeContext::EqualityComparison,
+        })
+    );
+
+    let ordering = RelationalExpression::Filter {
+        input: Box::new(scan("items", None)),
+        predicate: bin(BinaryOp::Lt, col_expr(None, "id"), col_expr(None, "other_id")),
+    };
+    assert_eq!(
+        validate_plan(&catalog, &ordering),
+        Err(IrError::TypeMismatch {
+            expected: SqlType::Int,
+            actual: SqlType::Opaque,
+            context: TypeContext::OrderingComparison,
+        })
+    );
+
+    let sum_plan = RelationalExpression::Aggregate {
+        input: Box::new(scan("items", None)),
+        group_by: vec![],
+        aggregates: vec![AggregateExpression {
+            op: AggOp::Sum(ColumnRef::unqualified(ColumnName::new("id"))),
+            alias: ColumnName::new("total"),
+        }],
+    };
+    assert_eq!(
+        validate_plan(&catalog, &sum_plan),
+        Err(IrError::TypeMismatch {
+            expected: SqlType::Int,
+            actual: SqlType::Opaque,
+            context: TypeContext::SumArgument,
+        })
+    );
+}

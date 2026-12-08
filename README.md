@@ -235,7 +235,7 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 
 ### Schema & Axioms (`schema.toml`)
 
-Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional: `time_zone`, `date_order`, and `search_path`; see [Dates & Times](#dates--times)). Every `[[tables]]` entry accepts an optional `schema` field defaulting to `"public"` (so tables sharing a bare name in different schemas, such as `billing.orders` and `public.orders`, can coexist). Columns support `int`, `bool`, `text`, `numeric`, `numeric(p)`, `numeric(p,s)` (precision `1..=1000`, scale `-1000..=1000`, see [Exact Numerics](#exact-numerics-numeric)), `date`, `timestamp`, and `timestamptz`, with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Schema, table, and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case or dotted names in SQL.
+Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (required, non-empty), `axioms` (optional), `max_bound` (optional, default `3`), and `session` (optional: `time_zone`, `date_order`, and `search_path`; see [Dates & Times](#dates--times)). Every `[[tables]]` entry accepts an optional `schema` field defaulting to `"public"` (so tables sharing a bare name in different schemas, such as `billing.orders` and `public.orders`, can coexist). Columns support `int`, `bool`, `text`, `numeric`, `numeric(p)`, `numeric(p,s)` (precision `1..=1000`, scale `-1000..=1000`, see [Exact Numerics](#exact-numerics-numeric)), `date`, `timestamp`, `timestamptz`, and `opaque` (a PostgreSQL type sqlws does not model, see [Opaque Columns](#opaque-columns-opaque)), with `nullable = true` by default; express a primary key as `nullable = false` plus a `unique` axiom. Schema, table, and column names keep their exact case from `schema.toml`, while unquoted SQL identifiers are lowercased, so quote mixed-case or dotted names in SQL.
 
 | Axiom `kind` | Required fields | Optional fields & behavior |
 | :--- | :--- | :--- |
@@ -254,7 +254,7 @@ Queries are parsed with PostgreSQL syntax (`sqlparser`'s `PostgreSqlDialect`) an
 | `INNER JOIN` and `LEFT [OUTER] JOIN` with `ON`, `USING (...)`, or `USING (...) AS alias` (including chained joins, self-joins with aliases, and cross-schema joins on shared bare table names such as `billing.orders JOIN public.orders`, where unqualified `orders.col` is rejected as ambiguous) | `RIGHT`/`FULL`/`CROSS` joins, comma joins, `NATURAL JOIN`, subqueries in `FROM` |
 | `WHERE`, `SELECT [DISTINCT]`, `*` / `t.*` / `s.t.*`, expressions with `AS alias` | `ORDER BY`, `LIMIT`/`OFFSET`, `FETCH`, `HAVING`, `WINDOW`/`OVER`, `QUALIFY`, `DISTINCT ON` |
 | `GROUP BY` on plain column references; `COUNT(*)`, `COUNT(col)`, `SUM(col)` on `int` or `numeric` | `GROUP BY` expressions, `FILTER`, `DISTINCT` inside aggregates, nested aggregates, other aggregates (`AVG`, `MIN`, `MAX`), non-aggregate functions, qualified function names (`pg_catalog.sum`) |
-| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` | `*`, `/`, `%`, `IN`, `LIKE`, `CASE`, `COALESCE`, scalar subqueries, `real`/`double precision` values, ordering on `text` or `bool` |
+| `=`, `!=`/`<>`, `+`, `-`, unary `-`, `AND`, `OR`, `NOT`, `IS [NOT] NULL`; `<`, `<=`, `>`, `>=` on `int`, `numeric`, `date`, `timestamp`, `timestamptz` | `*`, `/`, `%`, `IN`, `LIKE`, `CASE`, `COALESCE`, scalar subqueries, `real`/`double precision` values, ordering on `text`, `bool` or `opaque`, string literals compared with `opaque` columns |
 | `x [NOT] BETWEEN a AND b` | |
 | Date/time literals: `DATE '…'`, `TIMESTAMP[(p)] '…'`, `TIMESTAMPTZ '…'`, `TIMESTAMP WITH[OUT] TIME ZONE '…'`, `'…'::type`, `CAST('…' AS type)`, typed `NULL` (`NULL::date`, `CAST(NULL AS int)`) | Other literal casts (`'5'::int`, `1.5::text`), casts of a column to another type, qualified type names (`pg_catalog.date`), `INTERVAL` and date/time arithmetic, `now()`, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, `date_trunc`, `EXTRACT`, `time`/`timetz` |
 | Numeric literals: `1.5`, `.5`, `5.`, `1e3`, `1_000.5`, integers beyond `bigint`, `'…'::numeric[(p[,s])]`, `CAST('…' AS numeric)`, `NUMERIC '…'`/`DECIMAL '…'`/`DEC '…'`, `int` ↔ `numeric` literal casts (`5::numeric`, `1.5::int`), typed `NULL` (`NULL::numeric(10,2)`) | Casts between `numeric` and `bool` or date/time types |
@@ -377,6 +377,31 @@ The scale may be negative or exceed the precision: `numeric(2,-3)` holds `12000`
 
 **Not supported.** `*`, `/`, `%`, `AVG`, `round`, `trunc`, `abs` and other numeric functions; `real`, `double precision` and `money`; display scale; casts of columns to other types (a bare `::numeric` on a `numeric` column is a no-op, a cast with a typmod exits `2`); `numrange`; and foreign keys between `int` and `numeric` columns. PostgreSQL accepts an `int` column referencing a `numeric` one; leave that axiom out of `schema.toml`, which only widens the set of databases a proof covers.
 
+### Opaque Columns (`opaque`)
+
+`opaque` stands for a PostgreSQL type (or a `text`/`varchar` column with a nondeterministic collation) sqlws does not model: `uuid`, `json`, `jsonb`, `inet`, `char(n)`, `citext`, `interval`, `time`, arrays, enums and the like. The [`sqlws-schema`](https://github.com/iankressin/sql-verifier/tree/main/skills/sqlws-schema) script writes each such column as `type = "opaque"` with a `# uuid` comment naming its real type; `text` and `varchar` columns with deterministic collations stay `text`.
+
+sqlws knows only whether two opaque values are equal, so it supports what needs nothing more:
+
+| Supported | Rejected (Exit 2) |
+| :--- | :--- |
+| `=` and `<>` between `opaque` columns, `IS [NOT] NULL`, comparison with `NULL` | Comparing an `opaque` column with a string literal: `id = '…'`, `'…' <> id`, `id BETWEEN '…' AND '…'` |
+| Join keys, `GROUP BY`, `DISTINCT`, `COUNT(col)` | `<`, `<=`, `>`, `>=`, `+`, `-`, `SUM`, `preserves_sum` |
+| `unique`, `not_null` and `foreign_key` axioms; a foreign key joins two `opaque` columns | Comparing with a column of another type, `text` included; casts such as `id::text`, `NULL::opaque` or `'…'::uuid` |
+
+**Why string literals are rejected.** PostgreSQL reads a literal through the input function of the column's type, and many types give several spellings one value: a `uuid` in upper and lower case, `jsonb` key order and whitespace, `inet` `'10.0.0.1'` and `'10.0.0.1/32'`, `char(n)` trailing spaces, `citext` letter case, `interval` `'1 day'` and `'24 hours'`. Modelled as `text`, the two literals below are different strings, so the law passes, while PostgreSQL returns the row for that `uuid` even when its `v` is `NULL`:
+
+```sql
+-- @law not_null(v)
+SELECT v FROM t
+WHERE id = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
+  AND id = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'
+```
+
+With `id` declared `opaque`, sqlws exits `2` and points at the first literal. Declaring the column `text` to get such a query through brings the false proof back.
+
+**Counterexample rendering.** Opaque cells print as labels `v0`, `v1`, … without quotes, one label per distinct value, so equal labels mean equal values; distinct values of the real type reproduce the counterexample when the real type has at least that many values. JSON output tags them `{"Opaque": "v0"}`.
+
 ---
 
 ## How Verification Works
@@ -422,6 +447,7 @@ Every base table gets `k` symbolic row slots, and each slot has a boolean `prese
 * `DATE`, `TIMESTAMP`, and `TIMESTAMPTZ` map to Z3 `Int`s counting days or microseconds since 2000-01-01. Each input cell is constrained to PostgreSQL's finite range or one of the two infinity sentinels, so every counterexample value can be stored in PostgreSQL.
 * `NUMERIC` maps to a pair (`kind`, `finite`): `kind` is a Z3 `Int` in `0..=3` for `-Infinity`, finite, `Infinity` and `NaN`, and `finite` is a Z3 `Real`, fixed to `0` unless the value is finite. Equality compares both parts, ordering compares `kind` first and `finite` second, and `+`/`-` follow PostgreSQL's `NaN` and infinity rules. A `numeric(p,s)` input cell is finite or `NaN`, and its `finite` part is exactly `u * 10^-s` for a Z3 `Int` `u` of at most `p` digits. An unconstrained `numeric` cell is solved over the reals; when a model gives a cell a value with no finite decimal expansion, such as `1/3`, the solver solves again with every unconstrained `numeric` input cell restricted to multiples of `10^-16383`, PostgreSQL's largest scale (and, if a value still exceeds PostgreSQL's digit limit, once more with input and output numeric values bounded below `10^131072`), so the verdict stays exact. An `int` operand meeting a `numeric` one is converted to a `Real`; queries without numeric operands keep pure integer arithmetic.
 * `TEXT` maps to an integer ID backed by a `TextDomain`. Distinct text literals in the query receive fixed IDs `0..n-1`; any other integer ID represents an unknown string distinct from all literals and decodes to fresh names (`s0`, `s1`, ...) during counterexample extraction. This models text equality without invoking Z3's string theory.
+* `OPAQUE` maps to an unconstrained Z3 `Int` ID, like `TEXT` with no literals: two cells hold equal values exactly when their IDs are equal. No literal fixes an ID, and no ordering or arithmetic applies to one. Counterexample extraction names the distinct IDs `v0`, `v1`, and so on.
 
 **Tables and bag semantics.** Each base table allocates `k` symbolic row slots `SymRow { present, cols }` with prefix-packing symmetry breaking (`present[i+1] => present[i]`) to prune redundant permutations of empty slots. Two active slots can hold identical column values, preserving SQL multiset (bag) semantics until an explicit `DISTINCT` runs.
 
@@ -465,13 +491,13 @@ Every `FAIL` is a concrete witness extracted from a Z3 model that satisfies your
 
 A `PASS [proven up to N rows/table]` result rules out every valid database with `0..=N` rows per base table (including empty tables, `NULL`s, duplicate rows, negative integers, numeric `NaN` and infinities, and infinite dates and timestamps). It does not prove properties that only fail once a table exceeds `N` rows.
 
-Two modeling boundaries apply to the SMT encoding: `INT` values are unbounded mathematical integers (64-bit integer overflow is not modeled), and `TEXT` models equality only (no collation, ordering, or string length).
+Two modeling boundaries apply to the SMT encoding: `INT` values are unbounded mathematical integers (64-bit integer overflow is not modeled), and `TEXT` models equality only (no collation, ordering, or string length). `OPAQUE` models equality only as well, and assumes the real type has an `=` that is an equivalence; sqlws does not check that it has one at all (`json` has none), so a query PostgreSQL refuses can still be verified.
 
 Temporal values are exact within PostgreSQL's range, with three boundaries: literals that depend on the session are resolved against `[session]`, so a proof holds for that `time_zone` and `date_order` only; `timestamp(p)` column precision is not modelled; and the unsupported constructs listed under [Dates & Times](#dates--times) exit `2` instead of being approximated.
 
 Numeric values are exact: `numeric(p,s)` cells range over exactly the values PostgreSQL stores, and unconstrained `numeric` cells over every decimal PostgreSQL stores plus `NaN` and both infinities. Display scale is not modelled, and the unsupported constructs listed under [Exact Numerics](#exact-numerics-numeric) exit `2`.
 
-To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sqlws`), mapping `date`, `timestamp`, and `timestamptz` columns to DuckDB's own types, `numeric(p,s)` to `DECIMAL(38, max(s, 0))` (when `s <= 38` and `min(p, 18) - s <= 38`; wider typmods are not replayed), and unconstrained `numeric` to `DECIMAL(38, 6)`. DuckDB's latest finite timestamp is `294247-01-10 04:00:54.775806`, before PostgreSQL's `294276-12-31 23:59:59.999999`, and its `DECIMAL` has no `NaN` or infinities and at most 38 digits, so oracle runs verify with `sqlws_solver::verify_in_domain` under an `InputDomain` that stays within DuckDB's timestamp range and keeps numeric cells finite and within 18 digits, which leaves room for `SUM`, `+` and `-` during replay. `sqlws` itself always proves over PostgreSQL's full range; `NaN` and infinity semantics are covered by solver tests whose expectations were recorded from PostgreSQL 16. Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
+To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against bundled DuckDB (a test-only dependency never linked into `sqlws`), mapping `date`, `timestamp`, and `timestamptz` columns to DuckDB's own types, `numeric(p,s)` to `DECIMAL(38, max(s, 0))` (when `s <= 38` and `min(p, 18) - s <= 38`; wider typmods are not replayed), unconstrained `numeric` to `DECIMAL(38, 6)`, and `opaque` to `VARCHAR` holding the labels `v0`, `v1`, …. DuckDB's latest finite timestamp is `294247-01-10 04:00:54.775806`, before PostgreSQL's `294276-12-31 23:59:59.999999`, and its `DECIMAL` has no `NaN` or infinities and at most 38 digits, so oracle runs verify with `sqlws_solver::verify_in_domain` under an `InputDomain` that stays within DuckDB's timestamp range and keeps numeric cells finite and within 18 digits, which leaves room for `SUM`, `+` and `-` during replay. `sqlws` itself always proves over PostgreSQL's full range; `NaN` and infinity semantics are covered by solver tests whose expectations were recorded from PostgreSQL 16. Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
 
 ---
 

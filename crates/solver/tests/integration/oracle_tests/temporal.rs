@@ -84,7 +84,8 @@ fn is_finite_temporal(cell: &CellValue) -> bool {
         | CellValue::Int(_)
         | CellValue::Bool(_)
         | CellValue::Text(_)
-        | CellValue::Numeric(_) => false,
+        | CellValue::Numeric(_)
+        | CellValue::Opaque(_) => false,
     }
 }
 

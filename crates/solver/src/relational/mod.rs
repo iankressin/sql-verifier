@@ -254,7 +254,8 @@ fn resolve_sum(input: &SymTable, col_idx: usize) -> Result<ResolvedAgg> {
         | SqlType::Text
         | SqlType::Date
         | SqlType::Timestamp
-        | SqlType::TimestampTz) => {
+        | SqlType::TimestampTz
+        | SqlType::Opaque) => {
             Err(SolverError::invariant(format!("SUM over non-summable {ty} column")))
         }
     }

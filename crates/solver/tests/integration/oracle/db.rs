@@ -348,7 +348,8 @@ fn column_type_sql(column: &ColumnDef) -> Result<String, OracleError> {
         | SqlType::Text
         | SqlType::Date
         | SqlType::Timestamp
-        | SqlType::TimestampTz => Ok(sql_type_name(column.ty).to_owned()),
+        | SqlType::TimestampTz
+        | SqlType::Opaque => Ok(sql_type_name(column.ty).to_owned()),
     }
 }
 
@@ -424,7 +425,7 @@ fn value_to_cell(
         Value::Int(number) => Ok(CellValue::Int(i128::from(number))),
         Value::BigInt(number) => Ok(CellValue::Int(i128::from(number))),
         Value::HugeInt(number) => Ok(CellValue::Int(number)),
-        Value::Text(text) => Ok(CellValue::Text(text)),
+        Value::Text(text) => Ok(text_cell(text, expected)),
         Value::Decimal(decimal) => decimal_cell(decimal, expected),
         Value::Date32(days) => date_cell(days),
         Value::Timestamp(unit, micros) => timestamp_cell(unit, micros, column_type),
@@ -451,12 +452,28 @@ fn value_to_cell(
     }
 }
 
+fn text_cell(text: String, expected: Option<SqlType>) -> CellValue {
+    match expected {
+        Some(SqlType::Opaque) => CellValue::Opaque(text),
+        Some(
+            SqlType::Int
+            | SqlType::Bool
+            | SqlType::Text
+            | SqlType::Date
+            | SqlType::Timestamp
+            | SqlType::TimestampTz
+            | SqlType::Numeric,
+        )
+        | None => CellValue::Text(text),
+    }
+}
+
 fn cell_to_duckdb_value(cell: &CellValue, column: &ColumnDef) -> Result<Value, OracleError> {
     let value = match cell {
         CellValue::Null => Some(Value::Null),
         CellValue::Int(number) => Some(Value::HugeInt(*number)),
         CellValue::Bool(flag) => Some(Value::Boolean(*flag)),
-        CellValue::Text(text) => Some(Value::Text(text.clone())),
+        CellValue::Text(text) | CellValue::Opaque(text) => Some(Value::Text(text.clone())),
         CellValue::Date(date) => date_value(*date),
         CellValue::Timestamp(timestamp) | CellValue::TimestampTz(timestamp) => {
             timestamp_value(*timestamp)
@@ -472,7 +489,7 @@ pub(crate) fn sql_type_name(ty: SqlType) -> &'static str {
     match ty {
         SqlType::Int => "HUGEINT",
         SqlType::Bool => "BOOLEAN",
-        SqlType::Text => "VARCHAR",
+        SqlType::Text | SqlType::Opaque => "VARCHAR",
         SqlType::Date => "DATE",
         SqlType::Timestamp => "TIMESTAMP",
         SqlType::TimestampTz => "TIMESTAMPTZ",

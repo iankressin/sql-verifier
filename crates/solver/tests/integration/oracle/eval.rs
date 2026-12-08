@@ -394,7 +394,8 @@ fn summable_value(
         | CellValue::Text(_)
         | CellValue::Date(_)
         | CellValue::Timestamp(_)
-        | CellValue::TimestampTz(_) => {
+        | CellValue::TimestampTz(_)
+        | CellValue::Opaque(_) => {
             Err(OracleError::NonIntegerValueInSum { column: column.clone(), value: cell.clone() })
         }
     }
