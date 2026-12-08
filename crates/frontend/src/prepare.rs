@@ -1,11 +1,12 @@
 use sqlws_ir::{
-    OutputSchema, RelationalExpression, VerificationBound, VerificationSpec, validate_law,
+    Law, OutputSchema, RelationalExpression, VerificationBound, VerificationSpec, validate_law,
 };
 
-use crate::directives::{SpannedLaw, parse_sql_directives};
+use crate::directives::{ParsedLaw, SpannedLaw, parse_sql_directives};
 use crate::error::FrontendError;
 use crate::lower::{LoweredQuery, parse_and_lower_sql};
 use crate::schema::SchemaSpec;
+use crate::span::TextSpan;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedQuery {
@@ -34,11 +35,13 @@ pub fn prepare_query(
         .unwrap_or_else(|| schema.default_max_bound());
     let LoweredQuery { plan, output_schema } =
         parse_and_lower_sql(sql, schema.catalog(), schema.session())?;
-    for SpannedLaw { law, span } in &directives.laws {
-        validate_law(schema.catalog(), &output_schema, law)
-            .map_err(|source| FrontendError::Ir { source, span: Some(*span) })?;
+    let mut laws = Vec::with_capacity(directives.laws.len());
+    for SpannedLaw { law, span } in directives.laws {
+        let resolved = resolve_law(law, schema, span)?;
+        validate_law(schema.catalog(), &output_schema, &resolved)
+            .map_err(|source| FrontendError::Ir { source, span: Some(span) })?;
+        laws.push(resolved);
     }
-    let laws = directives.laws.into_iter().map(|spanned| spanned.law).collect();
     let spec = VerificationSpec {
         catalog: schema.catalog().clone(),
         axioms: schema.axioms().to_vec(),
@@ -46,4 +49,20 @@ pub fn prepare_query(
         max_bound,
     };
     Ok(PreparedQuery { plan, output_schema, spec })
+}
+
+fn resolve_law(law: ParsedLaw, schema: &SchemaSpec, span: TextSpan) -> Result<Law, FrontendError> {
+    match law {
+        ParsedLaw::Unique { columns, nulls_distinct } => {
+            Ok(Law::Unique { columns, nulls_distinct })
+        }
+        ParsedLaw::NotNull { column } => Ok(Law::NotNull { column }),
+        ParsedLaw::PreservesSum { input_table, input_column, output_column } => {
+            let input_table = schema
+                .session()
+                .resolve_table(schema.catalog(), &input_table)
+                .map_err(|source| FrontendError::Ir { source, span: Some(span) })?;
+            Ok(Law::PreservesSum { input_table, input_column, output_column })
+        }
+    }
 }

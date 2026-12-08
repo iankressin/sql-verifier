@@ -5,7 +5,7 @@ use sqlws_frontend::{
     parse_and_lower_sql, parse_schema_toml,
 };
 use sqlws_ir::{
-    ColumnName, ColumnRef, IrError, OutputColumn, RelationName, SqlType, TableName, TableQualifier,
+    ColumnName, ColumnRef, IrError, OutputColumn, RelationName, SqlType, TableQualifier,
     TypeContext,
 };
 
@@ -1045,7 +1045,7 @@ fn unknown_tables_unmerged_duplicates_and_type_mismatches() {
         let span = assert_ir_err(
             JOIN_SCHEMA_TOML,
             unknown_sql,
-            &IrError::UnknownTable(TableName::public("ghost").qualifier()),
+            &IrError::UnknownTable(TableQualifier::unqualified(RelationName::new("ghost"))),
         );
         assert_eq!(&unknown_sql[span.offset..span.offset + span.len], "ghost", "`{unknown_sql}`");
     }

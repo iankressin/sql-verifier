@@ -168,7 +168,12 @@ impl FromScope {
                 let Some((_, scope)) = matches.next() else {
                     return Ok(col_ref);
                 };
-                if matches.next().is_some() || scope.origin != ScopeOrigin::UsingAlias {
+                // PostgreSQL resolves the table qualifier before the column name, so `orders.c`
+                // is ambiguous whenever two FROM items named `orders` (in different schemas) match.
+                if matches.next().is_some() {
+                    return Err(IrError::AmbiguousTable(qualifier.name().clone()));
+                }
+                if scope.origin != ScopeOrigin::UsingAlias {
                     return Ok(col_ref);
                 }
                 scope

@@ -1,15 +1,31 @@
 mod scan;
 
-use sqlws_ir::{ColumnName, Law, TableName, VerificationBound};
+use sqlws_ir::{ColumnName, RelationName, SchemaName, TableQualifier, VerificationBound};
 
 use crate::error::FrontendError;
 use crate::span::TextSpan;
 
 use self::scan::{SPACE_OR_TAB, Segment, closing_quote, next_segment};
 
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ParsedLaw {
+    Unique {
+        columns: Vec<ColumnName>,
+        nulls_distinct: bool,
+    },
+    NotNull {
+        column: ColumnName,
+    },
+    PreservesSum {
+        input_table: TableQualifier,
+        input_column: ColumnName,
+        output_column: ColumnName,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpannedLaw {
-    pub law: Law,
+    pub law: ParsedLaw,
     pub span: TextSpan,
 }
 
@@ -137,7 +153,7 @@ fn parse_bound(tail: &str, span: TextSpan) -> Result<usize, FrontendError> {
     })
 }
 
-fn parse_law(tail: &str, span: TextSpan) -> Result<Law, FrontendError> {
+fn parse_law(tail: &str, span: TextSpan) -> Result<ParsedLaw, FrontendError> {
     let args = strip_required_whitespace(tail).ok_or_else(|| {
         syntax_error(span, "expected whitespace and law specification after `@law`")
     })?;
@@ -184,7 +200,7 @@ impl<'a> LawParser<'a> {
         syntax_error(self.span, message)
     }
 
-    fn unique(&mut self) -> Result<Law, FrontendError> {
+    fn unique(&mut self) -> Result<ParsedLaw, FrontendError> {
         self.token("(")?;
         if self.eat_nulls_distinct_option() {
             return Err(
@@ -202,25 +218,42 @@ impl<'a> LawParser<'a> {
             }
             columns.push(ColumnName::new(self.ident()?));
         }
-        Ok(Law::Unique { columns, nulls_distinct })
+        Ok(ParsedLaw::Unique { columns, nulls_distinct })
     }
 
-    fn not_null(&mut self) -> Result<Law, FrontendError> {
+    fn not_null(&mut self) -> Result<ParsedLaw, FrontendError> {
         self.token("(")?;
         let column = ColumnName::new(self.ident()?);
         self.token(")")?;
-        Ok(Law::NotNull { column })
+        Ok(ParsedLaw::NotNull { column })
     }
 
-    fn preserves_sum(&mut self) -> Result<Law, FrontendError> {
+    fn preserves_sum(&mut self) -> Result<ParsedLaw, FrontendError> {
         self.token("(")?;
-        let input_table = TableName::public(self.ident()?);
+        let first = self.ident()?;
         self.rest = self.rest.strip_prefix('.').ok_or_else(|| self.err("expected `.`"))?;
-        let input_column = ColumnName::new(self.adjacent_ident()?);
+        let second = self.adjacent_ident()?;
+        let (input_table, input_column) = if let Some(rest) = self.rest.strip_prefix('.') {
+            self.rest = rest;
+            let third = self.adjacent_ident()?;
+            if let Some(after_third_dot) = self.rest.strip_prefix('.') {
+                self.rest = after_third_dot;
+                let _ = self.adjacent_ident()?;
+                return Err(self.err(
+                    "catalog-qualified table name is not supported; expected table.column or schema.table.column",
+                ));
+            }
+            (
+                TableQualifier::qualified(SchemaName::new(first), RelationName::new(second)),
+                ColumnName::new(third),
+            )
+        } else {
+            (TableQualifier::unqualified(RelationName::new(first)), ColumnName::new(second))
+        };
         self.token("->")?;
         let output_column = ColumnName::new(self.ident()?);
         self.token(")")?;
-        Ok(Law::PreservesSum { input_table, input_column, output_column })
+        Ok(ParsedLaw::PreservesSum { input_table, input_column, output_column })
     }
 
     fn eat_nulls_distinct_option(&mut self) -> bool {

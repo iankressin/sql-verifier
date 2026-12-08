@@ -60,6 +60,9 @@ struct RawSchema {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawTable {
+    #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
+    schema: SchemaName,
+    #[serde(deserialize_with = "deserialize_relation_name")]
     name: RelationName,
     columns: Vec<RawColumn>,
 }
@@ -67,6 +70,7 @@ struct RawTable {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawColumn {
+    #[serde(deserialize_with = "deserialize_column_name")]
     name: ColumnName,
     #[serde(rename = "type", with = "RawSqlType")]
     ty: SqlType,
@@ -86,19 +90,105 @@ enum RawSqlType {
     TimestampTz,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSession {
     #[serde(default, deserialize_with = "deserialize_time_zone")]
     time_zone: SessionTimeZone,
     #[serde(default, deserialize_with = "deserialize_date_order")]
     date_order: DateOrder,
+    #[serde(default = "default_search_path", deserialize_with = "deserialize_search_path")]
+    search_path: Vec<SchemaName>,
+}
+
+impl Default for RawSession {
+    fn default() -> Self {
+        Self {
+            time_zone: SessionTimeZone::default(),
+            date_order: DateOrder::default(),
+            search_path: default_search_path(),
+        }
+    }
 }
 
 impl From<RawSession> for SessionSettings {
-    fn from(RawSession { time_zone, date_order }: RawSession) -> Self {
-        Self { time_zone, date_order }
+    fn from(RawSession { time_zone, date_order, search_path }: RawSession) -> Self {
+        Self { time_zone, date_order, search_path }
     }
+}
+
+fn default_search_path() -> Vec<SchemaName> {
+    vec![SchemaName::public()]
+}
+
+// PostgreSQL rejects zero-length and NUL-containing catalog identifiers.
+fn validate_identifier<E: de::Error>(kind: &str, value: &str) -> Result<(), E> {
+    if value.is_empty() {
+        return Err(E::custom(format!("{kind} cannot be empty")));
+    }
+    if value.contains('\0') {
+        return Err(E::custom(format!("{kind} cannot contain a NUL byte")));
+    }
+    Ok(())
+}
+
+fn deserialize_schema_name<'de, D>(deserializer: D) -> Result<SchemaName, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let name = String::deserialize(deserializer)?;
+    validate_identifier("schema name", &name)?;
+    Ok(SchemaName::new(name))
+}
+
+fn deserialize_relation_name<'de, D>(deserializer: D) -> Result<RelationName, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let name = String::deserialize(deserializer)?;
+    validate_identifier("table name", &name)?;
+    Ok(RelationName::new(name))
+}
+
+fn deserialize_column_name<'de, D>(deserializer: D) -> Result<ColumnName, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let name = String::deserialize(deserializer)?;
+    validate_identifier("column name", &name)?;
+    Ok(ColumnName::new(name))
+}
+
+fn deserialize_column_names<'de, D>(deserializer: D) -> Result<Vec<ColumnName>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw_columns = Vec::<String>::deserialize(deserializer)?;
+    let mut columns = Vec::with_capacity(raw_columns.len());
+    for name in raw_columns {
+        validate_identifier("column name", &name)?;
+        columns.push(ColumnName::new(name));
+    }
+    Ok(columns)
+}
+
+fn deserialize_search_path<'de, D>(deserializer: D) -> Result<Vec<SchemaName>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let entries = Vec::<String>::deserialize(deserializer)?;
+    let mut search_path = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry == "$user" {
+            return Err(de::Error::custom(
+                "invalid search_path entry \"$user\": \"$user\" depends on the connected database \
+                 role and cannot be resolved statically; list concrete schema names instead",
+            ));
+        }
+        validate_identifier("search_path schema name", &entry)?;
+        search_path.push(SchemaName::new(entry));
+    }
+    Ok(search_path)
 }
 
 // PostgreSQL rejects an empty TimeZone setting and a zone name its time zone database lacks;
@@ -140,19 +230,35 @@ struct RawAxiom(Axiom);
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum RawAxiomSpec {
     Unique {
+        #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
+        schema: SchemaName,
+        #[serde(deserialize_with = "deserialize_relation_name")]
         table: RelationName,
+        #[serde(deserialize_with = "deserialize_column_names")]
         columns: Vec<ColumnName>,
         #[serde(default)]
         nulls_distinct: bool,
     },
     NotNull {
+        #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
+        schema: SchemaName,
+        #[serde(deserialize_with = "deserialize_relation_name")]
         table: RelationName,
+        #[serde(deserialize_with = "deserialize_column_name")]
         column: ColumnName,
     },
     ForeignKey {
+        #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
+        child_schema: SchemaName,
+        #[serde(deserialize_with = "deserialize_relation_name")]
         child_table: RelationName,
+        #[serde(deserialize_with = "deserialize_column_name")]
         child_column: ColumnName,
+        #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
+        parent_schema: SchemaName,
+        #[serde(deserialize_with = "deserialize_relation_name")]
         parent_table: RelationName,
+        #[serde(deserialize_with = "deserialize_column_name")]
         parent_column: ColumnName,
     },
 }
@@ -160,22 +266,25 @@ enum RawAxiomSpec {
 impl From<RawAxiomSpec> for Axiom {
     fn from(spec: RawAxiomSpec) -> Self {
         match spec {
-            RawAxiomSpec::Unique { table, columns, nulls_distinct } => Self::Unique {
-                table: TableName::new(SchemaName::public(), table),
-                columns,
-                nulls_distinct,
+            RawAxiomSpec::Unique { schema, table, columns, nulls_distinct } => {
+                Self::Unique { table: TableName::new(schema, table), columns, nulls_distinct }
+            }
+            RawAxiomSpec::NotNull { schema, table, column } => {
+                Self::NotNull { table: TableName::new(schema, table), column }
+            }
+            RawAxiomSpec::ForeignKey {
+                child_schema,
+                child_table,
+                child_column,
+                parent_schema,
+                parent_table,
+                parent_column,
+            } => Self::ForeignKey {
+                child_table: TableName::new(child_schema, child_table),
+                child_column,
+                parent_table: TableName::new(parent_schema, parent_table),
+                parent_column,
             },
-            RawAxiomSpec::NotNull { table, column } => {
-                Self::NotNull { table: TableName::new(SchemaName::public(), table), column }
-            }
-            RawAxiomSpec::ForeignKey { child_table, child_column, parent_table, parent_column } => {
-                Self::ForeignKey {
-                    child_table: TableName::new(SchemaName::public(), child_table),
-                    child_column,
-                    parent_table: TableName::new(SchemaName::public(), parent_table),
-                    parent_column,
-                }
-            }
         }
     }
 }
@@ -248,8 +357,8 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
 
 fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {
     let mut tables = BTreeMap::new();
-    for RawTable { name, columns } in raw_tables {
-        let table = TableName::new(SchemaName::public(), name);
+    for RawTable { schema, name, columns } in raw_tables {
+        let table = TableName::new(schema, name);
         if tables.contains_key(&table) {
             return Err(FrontendError::DuplicateTableName(table));
         }

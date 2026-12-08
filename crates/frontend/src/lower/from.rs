@@ -7,13 +7,13 @@ use sqlparser::ast::{
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
     BinaryOp, ColumnName, IrError, JoinKind, OutputSchema, RelationName, RelationalExpression,
-    ScalarExpression, SchemaName, TableName, TableQualifier, TypeContext, validate_plan,
+    ScalarExpression, TableQualifier, TypeContext, validate_plan,
 };
 
 use super::scope::{
     BoundColumn, FromScope, JoinSide, JoinUsingError, TableScope, resolve_unique_column,
 };
-use super::{Lowerer, Result, normalize_ident};
+use super::{Lowerer, QualifiedNameRole, Result, normalize_ident};
 
 #[derive(Clone, Copy)]
 struct UsingClause<'j> {
@@ -274,28 +274,31 @@ impl Lowerer<'_> {
         ];
         self.reject_clauses(factor_span, clauses)?;
 
-        let table_ident = self.single_ident(name, "multi-part table name")?;
-        let rel = RelationName::new(normalize_ident(table_ident));
+        let qualifier = self.table_qualifier(name, QualifiedNameRole::Table)?;
+        let name_span = name.span();
         let (alias_name, scope_span) = match alias {
             Some(table_alias) => {
                 let (alias_name, alias_span) = self.lower_table_alias(table_alias)?;
                 (Some(alias_name), alias_span)
             }
-            None => (None, table_ident.span),
+            None => (None, name_span),
         };
-        let (plan, table_scope) = self.resolve_table_relation(rel, alias_name, table_ident.span)?;
+        let (plan, table_scope) = self.resolve_table_relation(&qualifier, alias_name, name_span)?;
         Ok((plan, table_scope, scope_span))
     }
 
     fn resolve_table_relation(
         &self,
-        rel: RelationName,
+        qualifier: &TableQualifier,
         alias_name: Option<RelationName>,
         table_span: Span,
     ) -> Result<(RelationalExpression, TableScope)> {
-        // A CTE name shadows a catalog table of the same name.
-        if let Some(cte) = self.ctes.get(&rel) {
-            let scope_rel = alias_name.unwrap_or(rel);
+        // An unqualified FROM name binds to an in-scope CTE before searching `search_path`;
+        // a schema-qualified `s.t` bypasses CTEs and reads the base table directly.
+        if qualifier.schema().is_none()
+            && let Some(cte) = self.ctes.get(qualifier.name())
+        {
+            let scope_rel = alias_name.unwrap_or_else(|| qualifier.name().clone());
             let plan = RelationalExpression::Rename {
                 input: Box::new(cte.plan.clone()),
                 alias: scope_rel.clone(),
@@ -303,7 +306,10 @@ impl Lowerer<'_> {
             let scope_name = TableQualifier::unqualified(scope_rel);
             return Ok((plan, TableScope::from_schema(scope_name, &cte.output_schema)));
         }
-        let table = TableName::new(SchemaName::public(), rel);
+        let table = self
+            .session
+            .resolve_table(self.catalog, qualifier)
+            .map_err(|source| self.ir_error(source, table_span))?;
         let scope_name = alias_name
             .as_ref()
             .map_or_else(|| table.qualifier(), |alias| TableQualifier::unqualified(alias.clone()));

@@ -349,6 +349,7 @@ mod tests {
         SessionSettings {
             time_zone: SessionTimeZone::Fixed(UtcOffset::from_seconds_east(hours_east * 3600)),
             date_order: DateOrder::Mdy,
+            ..SessionSettings::default()
         }
     }
 
@@ -356,6 +357,7 @@ mod tests {
         SessionSettings {
             time_zone: SessionTimeZone::Named("America/Sao_Paulo".into()),
             date_order: DateOrder::Mdy,
+            ..SessionSettings::default()
         }
     }
 
@@ -417,6 +419,7 @@ mod tests {
         let named = |zone: &str| SessionSettings {
             time_zone: SessionTimeZone::Named(zone.into()),
             date_order: DateOrder::Mdy,
+            ..SessionSettings::default()
         };
         let new_york = named("America/New_York");
         let cast = |value: TemporalValue, ty, session: &SessionSettings| {

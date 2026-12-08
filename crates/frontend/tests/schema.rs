@@ -6,7 +6,8 @@ use sqlws_frontend::{
     DateOrder, FrontendError, SessionSettings, SessionTimeZone, UtcOffset, parse_schema_toml,
 };
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, SqlType, TableName, TableSchema,
+    Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, SchemaName, SqlType, TableName,
+    TableSchema,
 };
 
 fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
@@ -433,6 +434,7 @@ fn session_reads_time_zone_and_date_order_settings() {
         &SessionSettings {
             time_zone: SessionTimeZone::Fixed(UtcOffset::UTC),
             date_order: DateOrder::Dmy,
+            ..SessionSettings::default()
         }
     );
 
@@ -485,4 +487,455 @@ fn session_rejects_unknown_keys_with_spans() {
     assert_eq!(span_text(&input, &err), "timezone");
 
     assert_toml_parse_error_with_span(&with_session("session = 1"), "invalid type");
+}
+
+const CROSS_SCHEMA_TOML: &str = r#"
+[[tables]]
+schema = "analytics"
+name = "int_binance_token_prices"
+columns = [
+  { name = "token", type = "text", nullable = false },
+  { name = "open_time", type = "timestamptz", nullable = false },
+]
+
+[[tables]]
+schema = "public"
+name = "orders"
+columns = [{ name = "order_id", type = "int", nullable = false }]
+
+[[tables]]
+schema = "billing"
+name = "invoices"
+columns = [
+  { name = "id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = false },
+]
+
+[[axioms]]
+kind = "unique"
+schema = "analytics"
+table = "int_binance_token_prices"
+columns = ["token", "open_time"]
+
+[[axioms]]
+kind = "not_null"
+schema = "billing"
+table = "invoices"
+column = "id"
+
+[[axioms]]
+kind = "foreign_key"
+child_schema = "billing"
+child_table = "invoices"
+child_column = "order_id"
+parent_schema = "public"
+parent_table = "orders"
+parent_column = "order_id"
+"#;
+
+#[test]
+fn parses_explicit_schemas_and_cross_schema_axioms() {
+    let spec =
+        parse_schema_toml(CROSS_SCHEMA_TOML).expect("multi-schema catalog and axioms should parse");
+    assert!(
+        spec.catalog()
+            .table(&TableName::qualified("analytics", "int_binance_token_prices"))
+            .is_some()
+    );
+    assert!(spec.catalog().table(&TableName::public("orders")).is_some());
+    assert!(spec.catalog().table(&TableName::qualified("billing", "invoices")).is_some());
+    assert_eq!(
+        spec.axioms(),
+        &[
+            Axiom::Unique {
+                table: TableName::qualified("analytics", "int_binance_token_prices"),
+                columns: vec![ColumnName::new("token"), ColumnName::new("open_time")],
+                nulls_distinct: false,
+            },
+            Axiom::NotNull {
+                table: TableName::qualified("billing", "invoices"),
+                column: ColumnName::new("id"),
+            },
+            Axiom::ForeignKey {
+                child_table: TableName::qualified("billing", "invoices"),
+                child_column: ColumnName::new("order_id"),
+                parent_table: TableName::public("orders"),
+                parent_column: ColumnName::new("order_id"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn foreign_key_omitted_child_or_parent_schema_defaults_to_public() {
+    let input = r#"
+[[tables]]
+name = "orders"
+columns = [{ name = "order_id", type = "int" }]
+
+[[tables]]
+schema = "billing"
+name = "invoices"
+columns = [{ name = "order_id", type = "int" }]
+
+[[axioms]]
+kind = "foreign_key"
+child_schema = "billing"
+child_table = "invoices"
+child_column = "order_id"
+parent_table = "orders"
+parent_column = "order_id"
+"#;
+    let spec = parse_schema_toml(input).expect("omitted parent_schema defaults to public");
+    assert_eq!(
+        spec.axioms(),
+        &[Axiom::ForeignKey {
+            child_table: TableName::qualified("billing", "invoices"),
+            child_column: ColumnName::new("order_id"),
+            parent_table: TableName::public("orders"),
+            parent_column: ColumnName::new("order_id"),
+        }]
+    );
+}
+
+#[test]
+fn same_bare_table_name_coexists_across_different_schemas() {
+    let input = r#"
+[[tables]]
+name = "orders"
+columns = [{ name = "id", type = "int" }]
+
+[[tables]]
+schema = "billing"
+name = "orders"
+columns = [{ name = "invoice_id", type = "text" }]
+"#;
+    let spec = parse_schema_toml(input).expect("distinct schemas may share bare table names");
+    assert_eq!(spec.catalog().tables.len(), 2);
+    assert_eq!(
+        spec.catalog().table(&TableName::public("orders")).expect("public.orders").columns,
+        vec![col("id", SqlType::Int, true)]
+    );
+    assert_eq!(
+        spec.catalog()
+            .table(&TableName::qualified("billing", "orders"))
+            .expect("billing.orders")
+            .columns,
+        vec![col("invoice_id", SqlType::Text, true)]
+    );
+}
+
+#[test]
+fn rejects_duplicate_table_between_omitted_and_explicit_public_schema() {
+    let implicit_and_explicit_public = r#"
+[[tables]]
+name = "orders"
+columns = [{ name = "id", type = "int" }]
+
+[[tables]]
+schema = "public"
+name = "orders"
+columns = [{ name = "id", type = "int" }]
+"#;
+    assert_eq!(
+        parse_schema_toml(implicit_and_explicit_public),
+        Err(FrontendError::DuplicateTableName(TableName::public("orders")))
+    );
+
+    let explicit_non_public = r#"
+[[tables]]
+schema = "billing"
+name = "orders"
+columns = [{ name = "id", type = "int" }]
+
+[[tables]]
+schema = "billing"
+name = "orders"
+columns = [{ name = "id", type = "text" }]
+"#;
+    assert_eq!(
+        parse_schema_toml(explicit_non_public),
+        Err(FrontendError::DuplicateTableName(TableName::qualified("billing", "orders")))
+    );
+}
+
+#[test]
+fn preserves_dotted_and_mixed_case_raw_catalog_identifiers() {
+    let input = r#"
+[[tables]]
+schema = "public"
+name = "a.b"
+columns = [{ name = "x", type = "int" }]
+
+[[tables]]
+schema = "a"
+name = "b"
+columns = [{ name = "y", type = "text" }]
+
+[[tables]]
+schema = "MySchema"
+name = "Orders"
+columns = [{ name = "Id", type = "int" }]
+
+[[tables]]
+schema = "myschema"
+name = "orders"
+columns = [{ name = "id", type = "text" }]
+"#;
+    let spec = parse_schema_toml(input).expect("dotted and mixed-case names are distinct");
+    assert_eq!(spec.catalog().tables.len(), 4);
+    assert!(spec.catalog().table(&TableName::public("a.b")).is_some());
+    assert!(spec.catalog().table(&TableName::qualified("a", "b")).is_some());
+    assert!(spec.catalog().table(&TableName::qualified("MySchema", "Orders")).is_some());
+    assert!(spec.catalog().table(&TableName::qualified("myschema", "orders")).is_some());
+}
+
+#[test]
+fn session_search_path_defaults_and_accepts_custom_empty_duplicate_and_absent_schemas() {
+    let absent = parse_schema_toml(SESSION_TABLES_TOML).expect("default search_path");
+    assert_eq!(absent.session().search_path, vec![SchemaName::public()]);
+
+    let empty_session = parse_schema_toml(&with_session("[session]")).expect("empty [session]");
+    assert_eq!(empty_session.session().search_path, vec![SchemaName::public()]);
+
+    let custom =
+        parse_schema_toml(&with_session("[session]\nsearch_path = [\"analytics\", \"public\"]"))
+            .expect("custom search_path");
+    assert_eq!(
+        custom.session().search_path,
+        vec![SchemaName::new("analytics"), SchemaName::public()]
+    );
+
+    let empty_path = parse_schema_toml(&with_session("[session]\nsearch_path = []"))
+        .expect("empty search_path is valid");
+    assert!(empty_path.session().search_path.is_empty());
+
+    let duplicates_and_absent = parse_schema_toml(&with_session(
+        "[session]\nsearch_path = [\"missing\", \"MySchema\", \"public\", \"public\"]",
+    ))
+    .expect("duplicates and schemas not in catalog are valid");
+    assert_eq!(
+        duplicates_and_absent.session().search_path,
+        vec![
+            SchemaName::new("missing"),
+            SchemaName::new("MySchema"),
+            SchemaName::public(),
+            SchemaName::public(),
+        ]
+    );
+}
+
+#[test]
+fn session_search_path_does_not_affect_omitted_table_or_axiom_schemas() {
+    let input = r#"
+[session]
+search_path = ["analytics"]
+
+[[tables]]
+name = "users"
+columns = [{ name = "id", type = "int" }]
+
+[[tables]]
+name = "orders"
+columns = [{ name = "user_id", type = "int" }]
+
+[[axioms]]
+kind = "unique"
+table = "users"
+columns = ["id"]
+
+[[axioms]]
+kind = "not_null"
+table = "users"
+column = "id"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "orders"
+child_column = "user_id"
+parent_table = "users"
+parent_column = "id"
+"#;
+    let spec = parse_schema_toml(input).expect("omitted schemas stay in public");
+    assert_eq!(spec.session().search_path, vec![SchemaName::new("analytics")]);
+    assert!(spec.catalog().table(&TableName::public("users")).is_some());
+    assert!(spec.catalog().table(&TableName::qualified("analytics", "users")).is_none());
+    assert_eq!(
+        spec.axioms(),
+        &[
+            Axiom::Unique {
+                table: TableName::public("users"),
+                columns: vec![ColumnName::new("id")],
+                nulls_distinct: false,
+            },
+            Axiom::NotNull { table: TableName::public("users"), column: ColumnName::new("id") },
+            Axiom::ForeignKey {
+                child_table: TableName::public("orders"),
+                child_column: ColumnName::new("user_id"),
+                parent_table: TableName::public("users"),
+                parent_column: ColumnName::new("id"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn rejects_empty_and_nul_table_and_schema_names_with_spans() {
+    let cases = [
+        (
+            "[[tables]]\nschema = \"\"\nname = \"orders\"\ncolumns = [{ name = \"id\", type = \"int\" }]",
+            "schema name cannot be empty",
+            "\"\"",
+        ),
+        (
+            "[[tables]]\nname = \"\"\ncolumns = [{ name = \"id\", type = \"int\" }]",
+            "table name cannot be empty",
+            "\"\"",
+        ),
+        (
+            "[[tables]]\nschema = \"pub\\u0000lic\"\nname = \"orders\"\ncolumns = [{ name = \"id\", type = \"int\" }]",
+            "schema name cannot contain a NUL byte",
+            "\"pub\\u0000lic\"",
+        ),
+        (
+            "[[tables]]\nname = \"ord\\u0000ers\"\ncolumns = [{ name = \"id\", type = \"int\" }]",
+            "table name cannot contain a NUL byte",
+            "\"ord\\u0000ers\"",
+        ),
+    ];
+    for (input, expected_fragment, expected_span_text) in cases {
+        let err = parse_schema_toml(input).expect_err("invalid identifier should fail");
+        assert!(err.to_string().contains(expected_fragment), "{err}");
+        assert_eq!(span_text(input, &err), expected_span_text);
+    }
+}
+
+#[test]
+fn rejects_empty_and_nul_axiom_identifiers_with_spans() {
+    let base = "[[tables]]\nname = \"orders\"\ncolumns = [{ name = \"id\", type = \"int\" }]\n";
+    let axiom_cases = [
+        (
+            "[[axioms]]\nkind = \"unique\"\nschema = \"\"\ntable = \"orders\"\ncolumns = [\"id\"]",
+            "schema name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"unique\"\ntable = \"\"\ncolumns = [\"id\"]",
+            "table name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"not_null\"\nschema = \"a\\u0000b\"\ntable = \"orders\"\ncolumn = \"id\"",
+            "schema name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"not_null\"\ntable = \"a\\u0000b\"\ncolumn = \"id\"",
+            "table name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_schema = \"\"\nchild_table = \"orders\"\nchild_column = \"id\"\nparent_table = \"orders\"\nparent_column = \"id\"",
+            "schema name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"id\"\nparent_schema = \"p\\u0000s\"\nparent_table = \"orders\"\nparent_column = \"id\"",
+            "schema name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"\"\nchild_column = \"id\"\nparent_table = \"orders\"\nparent_column = \"id\"",
+            "table name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"id\"\nparent_table = \"p\\u0000t\"\nparent_column = \"id\"",
+            "table name cannot contain a NUL byte",
+        ),
+    ];
+    for (axiom, expected_fragment) in axiom_cases {
+        let input = format!("{base}{axiom}");
+        assert_toml_parse_error_with_span(&input, expected_fragment);
+    }
+}
+
+#[test]
+fn rejects_empty_and_nul_column_names_in_tables_and_axioms_with_spans() {
+    let table_cases = [
+        (
+            "[[tables]]\nname = \"orders\"\ncolumns = [{ name = \"\", type = \"int\" }]",
+            "column name cannot be empty",
+            "\"\"",
+        ),
+        (
+            "[[tables]]\nname = \"orders\"\ncolumns = [{ name = \"id\\u0000x\", type = \"int\" }]",
+            "column name cannot contain a NUL byte",
+            "\"id\\u0000x\"",
+        ),
+    ];
+    for (input, expected_fragment, expected_span_text) in table_cases {
+        let err = parse_schema_toml(input).expect_err("invalid column name should fail");
+        assert!(err.to_string().contains(expected_fragment), "{err}");
+        assert_eq!(span_text(input, &err), expected_span_text);
+    }
+
+    let base = "[[tables]]\nname = \"orders\"\ncolumns = [{ name = \"id\", type = \"int\" }]\n";
+    let axiom_cases = [
+        (
+            "[[axioms]]\nkind = \"unique\"\ntable = \"orders\"\ncolumns = [\"\"]",
+            "column name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"unique\"\ntable = \"orders\"\ncolumns = [\"id\", \"c\\u0000x\"]",
+            "column name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"not_null\"\ntable = \"orders\"\ncolumn = \"\"",
+            "column name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"not_null\"\ntable = \"orders\"\ncolumn = \"c\\u0000x\"",
+            "column name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"\"\nparent_table = \"orders\"\nparent_column = \"id\"",
+            "column name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"c\\u0000k\"\nparent_table = \"orders\"\nparent_column = \"id\"",
+            "column name cannot contain a NUL byte",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"id\"\nparent_table = \"orders\"\nparent_column = \"\"",
+            "column name cannot be empty",
+        ),
+        (
+            "[[axioms]]\nkind = \"foreign_key\"\nchild_table = \"orders\"\nchild_column = \"id\"\nparent_table = \"orders\"\nparent_column = \"p\\u0000k\"",
+            "column name cannot contain a NUL byte",
+        ),
+    ];
+    for (axiom, expected_fragment) in axiom_cases {
+        let input = format!("{base}{axiom}");
+        assert_toml_parse_error_with_span(&input, expected_fragment);
+    }
+}
+
+#[test]
+fn rejects_invalid_search_path_entries_with_spans() {
+    let empty_entry = with_session("[session]\nsearch_path = [\"\"]");
+    let err = parse_schema_toml(&empty_entry).expect_err("empty search_path entry");
+    assert!(err.to_string().contains("search_path schema name cannot be empty"), "{err}");
+    assert_eq!(span_text(&empty_entry, &err), "[\"\"]");
+
+    let nul_entry = with_session("[session]\nsearch_path = [\"public\", \"a\\u0000b\"]");
+    let err = parse_schema_toml(&nul_entry).expect_err("NUL search_path entry");
+    assert!(err.to_string().contains("search_path schema name cannot contain a NUL byte"), "{err}");
+    assert_eq!(span_text(&nul_entry, &err), "[\"public\", \"a\\u0000b\"]");
+
+    let dollar_user = with_session("[session]\nsearch_path = [\"$user\", \"public\"]");
+    let err = parse_schema_toml(&dollar_user).expect_err("$user in search_path");
+    let msg = err.to_string();
+    assert!(msg.contains("$user"), "{msg}");
+    assert!(msg.contains("database role"), "{msg}");
+    assert!(msg.contains("concrete schema names"), "{msg}");
+    assert_eq!(span_text(&dollar_user, &err), "[\"$user\", \"public\"]");
+
+    let non_string = with_session("[session]\nsearch_path = [1]");
+    let err = parse_schema_toml(&non_string).expect_err("non-string search_path entry");
+    assert!(matches!(err, FrontendError::TomlParse { .. }), "{err:?}");
+    assert_eq!(span_text(&non_string, &err), "1");
 }

@@ -11,7 +11,7 @@ mod schema;
 mod span;
 mod temporal;
 
-pub use directives::{QueryDirectives, SpannedLaw, parse_sql_directives};
+pub use directives::{ParsedLaw, QueryDirectives, SpannedLaw, parse_sql_directives};
 pub use error::FrontendError;
 pub use lower::{
     CastType, JoinSide, JoinUsingError, LoweredQuery, MalformedRangeDetail, RangeError, RangeType,
