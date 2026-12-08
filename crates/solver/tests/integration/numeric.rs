@@ -81,7 +81,7 @@ fn row_satisfying(
 }
 
 fn t_rows(cx: &Counterexample) -> &TableInstance {
-    &cx.inputs[&TableName::new("t")]
+    &cx.inputs[&TableName::public("t")]
 }
 
 fn cells_of(table: &TableInstance, column: &str) -> Vec<CellValue> {

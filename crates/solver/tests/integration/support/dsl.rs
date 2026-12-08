@@ -4,8 +4,7 @@ use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
     ColumnRef, Date, Law, Literal, Numeric, NumericTypmod, ProjectionItem, RelationName,
     RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
-    Timestamp, UnaryOp,
-    VerificationBound, VerificationSpec,
+    Timestamp, UnaryOp, VerificationBound, VerificationSpec,
 };
 
 pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
