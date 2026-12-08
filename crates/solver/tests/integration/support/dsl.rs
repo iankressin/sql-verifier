@@ -2,17 +2,43 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
-    ColumnRef, Date, Law, Literal, ProjectionItem, RelationName, RelationalExpression, Row,
-    ScalarExpression, SqlType, TableInstance, TableName, TableSchema, Timestamp, UnaryOp,
-    VerificationBound, VerificationSpec,
+    ColumnRef, Date, Law, Literal, Numeric, NumericTypmod, ProjectionItem, RelationName,
+    RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
+    Timestamp, UnaryOp, VerificationBound, VerificationSpec,
 };
 
 pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable: false }
+    ColumnDef { name: ColumnName::new(name), ty, nullable: false, numeric_typmod: None }
 }
 
 pub(crate) fn null_col(name: &str, ty: SqlType) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable: true }
+    ColumnDef { name: ColumnName::new(name), ty, nullable: true, numeric_typmod: None }
+}
+
+pub(crate) fn numeric_col(name: &str, nullable: bool) -> ColumnDef {
+    ColumnDef { name: ColumnName::new(name), ty: SqlType::Numeric, nullable, numeric_typmod: None }
+}
+
+pub(crate) fn numeric_typmod_col(
+    name: &str,
+    nullable: bool,
+    precision: u16,
+    scale: i16,
+) -> ColumnDef {
+    let typmod = NumericTypmod::new(precision, scale).expect("test typmod must be valid");
+    ColumnDef { numeric_typmod: Some(typmod), ..numeric_col(name, nullable) }
+}
+
+pub(crate) fn numeric(text: &str) -> Numeric {
+    Numeric::parse_output(text).expect("test numeric must be canonical PostgreSQL output")
+}
+
+pub(crate) fn numeric_lit(text: &str) -> ScalarExpression {
+    ScalarExpression::Literal(Literal::Numeric(numeric(text)))
+}
+
+pub(crate) fn numeric_cell(text: &str) -> CellValue {
+    CellValue::Numeric(numeric(text))
 }
 
 pub(crate) fn bound(value: usize) -> VerificationBound {

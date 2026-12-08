@@ -2,14 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
     AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CivilDate, CivilTime, ColumnDef,
-    ColumnName, ColumnRef, Date, IrError, JoinKind, Law, Literal, OutputColumn, OutputSchema,
-    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
-    TableQualifier, TableSchema, Timestamp, TypeContext, UnaryOp, VerificationBound,
-    VerificationSpec, validate_axiom, validate_catalog, validate_law, validate_plan, validate_spec,
+    ColumnName, ColumnRef, Date, Decimal, IrError, JoinKind, Law, Literal, Numeric, NumericTypmod,
+    OutputColumn, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
+    ScalarExpression, SqlType, TableName, TableQualifier, TableSchema, Timestamp, TypeContext,
+    UnaryOp, VerificationBound, VerificationSpec, validate_axiom, validate_catalog, validate_law,
+    validate_plan, validate_spec,
 };
 
 fn col_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
-    ColumnDef { name: ColumnName::new(name), ty, nullable }
+    ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }
 }
 
 fn out_col(qualifier: Option<&str>, name: &str, ty: SqlType, nullable: bool) -> OutputColumn {
@@ -1161,9 +1162,206 @@ fn literal_sql_type_and_nullness_cover_every_variant() {
         (Literal::Date(Date::INFINITY), Some(SqlType::Date), false),
         (Literal::Timestamp(Timestamp::MIN), Some(SqlType::Timestamp), false),
         (Literal::TimestampTz(Timestamp::MAX), Some(SqlType::TimestampTz), false),
+        (Literal::Numeric(Numeric::NaN), Some(SqlType::Numeric), false),
     ];
     for (literal, ty, is_null) in cases {
         assert_eq!(literal.sql_type(), ty, "{literal}");
         assert_eq!(literal.is_null(), is_null, "{literal}");
     }
+}
+
+fn numeric_catalog() -> Catalog {
+    let mut tables = BTreeMap::new();
+    tables.insert(
+        TableName::public("ledger"),
+        TableSchema {
+            columns: vec![
+                col_def("id", SqlType::Int, false),
+                ColumnDef {
+                    name: ColumnName::new("amount"),
+                    ty: SqlType::Numeric,
+                    nullable: false,
+                    numeric_typmod: NumericTypmod::new(10, 2).ok(),
+                },
+                col_def("fee", SqlType::Numeric, true),
+                col_def("note", SqlType::Text, true),
+            ],
+        },
+    );
+    tables.insert(
+        TableName::public("ref_ledger"),
+        TableSchema {
+            columns: vec![ColumnDef {
+                name: ColumnName::new("amount"),
+                ty: SqlType::Numeric,
+                nullable: false,
+                numeric_typmod: NumericTypmod::new(12, 4).ok(),
+            }],
+        },
+    );
+    Catalog { tables }
+}
+
+#[test]
+fn numeric_catalog_typmod_and_foreign_key_validation() {
+    let catalog = numeric_catalog();
+    assert!(validate_catalog(&catalog).is_ok());
+
+    assert!(
+        validate_axiom(
+            &catalog,
+            &Axiom::ForeignKey {
+                child_table: TableName::public("ledger"),
+                child_column: ColumnName::new("amount"),
+                parent_table: TableName::public("ref_ledger"),
+                parent_column: ColumnName::new("amount"),
+            },
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        validate_axiom(
+            &catalog,
+            &Axiom::ForeignKey {
+                child_table: TableName::public("ledger"),
+                child_column: ColumnName::new("id"),
+                parent_table: TableName::public("ref_ledger"),
+                parent_column: ColumnName::new("amount"),
+            },
+        ),
+        Err(IrError::ForeignKeyTypeMismatch { child: SqlType::Int, parent: SqlType::Numeric })
+    );
+
+    let typmod_10_2 = NumericTypmod::new(10, 2).expect("valid typmod");
+    let bad_catalog = Catalog {
+        tables: BTreeMap::from([(
+            TableName::public("bad"),
+            TableSchema {
+                columns: vec![ColumnDef {
+                    name: ColumnName::new("id"),
+                    ty: SqlType::Int,
+                    nullable: false,
+                    numeric_typmod: Some(typmod_10_2),
+                }],
+            },
+        )]),
+    };
+    assert_eq!(
+        validate_catalog(&bad_catalog),
+        Err(IrError::TypmodOnNonNumericColumn { column: ColumnName::new("id"), ty: SqlType::Int })
+    );
+}
+
+#[test]
+fn numeric_promotion_in_arithmetic_negation_and_comparisons() {
+    let catalog = numeric_catalog();
+    let num_lit = ScalarExpression::Literal(Literal::Numeric(Numeric::Finite(
+        Decimal::from_plain_str("1.5").expect("valid"),
+    )));
+    let projection = RelationalExpression::Project {
+        input: Box::new(scan("ledger", None)),
+        items: vec![
+            ProjectionItem {
+                expr: bin(BinaryOp::Add, col_expr(None, "id"), col_expr(None, "amount")),
+                alias: ColumnName::new("int_plus_num"),
+            },
+            ProjectionItem {
+                expr: bin(BinaryOp::Sub, ScalarExpression::Literal(Literal::Null), num_lit.clone()),
+                alias: ColumnName::new("null_minus_num"),
+            },
+            ProjectionItem {
+                expr: ScalarExpression::Unary {
+                    op: UnaryOp::Neg,
+                    expr: Box::new(col_expr(None, "amount")),
+                },
+                alias: ColumnName::new("neg_amount"),
+            },
+            ProjectionItem {
+                expr: bin(BinaryOp::Lt, col_expr(None, "id"), col_expr(None, "amount")),
+                alias: ColumnName::new("int_lt_num"),
+            },
+            ProjectionItem {
+                expr: bin(BinaryOp::Eq, col_expr(None, "amount"), col_expr(None, "id")),
+                alias: ColumnName::new("num_eq_int"),
+            },
+        ],
+    };
+    assert_eq!(
+        validate_plan(&catalog, &projection).map(|schema| schema.columns),
+        Ok(vec![
+            out_col(None, "int_plus_num", SqlType::Numeric, false),
+            out_col(None, "null_minus_num", SqlType::Numeric, true),
+            out_col(None, "neg_amount", SqlType::Numeric, false),
+            out_col(None, "int_lt_num", SqlType::Bool, false),
+            out_col(None, "num_eq_int", SqlType::Bool, false),
+        ])
+    );
+}
+
+#[test]
+fn numeric_rejects_mismatched_arithmetic_and_non_bool_predicate() {
+    let catalog = numeric_catalog();
+    let num_lit = ScalarExpression::Literal(Literal::Numeric(Numeric::Finite(
+        Decimal::from_plain_str("1.5").expect("valid"),
+    )));
+    let bad_arith = RelationalExpression::Project {
+        input: Box::new(scan("ledger", None)),
+        items: vec![ProjectionItem {
+            expr: bin(BinaryOp::Add, col_expr(None, "amount"), col_expr(None, "note")),
+            alias: ColumnName::new("bad"),
+        }],
+    };
+    assert_eq!(
+        validate_plan(&catalog, &bad_arith),
+        Err(IrError::TypeMismatch {
+            expected: SqlType::Numeric,
+            actual: SqlType::Text,
+            context: TypeContext::ArithmeticOperand,
+        })
+    );
+    let bad_pred =
+        RelationalExpression::Filter { input: Box::new(scan("ledger", None)), predicate: num_lit };
+    assert_eq!(
+        validate_plan(&catalog, &bad_pred),
+        Err(IrError::PredicateNotBool { actual: SqlType::Numeric })
+    );
+}
+
+#[test]
+fn numeric_sum_and_preserves_sum_validation() {
+    let catalog = numeric_catalog();
+    let sum_plan = RelationalExpression::Aggregate {
+        input: Box::new(scan("ledger", None)),
+        group_by: vec![],
+        aggregates: vec![AggregateExpression {
+            op: AggOp::Sum(ColumnRef::unqualified(ColumnName::new("amount"))),
+            alias: ColumnName::new("total"),
+        }],
+    };
+    let sum_output = validate_plan(&catalog, &sum_plan).expect("valid numeric sum");
+    assert_eq!(sum_output.columns, vec![out_col(None, "total", SqlType::Numeric, true)]);
+    assert!(
+        validate_law(
+            &catalog,
+            &sum_output,
+            &Law::PreservesSum {
+                input_table: TableName::public("ledger"),
+                input_column: ColumnName::new("amount"),
+                output_column: ColumnName::new("total"),
+            },
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_law(
+            &catalog,
+            &sum_output,
+            &Law::PreservesSum {
+                input_table: TableName::public("ledger"),
+                input_column: ColumnName::new("id"),
+                output_column: ColumnName::new("total"),
+            },
+        )
+        .is_ok()
+    );
 }

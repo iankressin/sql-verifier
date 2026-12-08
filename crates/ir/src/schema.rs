@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::IrError;
 use crate::names::{ColumnName, ColumnRef, TableName, TableQualifier};
+use crate::numeric::NumericTypmod;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum SqlType {
@@ -13,13 +14,14 @@ pub enum SqlType {
     Date,
     Timestamp,
     TimestampTz,
+    Numeric,
 }
 
 impl SqlType {
     #[must_use]
     pub const fn is_orderable(self) -> bool {
         match self {
-            Self::Int | Self::Date | Self::Timestamp | Self::TimestampTz => true,
+            Self::Int | Self::Date | Self::Timestamp | Self::TimestampTz | Self::Numeric => true,
             Self::Bool | Self::Text => false,
         }
     }
@@ -30,6 +32,8 @@ pub struct ColumnDef {
     pub name: ColumnName,
     pub ty: SqlType,
     pub nullable: bool,
+    #[serde(default)]
+    pub numeric_typmod: Option<NumericTypmod>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -163,8 +167,18 @@ mod tests {
 
     #[test]
     fn table_schema_and_catalog_lookups_return_expected_entries() {
-        let id = ColumnDef { name: ColumnName::new("id"), ty: SqlType::Int, nullable: false };
-        let note = ColumnDef { name: ColumnName::new("note"), ty: SqlType::Text, nullable: true };
+        let id = ColumnDef {
+            name: ColumnName::new("id"),
+            ty: SqlType::Int,
+            nullable: false,
+            numeric_typmod: None,
+        };
+        let note = ColumnDef {
+            name: ColumnName::new("note"),
+            ty: SqlType::Text,
+            nullable: true,
+            numeric_typmod: None,
+        };
         let users = TableSchema { columns: vec![id.clone(), note.clone()] };
 
         assert_eq!(users.column(&ColumnName::new("id")), Some(&id));

@@ -69,6 +69,9 @@ pub enum IrError {
 
     #[error("foreign key type mismatch: child is {child}, parent is {parent}")]
     ForeignKeyTypeMismatch { child: SqlType, parent: SqlType },
+
+    #[error("column `{column}` has a numeric typmod but type {ty}")]
+    TypmodOnNonNumericColumn { column: ColumnName, ty: SqlType },
 }
 
 #[cfg(test)]

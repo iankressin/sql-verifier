@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Date, Row, SqlType, TableInstance, TableName,
-    TableSchema, Timestamp, VerificationSpec,
+    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Date, Numeric, NumericTypmod, Row, SqlType,
+    TableInstance, TableName, TableSchema, Timestamp, VerificationSpec,
 };
 
 use super::temporal_pool::{date_pool, timestamp_pool};
@@ -10,6 +10,8 @@ use super::temporal_pool::{date_pool, timestamp_pool};
 const INT_DOMAIN: [i128; 5] = [-2, -1, 0, 1, 2];
 const BOOL_DOMAIN: [bool; 2] = [false, true];
 const TEXT_DOMAIN: [&str; 3] = ["a", "b", "s0"];
+const NUMERIC_DOMAIN: [&str; 10] =
+    ["-2", "-1", "0", "1", "2", "0.5", "-0.5", "1.25", "-0.001", "999999.999999"];
 const NULL_DENOMINATOR: u64 = 4;
 const ATTEMPTS_PER_TARGET: usize = 10;
 
@@ -96,7 +98,7 @@ impl SamplingPlan {
 enum ColumnSource {
     AlwaysNull,
     ForeignKeyPool { values: Vec<CellValue>, nullable: bool },
-    Unconstrained { ty: SqlType, nullable: bool },
+    Unconstrained { ty: SqlType, numeric_typmod: Option<NumericTypmod>, nullable: bool },
 }
 
 #[must_use]
@@ -285,9 +287,14 @@ fn resolve_column_source(
 ) -> Option<ColumnSource> {
     let nullable = column.nullable && !plan.has_not_null_axiom(table, &column.name);
     let Some(targets) = plan.foreign_key_targets(table, &column.name) else {
-        return Some(ColumnSource::Unconstrained { ty: column.ty, nullable });
+        return Some(ColumnSource::Unconstrained {
+            ty: column.ty,
+            numeric_typmod: column.numeric_typmod,
+            nullable,
+        });
     };
-    let pool = intersect_parent_pools(targets, generated);
+    let mut pool = intersect_parent_pools(targets, generated);
+    pool.retain(|value| fits_column(value, column.numeric_typmod));
     if pool.is_empty() {
         return nullable.then_some(ColumnSource::AlwaysNull);
     }
@@ -347,16 +354,36 @@ fn sample_cell(source: &ColumnSource, rng: &mut SplitMix64) -> CellValue {
             }
             rng.choose(values).cloned().unwrap_or(CellValue::Null)
         }
-        ColumnSource::Unconstrained { ty, nullable } => {
+        ColumnSource::Unconstrained { ty, numeric_typmod, nullable } => {
             if *nullable && rng.one_in(NULL_DENOMINATOR) {
                 return CellValue::Null;
             }
-            sample_unconstrained_value(*ty, rng)
+            sample_unconstrained_value(*ty, *numeric_typmod, rng)
         }
     }
 }
 
-fn sample_unconstrained_value(ty: SqlType, rng: &mut SplitMix64) -> CellValue {
+fn fits_column(value: &CellValue, numeric_typmod: Option<NumericTypmod>) -> bool {
+    let (CellValue::Numeric(numeric), Some(typmod)) = (value, numeric_typmod) else {
+        return true;
+    };
+    numeric.apply_typmod(typmod).is_ok_and(|stored| &stored == numeric)
+}
+
+fn numeric_domain(numeric_typmod: Option<NumericTypmod>) -> Vec<CellValue> {
+    NUMERIC_DOMAIN
+        .iter()
+        .filter_map(|text| Numeric::parse_output(text).ok())
+        .map(CellValue::Numeric)
+        .filter(|value| fits_column(value, numeric_typmod))
+        .collect()
+}
+
+fn sample_unconstrained_value(
+    ty: SqlType,
+    numeric_typmod: Option<NumericTypmod>,
+    rng: &mut SplitMix64,
+) -> CellValue {
     match ty {
         SqlType::Int => CellValue::Int(rng.choose(&INT_DOMAIN).copied().unwrap_or(0)),
         SqlType::Bool => CellValue::Bool(rng.choose(&BOOL_DOMAIN).copied().unwrap_or(false)),
@@ -368,6 +395,9 @@ fn sample_unconstrained_value(ty: SqlType, rng: &mut SplitMix64) -> CellValue {
         }
         SqlType::Timestamp => CellValue::Timestamp(sample_timestamp(rng)),
         SqlType::TimestampTz => CellValue::TimestampTz(sample_timestamp(rng)),
+        SqlType::Numeric => {
+            rng.choose(&numeric_domain(numeric_typmod)).cloned().unwrap_or(CellValue::Null)
+        }
     }
 }
 

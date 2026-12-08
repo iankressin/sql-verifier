@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use proptest::prelude::{BoxedStrategy, any};
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
 use sqlws_ir::{
-    BinaryOp, CellValue, Counterexample, JoinKind, Law, LawResult, RelationalExpression, SqlType,
-    TableInstance, TableName, Timestamp, VerificationOutcome,
+    BinaryOp, CellValue, Counterexample, JoinKind, Law, LawResult, OutputSchema,
+    RelationalExpression, SqlType, TableInstance, TableName, Timestamp, VerificationOutcome,
+    validate_plan,
 };
 
 use crate::fuzz::r#gen::{
@@ -14,8 +15,8 @@ use crate::fuzz::r#gen::{
 use crate::fuzz::sample::sample_valid_datasets;
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{
-    DuckDbSession, OracleError, check_schema_and_axioms, duckdb_input_domain, evaluate_law,
-    execute_in_duckdb, verify_counterexample_with,
+    DuckDbSession, OracleError, OutputTypeHints, check_schema_and_axioms, duckdb_input_domain,
+    evaluate_law, execute_in_duckdb, verify_counterexample_with,
 };
 use crate::support::dsl::{
     bin, catalog, inputs, int_lit, not_null_col, proj_item, qcol, row, scan, spec, table_rows,
@@ -118,6 +119,26 @@ fn partition_outcomes(
     (violated, proven)
 }
 
+fn plan_output_schema(case: &FuzzCase) -> OutputSchema {
+    validate_plan(&case.spec.catalog, &case.plan)
+        .unwrap_or_else(|err| panic!("fuzz plan must validate: {err:?}\n{}", case.fmt_context()))
+}
+
+fn assert_output_cells_match_plan_types(case: &FuzzCase, sql: &str, cx: &Counterexample) {
+    let schema = plan_output_schema(case);
+    for row in &cx.output.rows {
+        for (cell, column) in row.cells.iter().zip(&schema.columns) {
+            assert!(
+                cell.matches_type(column.ty),
+                "counterexample cell {cell:?} is not of the plan's {} type for `{}`:\nsql: {sql}\n{}\ncounterexample: {cx:#?}",
+                column.ty,
+                column.name,
+                case.fmt_context(),
+            );
+        }
+    }
+}
+
 fn assert_violated_outcome(
     case: &FuzzCase,
     sql: &str,
@@ -125,6 +146,7 @@ fn assert_violated_outcome(
     cx: &Counterexample,
     session: &mut DuckDbSession,
 ) {
+    assert_output_cells_match_plan_types(case, sql, cx);
     if let Err(err) = verify_counterexample_with(session, sql, &case.spec, law, cx) {
         panic!(
             "counterexample rejected by DuckDB oracle:\nsql: {sql}\n{}\nlaw: {law:#?}\ncounterexample: {cx:#?}\nerror: {err:?}",
@@ -153,8 +175,10 @@ fn assert_proven_batch(
         "dataset #0 must be all-empty:\n{}\ndataset0: {first_dataset:#?}",
         ctx.fmt_context(),
     );
-    let outputs =
-        session.execute_batch(ctx.sql, &ctx.case.spec.catalog, &datasets).unwrap_or_else(|err| {
+    let hints = OutputTypeHints::from_schema(&plan_output_schema(ctx.case));
+    let outputs = session
+        .execute_batch_with_hints(ctx.sql, &ctx.case.spec.catalog, &datasets, &hints)
+        .unwrap_or_else(|err| {
             panic!(
                 "DuckDB failed to execute SQL for proven laws:\n{}\nerror: {err:?}",
                 ctx.fmt_context()

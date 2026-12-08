@@ -6,7 +6,9 @@ use crate::names::{ColumnRef, RelationName, TableName, TableQualifier};
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Catalog, OutputColumn, OutputSchema, SqlType};
 
-use super::{claim_unique_name, lookup_table, require_type, validate_table_columns};
+use super::{
+    claim_unique_name, lookup_table, require_summable, require_type, validate_table_columns,
+};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct Typed {
@@ -181,19 +183,19 @@ fn aggregate_column(
     input: &OutputSchema,
     agg: &AggregateExpression,
 ) -> Result<OutputColumn, IrError> {
-    let nullable = match &agg.op {
-        AggOp::CountStar => false,
+    let (ty, nullable) = match &agg.op {
+        AggOp::CountStar => (SqlType::Int, false),
         AggOp::CountColumn(col_ref) => {
             input.resolve(col_ref)?;
-            false
+            (SqlType::Int, false)
         }
         AggOp::Sum(col_ref) => {
-            require_type(input.resolve(col_ref)?.ty, SqlType::Int, TypeContext::SumArgument)?;
+            let ty = require_summable(input.resolve(col_ref)?.ty, TypeContext::SumArgument)?;
             // SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.
-            true
+            (ty, true)
         }
     };
-    Ok(OutputColumn { qualifier: None, name: agg.alias.clone(), ty: SqlType::Int, nullable })
+    Ok(OutputColumn { qualifier: None, name: agg.alias.clone(), ty, nullable })
 }
 
 fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<(), IrError> {
@@ -204,7 +206,8 @@ fn validate_predicate(schema: &OutputSchema, expr: &ScalarExpression) -> Result<
             | SqlType::Text
             | SqlType::Date
             | SqlType::Timestamp
-            | SqlType::TimestampTz),
+            | SqlType::TimestampTz
+            | SqlType::Numeric),
         ) => Err(IrError::PredicateNotBool { actual }),
     }
 }
@@ -237,7 +240,11 @@ const fn typecheck_literal(lit: &Literal) -> Typed {
 fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
     let (ty, context) = match op {
         UnaryOp::Not => (SqlType::Bool, TypeContext::NotOperand),
-        UnaryOp::Neg => (SqlType::Int, TypeContext::UnaryNegationOperand),
+        UnaryOp::Neg => {
+            let ty =
+                if operand.ty == Some(SqlType::Numeric) { SqlType::Numeric } else { SqlType::Int };
+            (ty, TypeContext::UnaryNegationOperand)
+        }
         // SQL IS NULL and IS NOT NULL always evaluate to TRUE or FALSE, never NULL.
         UnaryOp::IsNull | UnaryOp::IsNotNull => return Ok(Typed::known(SqlType::Bool, false)),
     };
@@ -246,6 +253,19 @@ fn typecheck_unary(op: UnaryOp, operand: Typed) -> Result<Typed, IrError> {
 }
 
 fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, IrError> {
+    let nullable = left.nullable || right.nullable;
+    if numeric_promotion(left.ty, right.ty).is_some() {
+        match op {
+            BinaryOp::Eq
+            | BinaryOp::Neq
+            | BinaryOp::Lt
+            | BinaryOp::Lte
+            | BinaryOp::Gt
+            | BinaryOp::Gte => return Ok(Typed::known(SqlType::Bool, nullable)),
+            BinaryOp::Add | BinaryOp::Sub => return Ok(Typed::known(SqlType::Numeric, nullable)),
+            BinaryOp::And | BinaryOp::Or => {}
+        }
+    }
     let (operand_ty, result_ty, context) = match op {
         BinaryOp::Eq | BinaryOp::Neq => (left.ty, SqlType::Bool, TypeContext::EqualityComparison),
         BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => (
@@ -254,7 +274,8 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
             TypeContext::OrderingComparison,
         ),
         BinaryOp::Add | BinaryOp::Sub => {
-            (Some(SqlType::Int), SqlType::Int, TypeContext::ArithmeticOperand)
+            let ty = arithmetic_operand_type(left, right);
+            (Some(ty), ty, TypeContext::ArithmeticOperand)
         }
         BinaryOp::And | BinaryOp::Or => {
             (Some(SqlType::Bool), SqlType::Bool, TypeContext::LogicalOperand)
@@ -263,7 +284,37 @@ fn typecheck_binary(op: BinaryOp, left: Typed, right: Typed) -> Result<Typed, Ir
     require_operand_type(left, operand_ty, context)?;
     require_operand_type(right, operand_ty, context)?;
     // SQL 3-valued logic: a NULL operand can make the result NULL, so nullability propagates.
-    Ok(Typed::known(result_ty, left.nullable || right.nullable))
+    Ok(Typed::known(result_ty, nullable))
+}
+
+const fn is_numeric_compatible(ty: Option<SqlType>) -> bool {
+    match ty {
+        None | Some(SqlType::Int | SqlType::Numeric) => true,
+        Some(
+            SqlType::Bool
+            | SqlType::Text
+            | SqlType::Date
+            | SqlType::Timestamp
+            | SqlType::TimestampTz,
+        ) => false,
+    }
+}
+
+fn numeric_promotion(left: Option<SqlType>, right: Option<SqlType>) -> Option<SqlType> {
+    let has_numeric = left == Some(SqlType::Numeric) || right == Some(SqlType::Numeric);
+    if has_numeric && is_numeric_compatible(left) && is_numeric_compatible(right) {
+        Some(SqlType::Numeric)
+    } else {
+        None
+    }
+}
+
+fn arithmetic_operand_type(left: Typed, right: Typed) -> SqlType {
+    if left.ty == Some(SqlType::Numeric) || right.ty == Some(SqlType::Numeric) {
+        SqlType::Numeric
+    } else {
+        SqlType::Int
+    }
 }
 
 fn ordering_operand_type(left: Typed, right: Typed) -> SqlType {

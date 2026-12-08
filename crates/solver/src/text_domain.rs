@@ -93,7 +93,8 @@ fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) 
             | Literal::Bool(_)
             | Literal::Date(_)
             | Literal::Timestamp(_)
-            | Literal::TimestampTz(_),
+            | Literal::TimestampTz(_)
+            | Literal::Numeric(_),
         ) => {}
         ScalarExpression::Unary { expr, .. } => collect_expr_literals(expr, out),
         ScalarExpression::Binary { left, right, .. } => {

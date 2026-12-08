@@ -10,6 +10,7 @@ use crate::error::{Result, SolverError};
 use crate::scalar::{eval_predicate, eval_scalar, infer_expr_type};
 use crate::sym::{
     SymColMeta, SymInputs, SymInt, SymRow, SymTable, SymVal, lookup_table, sum_int_column,
+    sum_numeric_column,
 };
 use crate::text_domain::TextDomain;
 use crate::z3_ops::{try_and, z3_or, z3_sum_ints};
@@ -17,7 +18,17 @@ use crate::z3_ops::{try_and, z3_or, z3_sum_ints};
 enum ResolvedAgg {
     CountStar,
     CountColumn(usize),
-    Sum(usize),
+    SumInt(usize),
+    SumNumeric(usize),
+}
+
+impl ResolvedAgg {
+    const fn sql_type(&self) -> SqlType {
+        match self {
+            Self::CountStar | Self::CountColumn(_) | Self::SumInt(_) => SqlType::Int,
+            Self::SumNumeric(_) => SqlType::Numeric,
+        }
+    }
 }
 
 pub(crate) fn encode_rel(
@@ -185,7 +196,7 @@ pub(crate) fn encode_aggregate(
     let group_indices: Vec<usize> =
         group_by.iter().map(|col_ref| input.resolve(col_ref)).collect::<Result<_>>()?;
     let resolved_aggs = resolve_aggregates(input, aggregates)?;
-    let schema = aggregate_schema(input, &group_indices, aggregates)?;
+    let schema = aggregate_schema(input, &group_indices, aggregates, &resolved_aggs)?;
     let scopes = input.visible_scopes();
     let rows = &input.rows;
     if group_indices.is_empty() {
@@ -227,15 +238,33 @@ fn resolve_aggregates(
         .map(|agg| match &agg.op {
             AggOp::CountStar => Ok(ResolvedAgg::CountStar),
             AggOp::CountColumn(col_ref) => Ok(ResolvedAgg::CountColumn(input.resolve(col_ref)?)),
-            AggOp::Sum(col_ref) => Ok(ResolvedAgg::Sum(input.resolve(col_ref)?)),
+            AggOp::Sum(col_ref) => resolve_sum(input, input.resolve(col_ref)?),
         })
         .collect()
+}
+
+fn resolve_sum(input: &SymTable, col_idx: usize) -> Result<ResolvedAgg> {
+    let meta = input.schema.get(col_idx).ok_or_else(|| {
+        SolverError::invariant(format!("sum column index {col_idx} out of bounds"))
+    })?;
+    match meta.ty {
+        SqlType::Int => Ok(ResolvedAgg::SumInt(col_idx)),
+        SqlType::Numeric => Ok(ResolvedAgg::SumNumeric(col_idx)),
+        ty @ (SqlType::Bool
+        | SqlType::Text
+        | SqlType::Date
+        | SqlType::Timestamp
+        | SqlType::TimestampTz) => {
+            Err(SolverError::invariant(format!("SUM over non-summable {ty} column")))
+        }
+    }
 }
 
 fn aggregate_schema(
     input: &SymTable,
     group_indices: &[usize],
     aggregates: &[AggregateExpression],
+    resolved_aggs: &[ResolvedAgg],
 ) -> Result<Vec<SymColMeta>> {
     let mut schema: Vec<SymColMeta> = group_indices
         .iter()
@@ -245,10 +274,10 @@ fn aggregate_schema(
             })
         })
         .collect::<Result<_>>()?;
-    schema.extend(aggregates.iter().map(|agg| SymColMeta {
+    schema.extend(aggregates.iter().zip(resolved_aggs).map(|(agg, resolved)| SymColMeta {
         qualifier: None,
         name: agg.alias.clone(),
-        ty: SqlType::Int,
+        ty: resolved.sql_type(),
     }));
     Ok(schema)
 }
@@ -292,16 +321,20 @@ fn eval_aggregates(
     aggregates
         .iter()
         .map(|agg| {
-            let sym_int = match *agg {
-                ResolvedAgg::CountStar => count_true(members.iter().cloned().map(Ok))?,
+            Ok(match *agg {
+                ResolvedAgg::CountStar => SymVal::Int(count_true(members.iter().cloned().map(Ok))?),
                 ResolvedAgg::CountColumn(col_idx) => {
-                    count_true(rows.iter().zip(members).map(|(row, member)| {
+                    SymVal::Int(count_true(rows.iter().zip(members).map(|(row, member)| {
                         Ok(Bool::and(&[member, &row.val(col_idx)?.is_null().not()]))
-                    }))?
+                    }))?)
                 }
-                ResolvedAgg::Sum(col_idx) => sum_int_column(rows.iter().zip(members), col_idx)?,
-            };
-            Ok(SymVal::Int(sym_int))
+                ResolvedAgg::SumInt(col_idx) => {
+                    SymVal::Int(sum_int_column(rows.iter().zip(members), col_idx)?)
+                }
+                ResolvedAgg::SumNumeric(col_idx) => {
+                    SymVal::Numeric(sum_numeric_column(rows.iter().zip(members), col_idx)?)
+                }
+            })
         })
         .collect()
 }

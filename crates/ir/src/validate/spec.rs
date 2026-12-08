@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use crate::error::{IrError, TypeContext};
 use crate::law::{Law, VerificationSpec};
 use crate::names::{ColumnName, ColumnRef, TableName};
-use crate::schema::{Axiom, Catalog, ColumnDef, OutputSchema, SqlType};
+use crate::schema::{Axiom, Catalog, ColumnDef, OutputSchema};
 
-use super::{claim_unique_name, lookup_table, require_type, validate_table_columns};
+use super::{claim_unique_name, lookup_table, require_summable, validate_table_columns};
 
 /// # Errors
 /// Returns [`IrError`] if any catalog table defines duplicate column names.
@@ -36,7 +36,7 @@ pub fn validate_axiom(catalog: &Catalog, axiom: &Axiom) -> Result<(), IrError> {
 
 /// # Errors
 /// Returns [`IrError`] if the law references unknown/ambiguous columns, lists empty or duplicate
-/// unique columns, or applies `PreservesSum` to non-`INT` columns.
+/// unique columns, or applies `PreservesSum` to non-summable columns.
 pub fn validate_law(catalog: &Catalog, output: &OutputSchema, law: &Law) -> Result<(), IrError> {
     match law {
         Law::Unique { columns, nulls_distinct: _ } => {
@@ -45,9 +45,10 @@ pub fn validate_law(catalog: &Catalog, output: &OutputSchema, law: &Law) -> Resu
         Law::NotNull { column } => output.resolve_unqualified(column).map(|_| ()),
         Law::PreservesSum { input_table, input_column, output_column } => {
             let input_ty = lookup_column(catalog, input_table, input_column)?.ty;
-            require_type(input_ty, SqlType::Int, TypeContext::PreservesSumInputColumn)?;
+            require_summable(input_ty, TypeContext::PreservesSumInputColumn)?;
             let output_ty = output.resolve_unqualified(output_column)?.ty;
-            require_type(output_ty, SqlType::Int, TypeContext::PreservesSumOutputColumn)
+            require_summable(output_ty, TypeContext::PreservesSumOutputColumn)?;
+            Ok(())
         }
     }
 }

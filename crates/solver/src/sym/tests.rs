@@ -6,18 +6,19 @@ use z3::{Config, SatResult, Solver, with_z3_config};
 
 use crate::error::SolverError;
 use crate::test_support::{
-    assert_invariant_err, civil_date, civil_timestamp, col_meta, col_meta_qualified, date_val,
-    eval_z3_bool, eval_z3_int, int_val, mk_bool, mk_int, sym_row, sym_table, sym_table_with_scopes,
-    text_val, timestamp_val, timestamptz_val,
+    assert_invariant_err, assert_numeric_eq, civil_date, civil_timestamp, col_meta,
+    col_meta_qualified, date_val, eval_z3_bool, eval_z3_int, int_val, mk_bool, mk_int, sym_row,
+    sym_table, sym_table_with_scopes, text_val, timestamp_val, timestamptz_val,
 };
 
-const ALL_TYPES: [SqlType; 6] = [
+const ALL_TYPES: [SqlType; 7] = [
     SqlType::Int,
     SqlType::Bool,
     SqlType::Text,
     SqlType::Date,
     SqlType::Timestamp,
     SqlType::TimestampTz,
+    SqlType::Numeric,
 ];
 
 use super::{SymBool, SymInt, SymVal};
@@ -89,6 +90,10 @@ fn assert_null_of_type(ty: SqlType) {
             assert!(eval_z3_bool(&sym.is_null));
             assert!(!eval_z3_bool(&sym.val));
         }
+        SymVal::Numeric(sym) => {
+            assert!(eval_z3_bool(&sym.is_null));
+            assert_numeric_eq(&sym.val, "0");
+        }
     }
 }
 
@@ -106,9 +111,14 @@ fn orderable_accessor_agrees_with_sql_type_and_int_accessor_stays_int_only() {
     with_z3_config(&Config::new(), || {
         for ty in ALL_TYPES {
             let null = SymVal::null_of_type(ty);
-            assert_eq!(null.as_orderable().is_ok(), ty.is_orderable(), "{ty}");
+            let int_encoded_orderable = ty.is_orderable() && ty != SqlType::Numeric;
+            assert_eq!(null.as_int_orderable().is_ok(), int_encoded_orderable, "{ty}");
             assert_eq!(null.as_int().is_ok(), ty == SqlType::Int, "{ty}");
             assert_eq!(null.as_bool().is_ok(), ty == SqlType::Bool, "{ty}");
+            assert_eq!(null.as_numeric().is_ok(), ty == SqlType::Numeric, "{ty}");
+            assert_eq!(null.is_numeric(), ty == SqlType::Numeric, "{ty}");
+            let promotable = matches!(ty, SqlType::Int | SqlType::Numeric);
+            assert_eq!(null.to_numeric().is_ok(), promotable, "{ty}");
         }
     });
 }

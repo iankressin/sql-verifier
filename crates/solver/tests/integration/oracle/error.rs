@@ -1,4 +1,6 @@
-use sqlws_ir::{Axiom, CellValue, ColumnName, Law, SqlType, TableInstance, TableName};
+use sqlws_ir::{
+    Axiom, CellValue, ColumnName, Law, NumericTypmod, SqlType, TableInstance, TableName,
+};
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum OracleError {
@@ -16,6 +18,15 @@ pub(crate) enum OracleError {
 
     #[error("cell type mismatch in `{table}.{column}`: expected {expected}, actual {actual:?}")]
     CellTypeMismatch { table: TableName, column: ColumnName, expected: SqlType, actual: CellValue },
+
+    #[error("`{table}.{column}` value {value:?} lies outside {typmod} at row {row_index}")]
+    NumericTypmodViolated {
+        table: TableName,
+        column: ColumnName,
+        typmod: NumericTypmod,
+        row_index: usize,
+        value: CellValue,
+    },
 
     #[error("schema NOT NULL violated in `{table}.{column}` at row {row_index}")]
     SchemaNotNullViolated { table: TableName, column: ColumnName, row_index: usize },
@@ -41,11 +52,17 @@ pub(crate) enum OracleError {
     #[error("non-integer value {value:?} in SUM column `{column}`")]
     NonIntegerValueInSum { column: ColumnName, value: CellValue },
 
+    #[error("non-finite value {value:?} in SUM column `{column}`")]
+    NonFiniteNumericInSum { column: ColumnName, value: CellValue },
+
     #[error("integer overflow while evaluating law")]
     IntegerOverflow,
 
     #[error("unsupported DuckDB value: {0}")]
     UnsupportedDuckDbValue(String),
+
+    #[error("{0} has no exact DuckDB DECIMAL column type")]
+    UnsupportedNumericTypmod(NumericTypmod),
 
     #[error("{value:?} has no DuckDB representation")]
     UnrepresentableInDuckDb { value: CellValue },

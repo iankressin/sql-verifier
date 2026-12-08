@@ -24,7 +24,13 @@ fn claim_unique_name(seen: &mut BTreeSet<ColumnName>, name: &ColumnName) -> Resu
 
 fn validate_table_columns(table: &TableSchema) -> Result<(), IrError> {
     let mut seen = BTreeSet::new();
-    table.columns.iter().try_for_each(|col| claim_unique_name(&mut seen, &col.name))
+    table.columns.iter().try_for_each(|col| {
+        claim_unique_name(&mut seen, &col.name)?;
+        if col.numeric_typmod.is_some() && col.ty != SqlType::Numeric {
+            return Err(IrError::TypmodOnNonNumericColumn { column: col.name.clone(), ty: col.ty });
+        }
+        Ok(())
+    })
 }
 
 fn require_type(actual: SqlType, expected: SqlType, context: TypeContext) -> Result<(), IrError> {
@@ -32,4 +38,17 @@ fn require_type(actual: SqlType, expected: SqlType, context: TypeContext) -> Res
         return Ok(());
     }
     Err(IrError::TypeMismatch { expected, actual, context })
+}
+
+fn require_summable(actual: SqlType, context: TypeContext) -> Result<SqlType, IrError> {
+    match actual {
+        SqlType::Int | SqlType::Numeric => Ok(actual),
+        SqlType::Bool
+        | SqlType::Text
+        | SqlType::Date
+        | SqlType::Timestamp
+        | SqlType::TimestampTz => {
+            Err(IrError::TypeMismatch { expected: SqlType::Int, actual, context })
+        }
+    }
 }

@@ -1,13 +1,17 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    CivilDate, CivilTime, ColumnName, Date, SqlType, TableName, TableQualifier, Timestamp,
+    CivilDate, CivilTime, ColumnName, Date, Numeric, SqlType, TableName, TableQualifier, Timestamp,
 };
 use z3::ast::{Bool, Int};
 use z3::{SatResult, Solver};
 
 use crate::error::SolverError;
-use crate::sym::{SymBool, SymColMeta, SymInt, SymRow, SymTable, SymVal};
+use crate::sym::{
+    NumericKind, SymBool, SymColMeta, SymInt, SymNumeric, SymNumericVal, SymRow, SymTable, SymVal,
+    numeric_literal_val,
+};
+use crate::z3_ops::real_zero;
 
 pub(crate) fn eval_z3_bool(ast: &Bool) -> bool {
     let solver = Solver::new();
@@ -70,6 +74,30 @@ pub(crate) fn timestamptz_val(timestamp: Option<Timestamp>) -> SymVal {
     SymVal::TimestampTz(optional_int(timestamp.map(Timestamp::micros)))
 }
 
+pub(crate) fn numeric(text: &str) -> Numeric {
+    Numeric::parse_output(text).expect("canonical numeric text")
+}
+
+pub(crate) fn numeric_sym(text: &str) -> SymNumericVal {
+    numeric_literal_val(&numeric(text)).expect("numeric literal encodes")
+}
+
+pub(crate) fn numeric_val(text: Option<&str>) -> SymVal {
+    SymVal::Numeric(
+        text.map_or_else(SymNumeric::null, |text| SymNumeric::non_null(numeric_sym(text))),
+    )
+}
+
+pub(crate) fn assert_numeric_eq(actual: &SymNumericVal, expected: &str) {
+    let differs = Solver::new();
+    differs.assert(actual.equals(&numeric_sym(expected)).not());
+    assert_eq!(differs.check(), SatResult::Unsat, "numeric value must equal {expected}");
+    let non_canonical = Solver::new();
+    non_canonical.assert(actual.is_kind(NumericKind::Finite).not());
+    non_canonical.assert(actual.finite.eq(real_zero()).not());
+    assert_eq!(non_canonical.check(), SatResult::Unsat, "special values keep finite = 0");
+}
+
 fn optional_int(value: Option<i64>) -> SymInt {
     match value {
         Some(v) => SymInt::non_null(Int::from_i64(v)),
@@ -129,6 +157,8 @@ pub(crate) fn assert_invariant_err<T>(result: &Result<T, SolverError>) {
             | SolverError::ModelEvaluationFailed { .. }
             | SolverError::IntegerParseFailed { .. }
             | SolverError::ValueOutOfDomain { .. }
+            | SolverError::RealParseFailed { .. }
+            | SolverError::NumericKindOutOfDomain { .. }
             | SolverError::SolverUnknown { .. }),
         ) => panic!("expected InternalInvariant, got {other:?}"),
     }

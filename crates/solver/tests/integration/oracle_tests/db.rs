@@ -134,10 +134,11 @@ fn execute_in_duckdb_rejects_type_coercion_duplicate_columns_and_unsupported_val
         "expected DuckDb error for invalid SQL, got {syntax_result:?}",
     );
 
-    let decimal_result = execute_in_duckdb("SELECT 1.5 AS price", &orders_catalog, &empty);
+    let double_result =
+        execute_in_duckdb("SELECT CAST(1.5 AS DOUBLE) AS price", &orders_catalog, &empty);
     assert!(
-        matches!(decimal_result, Err(OracleError::UnsupportedDuckDbValue(_))),
-        "expected UnsupportedDuckDbValue for fractional decimal, got {decimal_result:?}",
+        matches!(double_result, Err(OracleError::UnsupportedDuckDbValue(_))),
+        "expected UnsupportedDuckDbValue for a DOUBLE, got {double_result:?}",
     );
 }
 

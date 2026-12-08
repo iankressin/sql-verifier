@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Law, Row, TableInstance, TableName,
+    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Law, Numeric, Row, TableInstance, TableName,
     TableSchema, VerificationSpec,
 };
 
 use super::error::OracleError;
+use super::numeric::ScaledDecimal;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NullabilityPolicy {
@@ -219,7 +220,30 @@ fn validate_cell(
             row_index,
         });
     }
-    Ok(())
+    validate_numeric_typmod(table, col_def, row_index, cell)
+}
+
+fn validate_numeric_typmod(
+    table: &TableName,
+    col_def: &ColumnDef,
+    row_index: usize,
+    cell: &CellValue,
+) -> Result<(), OracleError> {
+    let (CellValue::Numeric(numeric), Some(typmod)) = (cell, col_def.numeric_typmod) else {
+        return Ok(());
+    };
+    // PostgreSQL stores a numeric(p,s) value rounded to scale s and rejects magnitudes of
+    // 10^(p-s) or more, so a stored cell is a fixed point of that rounding.
+    if numeric.apply_typmod(typmod).is_ok_and(|stored| &stored == numeric) {
+        return Ok(());
+    }
+    Err(OracleError::NumericTypmodViolated {
+        table: table.clone(),
+        column: col_def.name.clone(),
+        typmod,
+        row_index,
+        value: cell.clone(),
+    })
 }
 
 pub(crate) fn evaluate_law(
@@ -325,37 +349,53 @@ fn evaluate_preserves_sum_law(
     let Some(input_instance) = inputs.get(input_table) else {
         return Err(OracleError::MissingInputTableForLaw { table: input_table.clone() });
     };
-    let input_sum = coalesced_int_sum(input_instance, input_column)?;
-    let output_sum = coalesced_int_sum(output, output_column)?;
-    Ok(input_sum == output_sum)
+    let input_sum = coalesced_exact_sum(input_instance, input_column)?;
+    let output_sum = coalesced_exact_sum(output, output_column)?;
+    input_sum.numerically_eq(output_sum).ok_or(OracleError::IntegerOverflow)
 }
 
-fn coalesced_int_sum(instance: &TableInstance, column: &ColumnName) -> Result<i128, OracleError> {
+fn coalesced_exact_sum(
+    instance: &TableInstance,
+    column: &ColumnName,
+) -> Result<ScaledDecimal, OracleError> {
     let Some(col_idx) = instance.column_index(column) else {
         return Err(OracleError::MissingLawColumn { column: column.clone() });
     };
     // SQL SUM ignores NULLs; COALESCE(SUM(col), 0) yields 0 for empty or all-NULL multisets.
-    let mut total: i128 = 0;
+    let mut total = ScaledDecimal::ZERO;
     for row in &instance.rows {
         let Some(cell) = row.cells.get(col_idx) else {
             return Err(OracleError::MissingLawColumn { column: column.clone() });
         };
-        match cell {
-            CellValue::Null => {}
-            CellValue::Int(value) => {
-                total = total.checked_add(*value).ok_or(OracleError::IntegerOverflow)?;
-            }
-            CellValue::Bool(_)
-            | CellValue::Text(_)
-            | CellValue::Date(_)
-            | CellValue::Timestamp(_)
-            | CellValue::TimestampTz(_) => {
-                return Err(OracleError::NonIntegerValueInSum {
-                    column: column.clone(),
-                    value: cell.clone(),
-                });
-            }
-        }
+        let Some(addend) = summable_value(cell, column)? else {
+            continue;
+        };
+        total = total.checked_add(addend).ok_or(OracleError::IntegerOverflow)?;
     }
     Ok(total)
+}
+
+fn summable_value(
+    cell: &CellValue,
+    column: &ColumnName,
+) -> Result<Option<ScaledDecimal>, OracleError> {
+    let non_finite =
+        || OracleError::NonFiniteNumericInSum { column: column.clone(), value: cell.clone() };
+    match cell {
+        CellValue::Null => Ok(None),
+        CellValue::Int(value) => Ok(Some(ScaledDecimal::from_int(*value))),
+        CellValue::Numeric(Numeric::Finite(decimal)) => {
+            ScaledDecimal::from_decimal(decimal).map(Some).ok_or(OracleError::IntegerOverflow)
+        }
+        CellValue::Numeric(Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN) => {
+            Err(non_finite())
+        }
+        CellValue::Bool(_)
+        | CellValue::Text(_)
+        | CellValue::Date(_)
+        | CellValue::Timestamp(_)
+        | CellValue::TimestampTz(_) => {
+            Err(OracleError::NonIntegerValueInSum { column: column.clone(), value: cell.clone() })
+        }
+    }
 }
