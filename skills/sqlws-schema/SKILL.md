@@ -19,11 +19,11 @@ sqlws proves a law for every database that fits `schema.toml`. An axiom the data
    psql "$DATABASE_URL" -X -f "$SKILL_DIR/introspect.sql" -o schema.toml.new
    ```
 
-   With no options it lists every ordinary table on the connection's `search_path`, which is how unqualified names in the user's queries resolve.
+   With no options it lists every ordinary table on the connection's `search_path` and writes that `search_path` into `[session]`.
 
-   - `-v tables='orders,payments'` lists exactly these.
+   - `-v tables='orders,payments'` lists exactly these. Use `schema.table` to pick from multiple schemas, including tables that share a bare name (`-v tables='public.orders,billing.orders'`).
    - `-v include='paid_orders'` lists the default tables plus these.
-   - `-v schemas='app,billing'` replaces the search path. Order matters: when two schemas hold the same table name, the first wins.
+   - `-v schemas='app,billing'` lists every ordinary table across those schemas and sets `[session].search_path = ["app", "billing"]`. Order decides how unqualified table names resolve in queries; tables with the same name in different schemas coexist, and cross-schema foreign keys between listed tables are kept.
 
    Spell names as the catalog does (`\dt`). `schema.table` picks a schema. Views, materialized views, partitions and foreign tables enter only by name, through `tables` or `include`.
 
@@ -39,15 +39,15 @@ sqlws proves a law for every database that fits `schema.toml`. An axiom the data
 4. **Check that sqlws loads the new file.** `sqlws check` needs a query, so write a probe for any table and column in the file, then delete it:
 
    ```bash
-   printf -- '-- @law not_null(order_id)\nSELECT order_id FROM orders;\n' > probe.sql
+   printf -- '-- @law not_null(order_id)\nSELECT order_id FROM public.orders;\n' > probe.sql
    sqlws check --schema schema.toml.new probe.sql
    ```
 
-   Exit 0 or 1 means the schema loaded. Exit 2 with a schema diagnostic means it did not: report the diagnostic. If `sqlws` is missing, `cargo install sqlws`. If the diagnostic names `session`, `date`, `timestamp` or `timestamptz` as unknown, the installed sqlws predates them: `cargo install sqlws` updates it.
+   Exit 0 or 1 means the schema loaded. Exit 2 with a schema diagnostic means it did not: report the diagnostic. If `sqlws` is missing, `cargo install sqlws`. If the diagnostic names `session`, `search_path`, `schema`, `date`, `timestamp` or `timestamptz` as unknown, the installed sqlws predates them: `cargo install sqlws` updates it.
 
 5. **Put it in place.** With no existing `schema.toml`, rename the new file. With one, show the diff and ask before replacing it.
 
-6. **Tell the user what the file leaves out.** The `# Notes` block at the end lists each constraint the database has that the file does not state, and each view or partition it did not list, with the reason. Relay every line in plain words. Those are the places where sqlws will report a counterexample the user believes impossible. The `[session]` lines say where the time zone and date order came from: ask whether the application's sessions use the same.
+6. **Tell the user what the file leaves out.** The `# Notes` block at the end lists each constraint the database has that the file does not state, and each view or partition it did not list, with the reason. Relay every line in plain words. Those are the places where sqlws will report a counterexample the user believes impossible. The `[session]` lines say where the time zone, date order and `search_path` came from: ask whether the application's sessions use the same.
 
 ## Reading the output
 
@@ -55,11 +55,12 @@ sqlws proves a law for every database that fits `schema.toml`. An axiom the data
 | :--- | :--- |
 | `type = "text"` followed by `# uuid` or another type name | sqlws has no such type. It treats the values as opaque: `=`, `<>`, `IS NULL`, `GROUP BY`, `DISTINCT` and `COUNT` match the database. Ordering and arithmetic on the column fail with exit 2. |
 | `type = "date"`, `"timestamp"` or `"timestamptz"` | The column's PostgreSQL type, directly or through a domain. Precision such as `timestamp(3)` is dropped: sqlws allows any microsecond, so a counterexample may show finer fractions than the column stores. Arrays of these, `time` and `interval` stay opaque `text`. |
-| `[session]` | `time_zone` and `date_order` decide how sqlws reads literals such as `'2026-11-01 10:00'` and `'01/02/2026'`, as `TimeZone` and `DateStyle` do in PostgreSQL. The script copies this connection's settings. An application may run with others: ask the user, and change `[session]` to match. |
+| `[session]` | `time_zone` and `date_order` decide how sqlws reads literals such as `'2026-11-01 10:00'` and `'01/02/2026'`, as `TimeZone` and `DateStyle` do in PostgreSQL. `search_path` lists the schemas searched in order for unqualified table names (empty `[]` requires `schema.table`). The script copies this connection's settings (or `-v schemas`). An application may run with others: ask the user, and change `[session]` to match. |
+| `schema` on `[[tables]]` and `[[axioms]]` (`child_schema` / `parent_schema` on `foreign_key`) | Each table and axiom carries its PostgreSQL schema explicitly. Tables sharing a bare name in different schemas coexist in one file, and cross-schema foreign keys are kept whenever both tables are included. |
 | `time_zone` holds a name such as `"America/Sao_Paulo"` | The zone's offset may change, so the script kept the name. It writes `"UTC"` or an offset such as `"-03:00"` only for a zone that never changes. sqlws reads the zone's rules from the IANA time zone database it bundles, so a recent or future change can differ from the server's copy. If `sqlws check` exits 2 calling the name unknown, ask the user which offset or zone to write instead. |
 | `nulls_distinct = true` on a `unique` axiom | A plain PostgreSQL `UNIQUE` lets many `NULL`s coexist. sqlws assumes the opposite unless told. |
 | A key you expected is absent | Read the Notes block. Partial and expression indexes, multi-column foreign keys, `NOT VALID` and `NOT ENFORCED` constraints, keys on a table with inheritance children, and foreign keys between columns of different sqlws types, such as `date` to `timestamp`, are not written. |
-| Mixed-case names | Kept exactly. Queries and laws must quote them: `FROM "AuditLog"`, `unique("Id")`. |
+| Mixed-case names | Kept exactly. Queries and laws must quote them: `FROM public."AuditLog"`, `unique("Id")`. |
 
 ## Keep the file as weak as the database
 
@@ -69,6 +70,6 @@ If the user knows an invariant the database does not enforce and wants sqlws to 
 
 ## Limits
 
-PostgreSQL only, tested on 14, 16 and 18. `CHECK` constraints have no sqlws axiom. A table name that contains a dot or a comma cannot be passed in `tables` or `include`.
+PostgreSQL only, tested on 14, 16 and 18. `CHECK` constraints have no sqlws axiom. A table or schema name containing a comma cannot be passed in `schemas`, `tables` or `include`, nor can a dotted schema name in `schema.table` (or an unqualified dotted table name) in `tables` or `include`.
 
-After changing `introspect.sql`, run `bash tests/run.sh` (needs Docker): it loads a database of traps and checks sqlws verdicts against real rows. While the installed sqlws predates `[session]` and the date and time types, run `SQLWS_TEMPORAL=0 bash tests/run.sh`: it skips the `temporal-*` cases and gives sqlws a copy of each file with those columns as `text` and no `[session]`.
+After changing `introspect.sql`, run `bash tests/run.sh` (needs Docker): it loads a database of traps and checks sqlws verdicts against real rows.
