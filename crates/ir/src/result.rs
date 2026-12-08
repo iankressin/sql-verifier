@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::claim::ClaimLabel;
 use crate::law::{Law, VerificationBound};
 use crate::names::{ColumnName, TableName};
 use crate::numeric::Numeric;
@@ -93,6 +94,24 @@ pub enum VerificationOutcome {
 pub struct LawResult {
     pub law: Law,
     pub outcome: VerificationOutcome,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct ClaimResult {
+    pub label: ClaimLabel,
+    pub outcome: Outcome,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum Outcome {
+    Proven { bound: VerificationBound, uses: Vec<ClaimLabel> },
+    Violated { counterexample: Counterexample, witness: Witness },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct Witness {
+    pub probe: usize,
+    pub row: Row,
 }
 
 #[cfg(test)]

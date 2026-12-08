@@ -72,6 +72,9 @@ pub enum IrError {
 
     #[error("column `{column}` has a numeric typmod but type {ty}")]
     TypmodOnNonNumericColumn { column: ColumnName, ty: SqlType },
+
+    #[error("claim `{claim}` has no probes")]
+    ClaimWithoutProbes { claim: String },
 }
 
 #[cfg(test)]

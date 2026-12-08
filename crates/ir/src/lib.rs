@@ -3,6 +3,7 @@
 //!
 //! This crate has no knowledge of SQL text, TOML, Z3, or terminal rendering.
 
+pub mod claim;
 pub mod display;
 pub mod error;
 pub mod expression;
@@ -15,15 +16,23 @@ pub mod schema;
 pub mod temporal;
 pub mod validate;
 
+pub use claim::{Claim, ClaimLabel, Message, Piece, Probe};
 pub use error::{IrError, TypeContext};
 pub use expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
 pub use law::{Law, VerificationBound, VerificationSpec};
-pub use names::{ColumnName, ColumnRef, RelationName, SchemaName, TableName, TableQualifier};
+pub use names::{
+    ColumnName, ColumnRef, LawName, RelationName, SchemaName, TableName, TableQualifier,
+};
 pub use numeric::{
     Decimal, Numeric, NumericFieldOverflow, NumericParseError, NumericTypmod, NumericTypmodError,
 };
 pub use relational::{JoinKind, ProjectionItem, RelationalExpression};
-pub use result::{CellValue, Counterexample, LawResult, Row, TableInstance, VerificationOutcome};
+pub use result::{
+    CellValue, ClaimResult, Counterexample, LawResult, Outcome, Row, TableInstance,
+    VerificationOutcome, Witness,
+};
 pub use schema::{Axiom, Catalog, ColumnDef, OutputColumn, OutputSchema, SqlType, TableSchema};
 pub use temporal::{CivilDate, CivilTime, Date, Timestamp, TimestampTzDisplay};
-pub use validate::{validate_axiom, validate_catalog, validate_law, validate_plan, validate_spec};
+pub use validate::{
+    validate_axiom, validate_catalog, validate_claim, validate_law, validate_plan, validate_spec,
+};
