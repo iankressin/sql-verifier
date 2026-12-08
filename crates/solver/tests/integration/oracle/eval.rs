@@ -133,7 +133,7 @@ impl<'a> AxiomContext<'a> {
         outcome.map_err(|failure| match failure {
             AxiomFailure::UnknownTable(table) => OracleError::UnknownInputTable(table),
             AxiomFailure::Violated(detail) => {
-                OracleError::AxiomViolated { axiom: axiom.clone(), detail }
+                OracleError::AxiomViolated { axiom: Box::new(axiom.clone()), detail }
             }
         })
     }

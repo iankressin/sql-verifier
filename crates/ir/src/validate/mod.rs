@@ -12,7 +12,7 @@ pub use plan::validate_plan;
 pub use spec::{validate_axiom, validate_catalog, validate_law, validate_spec};
 
 fn lookup_table<'a>(catalog: &'a Catalog, table: &TableName) -> Result<&'a TableSchema, IrError> {
-    catalog.table(table).ok_or_else(|| IrError::UnknownTable(table.clone()))
+    catalog.table(table).ok_or_else(|| IrError::UnknownTable(table.qualifier()))
 }
 
 fn claim_unique_name(seen: &mut BTreeSet<ColumnName>, name: &ColumnName) -> Result<(), IrError> {

@@ -1,5 +1,5 @@
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, ColumnName, IrError, JoinKind, Literal,
+    AggOp, BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, IrError, JoinKind, Literal,
     RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, UnaryOp,
     VerificationBound, VerificationOutcome,
 };
@@ -8,8 +8,8 @@ use sqlws_solver::{SolverError, dump_smt2, verify};
 use crate::support::assert::{assert_proven, assert_smt2_snapshot, expect_violated_oracle_ok};
 use crate::support::dsl::{
     agg_item, bin, bound, catalog, cell, fk_axiom, int_lit, not_null_axiom, not_null_col,
-    not_null_law, null_col, preserves_sum_law, proj_item, qcol, qref, rename, scan, spec,
-    table_schema, ucol, unary, unique_axiom, unique_law, uref,
+    not_null_law, null_col, preserves_sum_law, proj_item, qcol, rename, scan, spec, table_schema,
+    ucol, unary, unique_axiom, unique_law, uref,
 };
 
 const LEFT_JOIN_ORDERS_PAYMENTS_SQL: &str = concat!(
@@ -126,8 +126,8 @@ fn left_join_fan_out_breaks_unique_order_id() {
     );
 
     let cx = expect_violated_oracle_ok(&plan, &test_spec, &law, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
-    let orders = &cx.inputs[&TableName::new("orders")];
-    let payments = &cx.inputs[&TableName::new("payments")];
+    let orders = &cx.inputs[&TableName::public("orders")];
+    let payments = &cx.inputs[&TableName::public("payments")];
     assert!(!orders.rows.is_empty() && orders.rows.len() <= 2);
     assert_eq!(payments.rows.len(), 2);
     let shared_order_id = cell(payments, 0, "order_id");
@@ -164,8 +164,8 @@ fn left_join_unmatched_right_column_breaks_not_null() {
     );
 
     let cx = expect_violated_oracle_ok(&plan, &test_spec, &law, LEFT_JOIN_ORDERS_PAYMENTS_SQL);
-    assert_eq!(cx.inputs[&TableName::new("orders")].rows.len(), 1);
-    assert!(cx.inputs[&TableName::new("payments")].rows.is_empty());
+    assert_eq!(cx.inputs[&TableName::public("orders")].rows.len(), 1);
+    assert!(cx.inputs[&TableName::public("payments")].rows.is_empty());
     assert_eq!(cx.output.rows.len(), 1);
     assert_eq!(cell(&cx.output, 0, "payment_id"), &CellValue::Null);
 }
@@ -347,7 +347,7 @@ fn self_join_resolves_qualified_columns_without_collision() {
         3,
     );
     let cx = expect_violated_oracle_ok(&plan, &spec_not_null, &law_not_null, SELF_JOIN_ORDERS_SQL);
-    assert_eq!(cx.inputs[&TableName::new("orders")].rows.len(), 1);
+    assert_eq!(cx.inputs[&TableName::public("orders")].rows.len(), 1);
 
     let law_unique = unique_law(&["order_id"], false);
     let spec_no_unique = spec(orders_cat, Vec::new(), vec![law_unique.clone()], 3);
@@ -483,12 +483,12 @@ fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
     let bad_plan = scan("nonexistent", None);
     assert_eq!(
         dump_smt2(&bad_plan, &valid_spec, &valid_law, bound(2)),
-        Err(SolverError::Ir(IrError::UnknownTable(TableName::new("nonexistent")))),
+        Err(SolverError::Ir(IrError::UnknownTable(TableName::public("nonexistent").qualifier()))),
     );
 
     let mut dup_catalog = orders_payments_catalog();
     dup_catalog.tables.insert(
-        TableName::new("extra"),
+        TableName::public("extra"),
         TableSchema {
             columns: vec![not_null_col("x", SqlType::Int), not_null_col("x", SqlType::Int)],
         },
@@ -503,7 +503,10 @@ fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
         spec(orders_payments_catalog(), vec![not_null_axiom("orders", "ghost")], Vec::new(), 2);
     assert_eq!(
         dump_smt2(&plan, &bad_axiom_spec, &valid_law, bound(2)),
-        Err(SolverError::Ir(IrError::UnknownColumn(qref("orders", "ghost")))),
+        Err(SolverError::Ir(IrError::UnknownColumn(ColumnRef::qualified(
+            TableName::public("orders"),
+            ColumnName::new("ghost"),
+        )))),
     );
 }
 
@@ -663,7 +666,7 @@ fn renamed_ungrouped_sum_is_null_on_empty_input_but_preserves_sum() {
     let not_null_spec =
         spec(orders_customer_amount_catalog(), Vec::new(), vec![not_null.clone()], 2);
     let cx = expect_violated_oracle_ok(&plan, &not_null_spec, &not_null, sql);
-    assert!(cx.inputs[&TableName::new("orders")].rows.is_empty());
+    assert!(cx.inputs[&TableName::public("orders")].rows.is_empty());
     assert_eq!(cell(&cx.output, 0, "total"), &CellValue::Null);
 
     let preserves = preserves_sum_law("orders", "amount", "total");

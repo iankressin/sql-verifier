@@ -62,7 +62,7 @@ fn parses_all_three_laws_nulls_distinct_options_and_bound() {
         (Law::NotNull { column: ColumnName::new("id") }, "@law not_null(id)"),
         (
             Law::PreservesSum {
-                input_table: TableName::new("orders"),
+                input_table: TableName::public("orders"),
                 input_column: ColumnName::new("amount"),
                 output_column: ColumnName::new("total_amount"),
             },
@@ -159,7 +159,7 @@ fn folds_unquoted_identifiers_and_unescapes_quoted_identifiers() {
             },
             Law::NotNull { column: ColumnName::new("customer_name") },
             Law::PreservesSum {
-                input_table: TableName::new("orders"),
+                input_table: TableName::public("orders"),
                 input_column: ColumnName::new("Line\"Amt"),
                 output_column: ColumnName::new("Total\"Amt"),
             },
@@ -282,7 +282,7 @@ fn parses_quoted_identifiers_containing_delimiters_in_laws() {
         vec![
             Law::NotNull { column: ColumnName::new("a.b->c") },
             Law::PreservesSum {
-                input_table: TableName::new("my.tbl"),
+                input_table: TableName::public("my.tbl"),
                 input_column: ColumnName::new("a->b"),
                 output_column: ColumnName::new("out.col"),
             },

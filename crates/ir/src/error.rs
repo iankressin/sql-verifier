@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::names::{ColumnName, ColumnRef, TableName};
+use crate::names::{ColumnName, ColumnRef, RelationName, TableQualifier};
 use crate::schema::SqlType;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -35,10 +35,13 @@ impl fmt::Display for TypeContext {
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum IrError {
     #[error("unknown table `{0}`")]
-    UnknownTable(TableName),
+    UnknownTable(TableQualifier),
 
     #[error("duplicate table scope `{0}`")]
-    DuplicateTableScope(TableName),
+    DuplicateTableScope(TableQualifier),
+
+    #[error("ambiguous table reference `{0}`")]
+    AmbiguousTable(RelationName),
 
     #[error("unknown column `{0}`")]
     UnknownColumn(ColumnRef),

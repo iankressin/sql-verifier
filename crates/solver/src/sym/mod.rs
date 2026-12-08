@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use sqlws_ir::{ColumnName, ColumnRef, SqlType, TableName};
+use sqlws_ir::{ColumnName, ColumnRef, SqlType, TableName, TableQualifier};
 use z3::ast::{Bool, Int};
 
 use crate::error::{Result, SolverError};
@@ -207,7 +207,7 @@ impl SymVal {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SymColMeta {
-    pub(crate) qualifier: Option<TableName>,
+    pub(crate) qualifier: Option<TableQualifier>,
     pub(crate) name: ColumnName,
     pub(crate) ty: SqlType,
 }
@@ -232,12 +232,17 @@ impl SymRow {
 #[derive(Clone, Debug)]
 pub(crate) struct SymTable {
     pub(crate) schema: Vec<SymColMeta>,
+    pub(crate) scopes: BTreeSet<TableQualifier>,
     pub(crate) rows: Vec<SymRow>,
 }
 
 impl SymTable {
+    pub(crate) fn visible_scopes(&self) -> BTreeSet<TableQualifier> {
+        visible_scopes(&self.schema, &self.scopes)
+    }
+
     pub(crate) fn resolve(&self, col_ref: &ColumnRef) -> Result<usize> {
-        resolve_in_schema(&self.schema, col_ref)
+        resolve_in_schema(&self.schema, &self.scopes, col_ref)
     }
 
     pub(crate) fn resolve_column(&self, name: &ColumnName) -> Result<usize> {
@@ -254,7 +259,35 @@ impl SymTable {
     }
 }
 
-pub(crate) fn resolve_in_schema(schema: &[SymColMeta], col_ref: &ColumnRef) -> Result<usize> {
+pub(crate) fn visible_scopes(
+    schema: &[SymColMeta],
+    scopes: &BTreeSet<TableQualifier>,
+) -> BTreeSet<TableQualifier> {
+    let mut visible = scopes.clone();
+    visible.extend(schema.iter().filter_map(|meta| meta.qualifier.clone()));
+    visible
+}
+
+pub(crate) fn resolve_in_schema(
+    schema: &[SymColMeta],
+    scopes: &BTreeSet<TableQualifier>,
+    col_ref: &ColumnRef,
+) -> Result<usize> {
+    if let Some(table) = &col_ref.table {
+        // PostgreSQL resolves a qualified table reference before looking up the column name,
+        // so `orders.only_s1` is ambiguous whenever both `s1.orders` and `s2.orders` are in scope.
+        let visible = visible_scopes(schema, scopes);
+        let mut matching_scopes = visible.iter().filter(|scope| table.matches_scope(scope));
+        let Some(first_scope) = matching_scopes.next() else {
+            return Err(SolverError::invariant(format!("unknown column `{col_ref}`")));
+        };
+        if matching_scopes.any(|scope| scope != first_scope) {
+            return Err(SolverError::invariant(format!(
+                "ambiguous table reference `{}`",
+                table.name()
+            )));
+        }
+    }
     let mut matches = schema
         .iter()
         .enumerate()

@@ -107,13 +107,13 @@ fn collect_expr_literals(scalar: &ScalarExpression, out: &mut BTreeSet<String>) 
 mod tests {
     use sqlws_ir::{
         AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, JoinKind, Literal,
-        ProjectionItem, RelationalExpression, ScalarExpression, TableName, UnaryOp,
+        ProjectionItem, RelationName, RelationalExpression, ScalarExpression, TableName, UnaryOp,
     };
 
     use super::TextDomain;
 
     fn scan(table: &str) -> RelationalExpression {
-        RelationalExpression::Scan { table: TableName::new(table), alias: None }
+        RelationalExpression::Scan { table: TableName::public(table), alias: None }
     }
 
     fn col(name: &str) -> ScalarExpression {
@@ -159,7 +159,7 @@ mod tests {
         };
         let renamed_right = RelationalExpression::Rename {
             input: Box::new(filtered_right),
-            alias: TableName::new("vip"),
+            alias: RelationName::new("vip"),
         };
         let joined = RelationalExpression::Join {
             kind: JoinKind::Left,

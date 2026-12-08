@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
 use crate::law::Law;
-use crate::names::{ColumnName, ColumnRef, TableName};
+use crate::names::{ColumnName, ColumnRef, TableName, write_sql_ident};
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Axiom, SqlType};
 
@@ -235,7 +235,8 @@ fn write_node(
     write!(f, "{:indent$}", "", indent = depth * 2)?;
     match expr {
         RelationalExpression::Scan { table, alias: Some(alias) } => {
-            write!(f, "Scan {table} AS {alias}")
+            write!(f, "Scan {table} AS ")?;
+            write_sql_ident(alias.as_str(), f)
         }
         RelationalExpression::Scan { table, alias: None } => write!(f, "Scan {table}"),
         RelationalExpression::Filter { input, predicate } => {
@@ -264,7 +265,9 @@ fn write_node(
             write_node(input, f, depth + 1)
         }
         RelationalExpression::Rename { input, alias } => {
-            writeln!(f, "Rename AS {alias}")?;
+            f.write_str("Rename AS ")?;
+            write_sql_ident(alias.as_str(), f)?;
+            writeln!(f)?;
             write_node(input, f, depth + 1)
         }
     }
@@ -276,7 +279,7 @@ mod tests {
         AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp,
     };
     use crate::law::Law;
-    use crate::names::{ColumnName, ColumnRef, TableName};
+    use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
     use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
     use crate::schema::{Axiom, SqlType};
     use crate::temporal::{CivilDate, CivilTime, Date, Timestamp};
@@ -286,7 +289,7 @@ mod tests {
     }
 
     fn qref(table: &str, column: &str) -> ColumnRef {
-        ColumnRef::qualified(TableName::new(table), ColumnName::new(column))
+        ColumnRef::qualified(RelationName::new(table), ColumnName::new(column))
     }
 
     fn col(name: &str) -> ScalarExpression {
@@ -315,8 +318,8 @@ mod tests {
 
     fn scan(table: &str, alias: Option<&str>) -> RelationalExpression {
         RelationalExpression::Scan {
-            table: TableName::new(table),
-            alias: alias.map(TableName::new),
+            table: TableName::public(table),
+            alias: alias.map(RelationName::new),
         }
     }
 
@@ -342,8 +345,8 @@ mod tests {
             "Project [o.order_id AS order_id, total AS total]",
             "  Aggregate [group_by: o.order_id; aggs: SUM(p.amount) AS total]",
             "    Join [LEFT ON o.order_id = p.order_id]",
-            "      Scan orders AS o",
-            "      Scan payments AS p",
+            "      Scan public.orders AS o",
+            "      Scan public.payments AS p",
         ]
         .join("\n");
 
@@ -354,14 +357,14 @@ mod tests {
     fn formats_rename_above_its_input() {
         let rename = RelationalExpression::Rename {
             input: Box::new(scan("orders", None)),
-            alias: TableName::new("recent"),
+            alias: RelationName::new("recent"),
         };
-        assert_eq!(rename.to_string(), "Rename AS recent\n  Scan orders");
+        assert_eq!(rename.to_string(), "Rename AS recent\n  Scan public.orders");
     }
 
     #[test]
     fn formats_filter_distinct_inner_join_and_unaliased_scan() {
-        assert_eq!(scan("orders", None).to_string(), "Scan orders");
+        assert_eq!(scan("orders", None).to_string(), "Scan public.orders");
 
         let filter = RelationalExpression::Filter {
             input: Box::new(scan("orders", None)),
@@ -371,10 +374,10 @@ mod tests {
                 ScalarExpression::Literal(Literal::Int(0)),
             ),
         };
-        assert_eq!(filter.to_string(), "Filter [amount > 0]\n  Scan orders");
+        assert_eq!(filter.to_string(), "Filter [amount > 0]\n  Scan public.orders");
 
         let distinct = RelationalExpression::Distinct { input: Box::new(scan("orders", None)) };
-        assert_eq!(distinct.to_string(), "Distinct\n  Scan orders");
+        assert_eq!(distinct.to_string(), "Distinct\n  Scan public.orders");
 
         let inner_join = RelationalExpression::Join {
             kind: JoinKind::Inner,
@@ -384,7 +387,7 @@ mod tests {
         };
         assert_eq!(
             inner_join.to_string(),
-            "Join [INNER ON o.id = p.order_id]\n  Scan orders AS o\n  Scan payments AS p"
+            "Join [INNER ON o.id = p.order_id]\n  Scan public.orders AS o\n  Scan public.payments AS p"
         );
     }
 
@@ -400,7 +403,7 @@ mod tests {
         };
         assert_eq!(
             aggs_only.to_string(),
-            "Aggregate [aggs: COUNT(*) AS n, COUNT(id) AS non_null_n]\n  Scan orders"
+            "Aggregate [aggs: COUNT(*) AS n, COUNT(id) AS non_null_n]\n  Scan public.orders"
         );
 
         let group_only = RelationalExpression::Aggregate {
@@ -410,7 +413,7 @@ mod tests {
         };
         assert_eq!(
             group_only.to_string(),
-            "Aggregate [group_by: o.customer_id, o.status]\n  Scan orders AS o"
+            "Aggregate [group_by: o.customer_id, o.status]\n  Scan public.orders AS o"
         );
 
         let empty = RelationalExpression::Aggregate {
@@ -418,7 +421,7 @@ mod tests {
             group_by: Vec::new(),
             aggregates: Vec::new(),
         };
-        assert_eq!(empty.to_string(), "Aggregate []\n  Scan orders");
+        assert_eq!(empty.to_string(), "Aggregate []\n  Scan public.orders");
     }
 
     #[test]
@@ -542,39 +545,47 @@ mod tests {
         assert_eq!(not_null.to_string(), "not_null(total)");
 
         let preserves_sum = Law::PreservesSum {
-            input_table: TableName::new("orders"),
+            input_table: TableName::qualified("analytics", "orders"),
             input_column: ColumnName::new("amount"),
             output_column: ColumnName::new("total_amount"),
         };
-        assert_eq!(preserves_sum.to_string(), "preserves_sum(orders.amount -> total_amount)");
+        assert_eq!(
+            preserves_sum.to_string(),
+            "preserves_sum(analytics.orders.amount -> total_amount)"
+        );
     }
 
     #[test]
     fn formats_all_axiom_variants() {
         let unique = Axiom::Unique {
-            table: TableName::new("users"),
+            table: TableName::public("users"),
             columns: vec![ColumnName::new("tenant_id"), ColumnName::new("email")],
             nulls_distinct: false,
         };
-        assert_eq!(unique.to_string(), "unique(users.tenant_id, users.email)");
+        assert_eq!(unique.to_string(), "unique(public.users.tenant_id, public.users.email)");
 
         let unique_nulls_distinct = Axiom::Unique {
-            table: TableName::new("users"),
+            table: TableName::public("users"),
             columns: vec![ColumnName::new("email")],
             nulls_distinct: true,
         };
-        assert_eq!(unique_nulls_distinct.to_string(), "unique(users.email, nulls_distinct = true)");
+        assert_eq!(
+            unique_nulls_distinct.to_string(),
+            "unique(public.users.email, nulls_distinct = true)"
+        );
 
-        let not_null =
-            Axiom::NotNull { table: TableName::new("orders"), column: ColumnName::new("amount") };
-        assert_eq!(not_null.to_string(), "not_null(orders.amount)");
+        let not_null = Axiom::NotNull {
+            table: TableName::public("orders"),
+            column: ColumnName::new("amount"),
+        };
+        assert_eq!(not_null.to_string(), "not_null(public.orders.amount)");
 
         let fk = Axiom::ForeignKey {
-            child_table: TableName::new("orders"),
-            child_column: ColumnName::new("customer_id"),
-            parent_table: TableName::new("customers"),
+            child_table: TableName::qualified("billing", "invoices"),
+            child_column: ColumnName::new("order_id"),
+            parent_table: TableName::public("orders"),
             parent_column: ColumnName::new("id"),
         };
-        assert_eq!(fk.to_string(), "foreign_key(orders.customer_id -> customers.id)");
+        assert_eq!(fk.to_string(), "foreign_key(billing.invoices.order_id -> public.orders.id)");
     }
 }

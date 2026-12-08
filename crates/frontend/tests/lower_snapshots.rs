@@ -6,7 +6,8 @@ use sqlws_frontend::{
 };
 use sqlws_ir::{
     AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, Law, OutputColumn,
-    ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName, VerificationBound,
+    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
+    TableQualifier, VerificationBound,
 };
 
 const SAMPLE_SCHEMA_TOML: &str = r#"
@@ -339,7 +340,7 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
             Law::Unique { columns: vec![ColumnName::new("order_id")], nulls_distinct: false },
             Law::NotNull { column: ColumnName::new("order_id") },
             Law::PreservesSum {
-                input_table: TableName::new("orders"),
+                input_table: TableName::public("orders"),
                 input_column: ColumnName::new("amount"),
                 output_column: ColumnName::new("total_amount"),
             },
@@ -365,7 +366,7 @@ fn parenthesized_aliased_aggregate_uses_explicit_item_alias() {
     let lowered = lower_ok("SELECT (SUM(amount)) AS total FROM orders");
     assert_eq!(
         format!("{}", lowered.plan),
-        "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    Scan orders"
+        "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    Scan public.orders"
     );
     assert_eq!(schema_summary(&lowered.output_schema.columns), vec![("total", SqlType::Int, true)]);
 }
@@ -529,7 +530,10 @@ fn rejects_out_of_scope_and_duplicate_cte_names() {
     let duplicate = "WITH r AS (SELECT order_id FROM orders), r AS (SELECT order_id FROM ghost) \
                      SELECT order_id FROM r";
     let (source, span) = lower_ir_err(duplicate);
-    assert_eq!(source, IrError::DuplicateTableScope(TableName::new("r")));
+    assert_eq!(
+        source,
+        IrError::DuplicateTableScope(TableQualifier::unqualified(RelationName::new("r")))
+    );
     assert_eq!(Some(span.offset), duplicate.find("r AS (SELECT order_id FROM ghost"));
 
     let unknown_tables = [
@@ -546,7 +550,11 @@ fn rejects_out_of_scope_and_duplicate_cte_names() {
         ),
     ];
     for (table, sql) in unknown_tables {
-        assert_eq!(lower_ir_err(sql).0, IrError::UnknownTable(TableName::new(table)), "{sql}");
+        assert_eq!(
+            lower_ir_err(sql).0,
+            IrError::UnknownTable(TableName::public(table).qualifier()),
+            "{sql}"
+        );
     }
 }
 
@@ -781,7 +789,7 @@ fn lowers_identifier_casing_group_by_without_aggs_and_alias_collision() {
     let grouped_only = lower_ok("SELECT customer_id FROM orders GROUP BY customer_id");
     assert_eq!(
         format!("{}", grouped_only.plan),
-        "Project [customer_id AS customer_id]\n  Aggregate [group_by: customer_id]\n    Scan orders"
+        "Project [customer_id AS customer_id]\n  Aggregate [group_by: customer_id]\n    Scan public.orders"
     );
 
     let colliding = lower_ok(
@@ -793,7 +801,7 @@ fn lowers_identifier_casing_group_by_without_aggs_and_alias_collision() {
         format!("{}", colliding.plan),
         "Project [o.order_id AS oid, __agg_0 AS order_id]\n  \
          Aggregate [group_by: o.order_id; aggs: SUM(p.amount) AS __agg_0]\n    \
-         Join [LEFT ON o.order_id = p.order_id]\n      Scan orders AS o\n      Scan payments AS p"
+         Join [LEFT ON o.order_id = p.order_id]\n      Scan public.orders AS o\n      Scan public.payments AS p"
     );
 
     let cased_schema = parse_schema_toml(
@@ -822,7 +830,7 @@ fn rejects_unaliased_self_join_duplicate_table_scope() {
     let FrontendError::Ir { source, span } = err else {
         panic!("expected Ir, got {err:?}");
     };
-    assert_eq!(source, IrError::DuplicateTableScope(TableName::new("orders")));
+    assert_eq!(source, IrError::DuplicateTableScope(TableName::public("orders").qualifier()));
     let text_span = span.expect("expected span on duplicate table scope");
     assert_span_in_bounds(sql, text_span);
 }
@@ -869,7 +877,10 @@ fn rejects_unknown_table_in_qualified_wildcard() {
     let FrontendError::Ir { source, span } = err else {
         panic!("expected Ir, got {err:?}");
     };
-    assert_eq!(source, IrError::UnknownTable(TableName::new("ghost")));
+    assert_eq!(
+        source,
+        IrError::UnknownTable(TableQualifier::unqualified(RelationName::new("ghost")))
+    );
     let text_span = span.expect("expected non-empty span for unknown table wildcard");
     assert!(text_span.len > 0);
     assert_span_in_bounds(sql, text_span);
@@ -901,7 +912,7 @@ fn lowers_group_by_qualified_columns_sharing_bare_name_with_distinct_aliases() {
     let lowered = parse_and_lower_sql(sql, schema.catalog(), schema.session())
         .expect("query should parse and lower");
 
-    let qref = |t: &str, c: &str| ColumnRef::qualified(TableName::new(t), ColumnName::new(c));
+    let qref = |t: &str, c: &str| ColumnRef::qualified(RelationName::new(t), ColumnName::new(c));
     let uref = |c: &str| ColumnRef::unqualified(ColumnName::new(c));
     let item = |col_ref: ColumnRef, alias: &str| ProjectionItem {
         expr: ScalarExpression::Column(col_ref),

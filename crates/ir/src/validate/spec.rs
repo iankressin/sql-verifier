@@ -65,9 +65,9 @@ fn lookup_column<'a>(
     table: &TableName,
     column: &ColumnName,
 ) -> Result<&'a ColumnDef, IrError> {
-    lookup_table(catalog, table)?
-        .column(column)
-        .ok_or_else(|| IrError::UnknownColumn(ColumnRef::qualified(table.clone(), column.clone())))
+    lookup_table(catalog, table)?.column(column).ok_or_else(|| {
+        IrError::UnknownColumn(ColumnRef::qualified(table.qualifier(), column.clone()))
+    })
 }
 
 fn validate_unique_columns<T>(

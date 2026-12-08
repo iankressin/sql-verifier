@@ -56,7 +56,7 @@ fn table_schema_strategy(
             if let Some(extra) = col2 {
                 columns.push(extra);
             }
-            (TableName::new(table_name), TableSchema { columns })
+            (TableName::public(table_name), TableSchema { columns })
         })
         .boxed()
 }
@@ -74,10 +74,10 @@ pub(super) fn join_setup_strategy() -> BoxedStrategy<JoinSetup> {
         (table_schema_strategy("t0", "c1", "c2"), table_schema_strategy("t1", "d1", "d2"))
             .prop_map(|(t0, t1)| JoinSetup {
                 catalog: catalog_from_tables(vec![t0, t1]),
-                right_table: TableName::new("t1"),
+                right_table: TableName::public("t1"),
             });
     let self_join = single_table_catalog_strategy()
-        .prop_map(|catalog| JoinSetup { catalog, right_table: TableName::new("t0") });
+        .prop_map(|catalog| JoinSetup { catalog, right_table: TableName::public("t0") });
     prop_oneof![3 => two_table, 1 => self_join].boxed()
 }
 
@@ -131,8 +131,8 @@ fn push_unique_axioms(table_name: &TableName, subsets: Vec<Vec<ColumnName>>, out
 }
 
 fn foreign_key_axiom_candidates(catalog: &Catalog) -> Vec<Axiom> {
-    let t0_name = TableName::new("t0");
-    let t1_name = TableName::new("t1");
+    let t0_name = TableName::public("t0");
+    let t1_name = TableName::public("t1");
     let (Some(parent), Some(child)) = (catalog.table(&t0_name), catalog.table(&t1_name)) else {
         return Vec::new();
     };

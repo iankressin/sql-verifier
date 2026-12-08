@@ -6,8 +6,8 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, IrError, JoinKind, OutputSchema, RelationalExpression, ScalarExpression,
-    TableName, TypeContext, validate_plan,
+    BinaryOp, ColumnName, IrError, JoinKind, OutputSchema, RelationName, RelationalExpression,
+    ScalarExpression, SchemaName, TableName, TableQualifier, TypeContext, validate_plan,
 };
 
 use super::scope::{
@@ -41,7 +41,8 @@ impl Lowerer<'_> {
             let (name, name_span) = self.lower_table_alias(alias)?;
             // PostgreSQL rejects a WITH clause that declares the same query name twice.
             if !declared.insert(name.clone()) {
-                return Err(self.ir_error(IrError::DuplicateTableScope(name), name_span));
+                let source = IrError::DuplicateTableScope(TableQualifier::unqualified(name));
+                return Err(self.ir_error(source, name_span));
             }
             if let Some(from) = from {
                 return Err(self.unsupported("CTE FROM clause", from.span));
@@ -130,15 +131,16 @@ impl Lowerer<'_> {
     fn check_using_alias(
         &self,
         left_scope: &FromScope,
-        right_scope_name: &TableName,
+        right_scope_name: &TableQualifier,
         alias: Option<&Ident>,
-    ) -> Result<Option<TableName>> {
+    ) -> Result<Option<RelationName>> {
         let Some(ident) = alias else {
             return Ok(None);
         };
-        let name = TableName::new(normalize_ident(ident));
-        if left_scope.has_scope(&name) || right_scope_name == &name {
-            return Err(self.ir_error(IrError::DuplicateTableScope(name), ident.span));
+        let name = RelationName::new(normalize_ident(ident));
+        let qualifier = TableQualifier::unqualified(name.clone());
+        if left_scope.has_scope(&qualifier) || right_scope_name.conflicts_with(&qualifier) {
+            return Err(self.ir_error(IrError::DuplicateTableScope(qualifier), ident.span));
         }
         Ok(Some(name))
     }
@@ -182,9 +184,13 @@ impl Lowerer<'_> {
         left: &RelationalExpression,
         right: &RelationalExpression,
     ) -> OutputSchema {
-        let mut columns = self.static_scope(left).columns;
-        columns.extend(self.static_scope(right).columns);
-        OutputSchema { columns }
+        let left_scope = self.static_scope(left);
+        let right_scope = self.static_scope(right);
+        let mut columns = left_scope.columns;
+        columns.extend(right_scope.columns);
+        let mut scopes = left_scope.scopes;
+        scopes.extend(right_scope.scopes);
+        OutputSchema::with_scopes(columns, scopes)
     }
 
     fn join_kind_and_constraint<'j>(
@@ -269,41 +275,45 @@ impl Lowerer<'_> {
         self.reject_clauses(factor_span, clauses)?;
 
         let table_ident = self.single_ident(name, "multi-part table name")?;
-        let table = TableName::new(normalize_ident(table_ident));
-        let (alias_name, scope_name, scope_span) = match alias {
+        let rel = RelationName::new(normalize_ident(table_ident));
+        let (alias_name, scope_span) = match alias {
             Some(table_alias) => {
                 let (alias_name, alias_span) = self.lower_table_alias(table_alias)?;
-                (Some(alias_name.clone()), alias_name, alias_span)
+                (Some(alias_name), alias_span)
             }
-            None => (None, table.clone(), table_ident.span),
+            None => (None, table_ident.span),
         };
-        let (plan, table_scope) =
-            self.resolve_table_relation(table, alias_name, scope_name, table_ident.span)?;
+        let (plan, table_scope) = self.resolve_table_relation(rel, alias_name, table_ident.span)?;
         Ok((plan, table_scope, scope_span))
     }
 
     fn resolve_table_relation(
         &self,
-        table: TableName,
-        alias_name: Option<TableName>,
-        scope_name: TableName,
+        rel: RelationName,
+        alias_name: Option<RelationName>,
         table_span: Span,
     ) -> Result<(RelationalExpression, TableScope)> {
         // A CTE name shadows a catalog table of the same name.
-        if let Some(cte) = self.ctes.get(&table) {
+        if let Some(cte) = self.ctes.get(&rel) {
+            let scope_rel = alias_name.unwrap_or(rel);
             let plan = RelationalExpression::Rename {
                 input: Box::new(cte.plan.clone()),
-                alias: scope_name.clone(),
+                alias: scope_rel.clone(),
             };
+            let scope_name = TableQualifier::unqualified(scope_rel);
             return Ok((plan, TableScope::from_schema(scope_name, &cte.output_schema)));
         }
+        let table = TableName::new(SchemaName::public(), rel);
+        let scope_name = alias_name
+            .as_ref()
+            .map_or_else(|| table.qualifier(), |alias| TableQualifier::unqualified(alias.clone()));
         let plan = RelationalExpression::Scan { table, alias: alias_name };
         let schema = validate_plan(self.catalog, &plan)
             .map_err(|source| self.ir_error(source, table_span))?;
         Ok((plan, TableScope::from_schema(scope_name, &schema)))
     }
 
-    fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(TableName, Span)> {
+    fn lower_table_alias(&self, table_alias: &TableAlias) -> Result<(RelationName, Span)> {
         let TableAlias { explicit: _, name, columns, at } = table_alias;
         let alias_span = table_alias.span();
         let clauses = [
@@ -311,6 +321,6 @@ impl Lowerer<'_> {
             (at.is_some().then_some(alias_span), "table AT alias"),
         ];
         self.reject_clauses(alias_span, clauses)?;
-        Ok((TableName::new(normalize_ident(name)), name.span))
+        Ok((RelationName::new(normalize_ident(name)), name.span))
     }
 }

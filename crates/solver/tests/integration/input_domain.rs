@@ -68,7 +68,7 @@ fn violated(outcome: VerificationOutcome) -> Counterexample {
 }
 
 fn event_instants(cx: &Counterexample) -> Vec<Timestamp> {
-    let events = &cx.inputs[&TableName::new("events")];
+    let events = &cx.inputs[&TableName::public("events")];
     let at = events.column_index(&ColumnName::new("at")).expect("`at` column");
     events
         .rows

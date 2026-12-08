@@ -1,13 +1,18 @@
+use std::collections::BTreeSet;
+
 use sqlws_ir::{
     AggOp, AggregateExpression, BinaryOp, ColumnName, ColumnRef, Date, JoinKind, Literal,
-    ProjectionItem, RelationalExpression, ScalarExpression, SqlType, TableName, Timestamp,
+    ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
+    Timestamp,
 };
 use z3::{Config, with_z3_config};
 
+use crate::error::SolverError;
 use crate::sym::{SymInputs, SymVal};
 use crate::test_support::{
-    assert_invariant_err, bool_val, civil_date, civil_timestamp, col_meta, date_val, eval_z3_bool,
-    eval_z3_int, int_val, sym_row, sym_table, text_val, timestamp_val, timestamptz_val,
+    assert_invariant_err, bool_val, civil_date, civil_timestamp, col_meta, col_meta_qualified,
+    date_val, eval_z3_bool, eval_z3_int, int_val, sym_row, sym_table, sym_table_with_scopes,
+    text_val, timestamp_val, timestamptz_val,
 };
 use crate::text_domain::TextDomain;
 
@@ -36,7 +41,7 @@ fn uref(name: &str) -> ColumnRef {
 }
 
 fn qref(table: &str, name: &str) -> ColumnRef {
-    ColumnRef::qualified(TableName::new(table), ColumnName::new(name))
+    ColumnRef::qualified(TableName::public(table), ColumnName::new(name))
 }
 
 fn agg(op: AggOp, alias: &str) -> AggregateExpression {
@@ -59,17 +64,17 @@ fn left_join_with_empty_right_table_emits_null_padded_right_columns() {
             Vec::new(),
         );
         let inputs = SymInputs::from([
-            (TableName::new("orders"), left_table),
-            (TableName::new("payments"), empty_right),
+            (TableName::public("orders"), left_table),
+            (TableName::public("payments"), empty_right),
         ]);
         let plan = RelationalExpression::Join {
             kind: JoinKind::Left,
             left: Box::new(RelationalExpression::Scan {
-                table: TableName::new("orders"),
+                table: TableName::public("orders"),
                 alias: None,
             }),
             right: Box::new(RelationalExpression::Scan {
-                table: TableName::new("payments"),
+                table: TableName::public("payments"),
                 alias: None,
             }),
             on: ScalarExpression::Binary {
@@ -124,7 +129,7 @@ fn distinct_handles_empty_nulls_duplicates_and_absent_rows() {
         assert_eq!(out.rows.len(), 5);
         let presences: Vec<bool> = out.rows.iter().map(|r| eval_z3_bool(&r.present)).collect();
         assert_eq!(presences, vec![false, true, false, true, false]);
-        assert_eq!(out.schema[0].qualifier, Some(TableName::new("t")));
+        assert_eq!(out.schema[0].qualifier, Some(TableName::public("t").qualifier()));
     });
 }
 
@@ -313,12 +318,20 @@ fn left_join_null_pads_temporal_right_columns_with_their_own_types() {
             ],
             Vec::new(),
         );
-        let inputs =
-            SymInputs::from([(TableName::new("l"), left), (TableName::new("r"), empty_right)]);
+        let inputs = SymInputs::from([
+            (TableName::public("l"), left),
+            (TableName::public("r"), empty_right),
+        ]);
         let plan = RelationalExpression::Join {
             kind: JoinKind::Left,
-            left: Box::new(RelationalExpression::Scan { table: TableName::new("l"), alias: None }),
-            right: Box::new(RelationalExpression::Scan { table: TableName::new("r"), alias: None }),
+            left: Box::new(RelationalExpression::Scan {
+                table: TableName::public("l"),
+                alias: None,
+            }),
+            right: Box::new(RelationalExpression::Scan {
+                table: TableName::public("r"),
+                alias: None,
+            }),
             on: ScalarExpression::Literal(Literal::Bool(true)),
         };
         let out = encode_rel(&plan, &inputs, &TextDomain::from_plan(&plan)).expect("left join");
@@ -340,11 +353,11 @@ fn typed_null_item(ty: SqlType, alias: &str) -> ProjectionItem {
 fn single_column_inputs(presences: &[bool]) -> SymInputs {
     let rows = presences.iter().map(|&present| sym_row(present, vec![int_val(Some(7))])).collect();
     let table = sym_table(vec![col_meta(Some("t"), "id", SqlType::Int)], rows);
-    SymInputs::from([(TableName::new("t"), table)])
+    SymInputs::from([(TableName::public("t"), table)])
 }
 
 fn scan_t() -> RelationalExpression {
-    RelationalExpression::Scan { table: TableName::new("t"), alias: None }
+    RelationalExpression::Scan { table: TableName::public("t"), alias: None }
 }
 
 #[test]
@@ -417,5 +430,144 @@ fn distinct_and_group_by_collapse_a_typed_null_column_into_one_row() {
         let empty = single_column_inputs(&[]);
         assert!(encode_rel(&distinct, &empty, &domain).expect("empty distinct").rows.is_empty());
         assert!(encode_rel(&grouped, &empty, &domain).expect("empty group by").rows.is_empty());
+    });
+}
+
+fn two_schema_orders_inputs(
+    s1: &TableName,
+    s2: &TableName,
+    left_col: &str,
+    right_col: Option<&str>,
+) -> SymInputs {
+    let left_table = sym_table_with_scopes(
+        vec![col_meta_qualified(Some(s1.qualifier()), left_col, SqlType::Int)],
+        BTreeSet::from([s1.qualifier()]),
+        vec![sym_row(true, vec![int_val(Some(7))])],
+    );
+    let (right_schema, right_vals) = match right_col {
+        Some(col) => (
+            vec![col_meta_qualified(Some(s2.qualifier()), col, SqlType::Int)],
+            vec![int_val(Some(7))],
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    let right_table = sym_table_with_scopes(
+        right_schema,
+        BTreeSet::from([s2.qualifier()]),
+        vec![sym_row(true, right_vals)],
+    );
+    SymInputs::from([(s1.clone(), left_table), (s2.clone(), right_table)])
+}
+
+fn single_item_project(
+    input: RelationalExpression,
+    col_ref: ColumnRef,
+    alias: &str,
+) -> RelationalExpression {
+    RelationalExpression::Project {
+        input: Box::new(input),
+        items: vec![ProjectionItem {
+            expr: ScalarExpression::Column(col_ref),
+            alias: ColumnName::new(alias),
+        }],
+    }
+}
+
+#[test]
+fn empty_column_table_join_tracks_scopes_for_ambiguity() {
+    with_z3_config(&Config::new(), || {
+        let s1 = TableName::qualified("s1", "orders");
+        let s2 = TableName::qualified("s2", "orders");
+        let inputs = two_schema_orders_inputs(&s1, &s2, "only_s1", None);
+        let join = RelationalExpression::Join {
+            kind: JoinKind::Inner,
+            left: Box::new(RelationalExpression::Scan { table: s1.clone(), alias: None }),
+            right: Box::new(RelationalExpression::Scan { table: s2.clone(), alias: None }),
+            on: ScalarExpression::Literal(Literal::Bool(true)),
+        };
+        let ambig = ColumnRef::qualified(RelationName::new("orders"), ColumnName::new("only_s1"));
+        let exact = ColumnRef::qualified(s1.clone(), ColumnName::new("only_s1"));
+
+        let ambig_proj = single_item_project(join.clone(), ambig.clone(), "v");
+        let err = encode_rel(&ambig_proj, &inputs, &TextDomain::from_plan(&ambig_proj))
+            .expect_err("bare orders ref must be ambiguous when empty s2.orders is in scope");
+        assert_eq!(err, SolverError::invariant("ambiguous table reference `orders`"));
+
+        let ambig_on = RelationalExpression::Join {
+            kind: JoinKind::Inner,
+            left: Box::new(RelationalExpression::Scan { table: s1, alias: None }),
+            right: Box::new(RelationalExpression::Scan { table: s2, alias: None }),
+            on: ScalarExpression::Binary {
+                op: BinaryOp::Eq,
+                left: Box::new(ScalarExpression::Column(ambig)),
+                right: Box::new(ScalarExpression::Literal(Literal::Int(7))),
+            },
+        };
+        let on_err = encode_rel(&ambig_on, &inputs, &TextDomain::from_plan(&ambig_on))
+            .expect_err("ON clause must also detect ambiguous bare orders ref");
+        assert_eq!(on_err, SolverError::invariant("ambiguous table reference `orders`"));
+
+        let ok_proj = single_item_project(join, exact, "v");
+        let out =
+            encode_rel(&ok_proj, &inputs, &TextDomain::from_plan(&ok_proj)).expect("3-part ok");
+        assert!(out.scopes.is_empty());
+        assert_int_val(&out.rows[0].vals[0], Some(7));
+    });
+}
+
+#[test]
+fn aggregate_preserves_input_scopes_for_post_aggregate_project() {
+    with_z3_config(&Config::new(), || {
+        let s1 = TableName::qualified("s1", "orders");
+        let s2 = TableName::qualified("s2", "orders");
+        let inputs = two_schema_orders_inputs(&s1, &s2, "id", Some("id"));
+        let s1_id = ColumnRef::qualified(s1.clone(), ColumnName::new("id"));
+        let s2_id = ColumnRef::qualified(s2.clone(), ColumnName::new("id"));
+        let join = RelationalExpression::Join {
+            kind: JoinKind::Inner,
+            left: Box::new(RelationalExpression::Scan { table: s1.clone(), alias: None }),
+            right: Box::new(RelationalExpression::Scan { table: s2.clone(), alias: None }),
+            on: ScalarExpression::Binary {
+                op: BinaryOp::Eq,
+                left: Box::new(ScalarExpression::Column(s1_id.clone())),
+                right: Box::new(ScalarExpression::Column(s2_id)),
+            },
+        };
+        let expected_scopes = BTreeSet::from([s1.qualifier(), s2.qualifier()]);
+        let grouped = RelationalExpression::Aggregate {
+            input: Box::new(join.clone()),
+            group_by: vec![s1_id.clone()],
+            aggregates: vec![agg(AggOp::CountStar, "cnt")],
+        };
+        assert_eq!(
+            encode_rel(&grouped, &inputs, &TextDomain::from_plan(&grouped))
+                .expect("grouped")
+                .scopes,
+            expected_scopes
+        );
+
+        let ungrouped = RelationalExpression::Aggregate {
+            input: Box::new(join),
+            group_by: Vec::new(),
+            aggregates: vec![agg(AggOp::CountStar, "cnt")],
+        };
+        assert_eq!(
+            encode_rel(&ungrouped, &inputs, &TextDomain::from_plan(&ungrouped))
+                .expect("ungrouped")
+                .scopes,
+            expected_scopes
+        );
+
+        let ambig_ref = ColumnRef::qualified(RelationName::new("orders"), ColumnName::new("id"));
+        let ambig_proj = single_item_project(grouped.clone(), ambig_ref, "id");
+        let err = encode_rel(&ambig_proj, &inputs, &TextDomain::from_plan(&ambig_proj))
+            .expect_err("post-aggregate Project must reject ambiguous bare orders.id");
+        assert_eq!(err, SolverError::invariant("ambiguous table reference `orders`"));
+
+        let ok_proj = single_item_project(grouped, s1_id, "id");
+        let out =
+            encode_rel(&ok_proj, &inputs, &TextDomain::from_plan(&ok_proj)).expect("3-part ok");
+        assert!(out.scopes.is_empty());
+        assert_int_val(&out.rows[0].vals[0], Some(7));
     });
 }

@@ -14,7 +14,7 @@ fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
 }
 
 fn table(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
-    (TableName::new(name), TableSchema { columns })
+    (TableName::public(name), TableSchema { columns })
 }
 
 fn assert_toml_parse_error_with_span(input: &str, expected_fragment: &str) {
@@ -98,15 +98,15 @@ fn parses_valid_multi_table_schema_with_all_types_and_axioms() {
     };
     let expected_axioms = vec![
         Axiom::Unique {
-            table: TableName::new("users"),
+            table: TableName::public("users"),
             columns: vec![ColumnName::new("email")],
             nulls_distinct: true,
         },
-        Axiom::NotNull { table: TableName::new("users"), column: ColumnName::new("id") },
+        Axiom::NotNull { table: TableName::public("users"), column: ColumnName::new("id") },
         Axiom::ForeignKey {
-            child_table: TableName::new("orders"),
+            child_table: TableName::public("orders"),
             child_column: ColumnName::new("user_id"),
-            parent_table: TableName::new("users"),
+            parent_table: TableName::public("users"),
             parent_column: ColumnName::new("id"),
         },
     ];
@@ -139,7 +139,8 @@ columns = [{ name = "id", type = "int" }]
     let minimal_spec = parse_schema_toml(minimal).expect("minimal schema should parse");
     assert_eq!(minimal_spec.default_max_bound().get(), 3);
     assert!(minimal_spec.axioms().is_empty());
-    let items = minimal_spec.catalog().table(&TableName::new("items")).expect("items table exists");
+    let items =
+        minimal_spec.catalog().table(&TableName::public("items")).expect("items table exists");
     assert_eq!(items.columns, vec![col("id", SqlType::Int, true)]);
 
     let with_unique = r#"
@@ -156,7 +157,7 @@ columns = ["id"]
     assert_eq!(
         unique_spec.axioms(),
         &[Axiom::Unique {
-            table: TableName::new("items"),
+            table: TableName::public("items"),
             columns: vec![ColumnName::new("id")],
             nulls_distinct: false,
         }]
@@ -253,7 +254,7 @@ columns = [{ name = "other", type = "text" }]
 "#;
     assert_eq!(
         parse_schema_toml(dup_table),
-        Err(FrontendError::DuplicateTableName(TableName::new("users")))
+        Err(FrontendError::DuplicateTableName(TableName::public("users")))
     );
 
     let dup_column = r#"
@@ -288,7 +289,7 @@ column = "id"
     assert_eq!(
         parse_schema_toml(missing_table),
         Err(FrontendError::Ir {
-            source: IrError::UnknownTable(TableName::new("missing")),
+            source: IrError::UnknownTable(TableName::public("missing").qualifier()),
             span: None,
         })
     );
@@ -307,7 +308,7 @@ column = "missing"
         parse_schema_toml(missing_column),
         Err(FrontendError::Ir {
             source: IrError::UnknownColumn(ColumnRef::qualified(
-                TableName::new("users"),
+                TableName::public("users"),
                 ColumnName::new("missing"),
             )),
             span: None,

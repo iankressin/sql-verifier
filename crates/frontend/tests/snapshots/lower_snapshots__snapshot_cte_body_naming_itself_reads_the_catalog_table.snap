@@ -9,6 +9,6 @@ Project [order_id AS order_id]
   Rename AS orders
     Project [order_id AS order_id]
       Filter [amount > 0]
-        Scan orders
+        Scan public.orders
 
 [("order_id", Int, false)]

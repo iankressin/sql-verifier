@@ -10,6 +10,8 @@ mod fuzz;
 mod fuzz_oracle;
 #[path = "integration/input_domain.rs"]
 mod input_domain;
+#[path = "integration/multipart.rs"]
+mod multipart;
 #[path = "integration/oracle/mod.rs"]
 mod oracle;
 #[path = "integration/oracle_tests/mod.rs"]

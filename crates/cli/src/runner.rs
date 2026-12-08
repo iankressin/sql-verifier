@@ -37,7 +37,7 @@ impl SourceKind {
 #[derive(Debug)]
 pub(crate) enum CliError {
     ReadSource { kind: SourceKind, path: String, source: io::Error },
-    Frontend { error: FrontendError, source: SourceFile },
+    Frontend { error: Box<FrontendError>, source: SourceFile },
     Solver { query: String, source: SolverError },
     WriteOutput(io::Error),
 }
@@ -51,7 +51,7 @@ pub(crate) fn check(args: &CheckArgs) -> Result<Report, CliError> {
     let schema = read_source(&args.schema, SourceKind::Schema)?;
     let spec = match sqlws_frontend::parse_schema_toml(&schema.text) {
         Ok(spec) => spec,
-        Err(error) => return Err(CliError::Frontend { error, source: schema }),
+        Err(error) => return Err(CliError::Frontend { error: Box::new(error), source: schema }),
     };
     let prepare = |path: &PathBuf| prepare_query(path, &spec, args.bound);
     let prepared: Vec<_> = args.queries.iter().map(prepare).collect::<Result<_, _>>()?;
@@ -76,7 +76,7 @@ fn prepare_query(
     let query = read_source(path, SourceKind::Query)?;
     let prepared = match sqlws_frontend::prepare_query(&query.text, spec, bound) {
         Ok(prepared) => prepared,
-        Err(error) => return Err(CliError::Frontend { error, source: query }),
+        Err(error) => return Err(CliError::Frontend { error: Box::new(error), source: query }),
     };
     Ok(PreparedFile { query: query.display_path, prepared })
 }

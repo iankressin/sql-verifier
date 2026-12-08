@@ -324,7 +324,7 @@ mod tests {
                 },
                 LawResult {
                     law: Law::PreservesSum {
-                        input_table: TableName::new("items"),
+                        input_table: TableName::public("items"),
                         input_column: ColumnName::new("price"),
                         output_column: ColumnName::new("sum_price"),
                     },
@@ -338,7 +338,7 @@ mod tests {
 ==> queries/a.sql (bound: 1)
 PASS  not_null(id)  [proven up to 1 row/table]
 PASS  unique(id)  [proven up to 4 rows/table]
-PASS  preserves_sum(items.price -> sum_price)  [proven up to 2 rows/table]
+PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table]
 ";
         assert_eq!(rendered, expected);
     }
@@ -347,7 +347,7 @@ PASS  preserves_sum(items.price -> sum_price)  [proven up to 2 rows/table]
     fn renders_violated_with_tables_and_all_cell_types() {
         let mut inputs = BTreeMap::new();
         inputs.insert(
-            TableName::new("orders"),
+            TableName::public("orders"),
             make_table(
                 &["id", "active", "note", "empty"],
                 vec![
@@ -382,7 +382,7 @@ PASS  preserves_sum(items.price -> sum_price)  [proven up to 2 rows/table]
         assert!(rendered.starts_with(
             "==> queries/orders.sql (bound: 3)\n\
              FAIL  not_null(id)  [counterexample found: 2 input rows]\n\
-             \x20\x20Input table: orders (2 rows)\n\
+             \x20\x20Input table: public.orders (2 rows)\n\
              \x20\x20┌"
         ));
         assert!(rendered.contains("<NULL>"));
@@ -399,14 +399,14 @@ PASS  preserves_sum(items.price -> sum_price)  [proven up to 2 rows/table]
     #[test]
     fn renders_violated_with_zero_total_input_rows() {
         let mut inputs = BTreeMap::new();
-        inputs.insert(TableName::new("empty_tbl"), make_table(&["id"], Vec::new()));
+        inputs.insert(TableName::public("empty_tbl"), make_table(&["id"], Vec::new()));
 
         let report = FileReport {
             query: String::from("queries/zero.sql"),
             bound: bound(2),
             results: vec![LawResult {
                 law: Law::PreservesSum {
-                    input_table: TableName::new("empty_tbl"),
+                    input_table: TableName::public("empty_tbl"),
                     input_column: ColumnName::new("id"),
                     output_column: ColumnName::new("id"),
                 },
@@ -420,8 +420,8 @@ PASS  preserves_sum(items.price -> sum_price)  [proven up to 2 rows/table]
         let rendered = render_to_string(&[report]);
         let expected = "\
 ==> queries/zero.sql (bound: 2)
-FAIL  preserves_sum(empty_tbl.id -> id)  [counterexample found: 0 input rows]
-  Input table: empty_tbl (0 rows)
+FAIL  preserves_sum(public.empty_tbl.id -> id)  [counterexample found: 0 input rows]
+  Input table: public.empty_tbl (0 rows)
   Query output (0 rows)
 ";
         assert_eq!(rendered, expected);
@@ -430,9 +430,9 @@ FAIL  preserves_sum(empty_tbl.id -> id)  [counterexample found: 0 input rows]
     #[test]
     fn renders_violated_with_empty_input_and_output_tables() {
         let mut inputs = BTreeMap::new();
-        inputs.insert(TableName::new("a_empty"), make_table(&["id"], Vec::new()));
+        inputs.insert(TableName::public("a_empty"), make_table(&["id"], Vec::new()));
         inputs.insert(
-            TableName::new("b_single"),
+            TableName::public("b_single"),
             make_table(&["id"], vec![make_row(vec![CellValue::Int(7)])]),
         );
 
@@ -451,9 +451,9 @@ FAIL  preserves_sum(empty_tbl.id -> id)  [counterexample found: 0 input rows]
         assert!(rendered.contains(
             "FAIL  unique(id, nulls_distinct = true)  [counterexample found: 1 input row]\n"
         ));
-        assert!(
-            rendered.contains("  Input table: a_empty (0 rows)\n  Input table: b_single (1 row)\n")
-        );
+        assert!(rendered.contains(
+            "  Input table: public.a_empty (0 rows)\n  Input table: public.b_single (1 row)\n"
+        ));
         assert!(rendered.ends_with("  Query output (0 rows)\n"));
     }
 
@@ -513,7 +513,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
     fn sample_counterexample() -> Counterexample {
         let mut inputs = BTreeMap::new();
         inputs.insert(
-            TableName::new("orders"),
+            TableName::public("orders"),
             make_table(
                 &["id", "flag", "label", "empty"],
                 vec![make_row(vec![
@@ -553,7 +553,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
                 bound: bound(2),
                 results: vec![LawResult {
                     law: Law::PreservesSum {
-                        input_table: TableName::new("orders"),
+                        input_table: TableName::public("orders"),
                         input_column: ColumnName::new("amount"),
                         output_column: ColumnName::new("total"),
                     },
@@ -573,6 +573,10 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         assert_eq!(parsed["files"][0]["bound"], 3);
         assert_eq!(parsed["files"][0]["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 3);
         assert_eq!(parsed["files"][1]["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 2);
+        assert_eq!(
+            parsed["files"][1]["results"][0]["law"]["PreservesSum"]["input_table"],
+            "public.orders"
+        );
     }
 
     #[test]
@@ -600,7 +604,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         assert_eq!(value["bound"], 3);
         assert_eq!(value["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 3);
         assert_eq!(
-            value["results"][1]["outcome"]["Violated"]["inputs"]["orders"]["rows"][0]["cells"],
+            value["results"][1]["outcome"]["Violated"]["inputs"]["public.orders"]["rows"][0]["cells"],
             serde_json::json!([{"Int": 1}, {"Bool": true}, {"Text": "x"}, "Null"])
         );
 
@@ -692,10 +696,10 @@ PASS  not_null(b)  [proven up to 3 rows/table]
     fn write_miette_report_is_deterministic_without_ansi_escapes() {
         let sql = "-- @bogus\nSELECT 1;";
         let err = CliError::Frontend {
-            error: FrontendError::UnknownDirective {
+            error: Box::new(FrontendError::UnknownDirective {
                 name: String::from("bogus"),
                 span: TextSpan { offset: 3, len: 6 },
-            },
+            }),
             source: SourceFile {
                 display_path: String::from("queries/bad.sql"),
                 text: String::from(sql),
@@ -716,7 +720,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         assert!(!rendered.ends_with("\n\n"));
 
         let unspanned = CliError::Frontend {
-            error: FrontendError::EmptyQuery,
+            error: Box::new(FrontendError::EmptyQuery),
             source: SourceFile {
                 display_path: String::from("queries/empty.sql"),
                 text: String::new(),
@@ -733,7 +737,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         assert!(!unspanned_rendered.ends_with("\n\n"));
 
         let schema_err = CliError::Frontend {
-            error: FrontendError::EmptyCatalog,
+            error: Box::new(FrontendError::EmptyCatalog),
             source: SourceFile {
                 display_path: String::from("schemas/empty.toml"),
                 text: String::new(),

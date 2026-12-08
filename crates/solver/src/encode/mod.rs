@@ -1,6 +1,6 @@
-use sqlws_ir::{
-    Axiom, Catalog, ColumnName, ColumnRef, Date, Law, SqlType, TableName, TableSchema, Timestamp,
-};
+use std::collections::BTreeSet;
+
+use sqlws_ir::{Axiom, Catalog, ColumnName, ColumnRef, Date, Law, SqlType, TableSchema, Timestamp};
 use z3::ast::{Bool, Int};
 
 use crate::domain::InputDomain;
@@ -17,21 +17,26 @@ pub(crate) fn alloc_input_tables(
 ) -> (SymInputs, Vec<Bool>) {
     let mut constraints = Vec::new();
     let mut tables = SymInputs::new();
-    for (name, schema) in &catalog.tables {
+    for (table_idx, (name, schema)) in catalog.tables.iter().enumerate() {
+        let qualifier = name.qualifier();
         let col_meta = schema
             .columns
             .iter()
             .map(|col| SymColMeta {
-                qualifier: Some(name.clone()),
+                qualifier: Some(qualifier.clone()),
                 name: col.name.clone(),
                 ty: col.ty,
             })
             .collect();
+        let table_prefix = format!("t{table_idx}_{name}");
         let rows: Vec<SymRow> = (0..bound)
-            .map(|row_idx| alloc_row(name, schema, row_idx, domain, &mut constraints))
+            .map(|row_idx| alloc_row(&table_prefix, schema, row_idx, domain, &mut constraints))
             .collect();
         constraints.extend(prefix_packed_symmetry_constraints(&rows));
-        tables.insert(name.clone(), SymTable { schema: col_meta, rows });
+        tables.insert(
+            name.clone(),
+            SymTable { schema: col_meta, scopes: BTreeSet::from([qualifier]), rows },
+        );
     }
     (tables, constraints)
 }
@@ -41,17 +46,17 @@ fn prefix_packed_symmetry_constraints(rows: &[SymRow]) -> impl Iterator<Item = B
 }
 
 fn alloc_row(
-    table_name: &TableName,
+    table_prefix: &str,
     schema: &TableSchema,
     row_idx: usize,
     domain: InputDomain,
     constraints: &mut Vec<Bool>,
 ) -> SymRow {
-    let row_prefix = format!("t_{table_name}__r{row_idx}");
+    let row_prefix = format!("{table_prefix}__r{row_idx}");
     let present = Bool::new_const(format!("{row_prefix}__present"));
     let mut vals = Vec::with_capacity(schema.columns.len());
-    for col in &schema.columns {
-        let col_prefix = format!("{row_prefix}__c_{}", col.name);
+    for (col_idx, col) in schema.columns.iter().enumerate() {
+        let col_prefix = format!("{row_prefix}__c{col_idx}_{}", col.name);
         let is_null = Bool::new_const(format!("{col_prefix}__null"));
         let val = alloc_value(col.ty, is_null, format!("{col_prefix}__val"));
         if !col.nullable {
@@ -136,7 +141,7 @@ fn encode_axiom(axiom: &Axiom, inputs: &SymInputs) -> Result<Vec<Bool>> {
         Axiom::NotNull { table, column } => {
             let sym_table = lookup_table(inputs, table)?;
             let col_idx =
-                sym_table.resolve(&ColumnRef::qualified(table.clone(), column.clone()))?;
+                sym_table.resolve(&ColumnRef::qualified(table.qualifier(), column.clone()))?;
             sym_table
                 .rows
                 .iter()
@@ -158,10 +163,10 @@ fn encode_axiom(axiom: &Axiom, inputs: &SymInputs) -> Result<Vec<Bool>> {
         Axiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
             let child = lookup_table(inputs, child_table)?;
             let parent = lookup_table(inputs, parent_table)?;
-            let child_idx =
-                child.resolve(&ColumnRef::qualified(child_table.clone(), child_column.clone()))?;
+            let child_idx = child
+                .resolve(&ColumnRef::qualified(child_table.qualifier(), child_column.clone()))?;
             let parent_idx = parent
-                .resolve(&ColumnRef::qualified(parent_table.clone(), parent_column.clone()))?;
+                .resolve(&ColumnRef::qualified(parent_table.qualifier(), parent_column.clone()))?;
             child.rows.iter().map(|row| encode_fk_row(row, child_idx, parent, parent_idx)).collect()
         }
     }

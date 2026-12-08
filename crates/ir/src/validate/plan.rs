@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::error::{IrError, TypeContext};
 use crate::expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
-use crate::names::{ColumnRef, TableName};
+use crate::names::{ColumnRef, RelationName, TableName, TableQualifier};
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
 use crate::schema::{Catalog, OutputColumn, OutputSchema, SqlType};
 
@@ -55,27 +55,29 @@ pub fn validate_plan(
     }
 }
 
-fn validate_rename(input: OutputSchema, alias: &TableName) -> Result<OutputSchema, IrError> {
+fn validate_rename(input: OutputSchema, alias: &RelationName) -> Result<OutputSchema, IrError> {
     let mut seen_names = BTreeSet::new();
+    let qualifier = TableQualifier::unqualified(alias.clone());
     let columns = input
         .columns
         .into_iter()
         .map(|col| {
             claim_unique_name(&mut seen_names, &col.name)?;
-            Ok(OutputColumn { qualifier: Some(alias.clone()), ..col })
+            Ok(OutputColumn { qualifier: Some(qualifier.clone()), ..col })
         })
         .collect::<Result<_, IrError>>()?;
-    Ok(OutputSchema { columns })
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::from([qualifier])))
 }
 
 fn validate_scan(
     catalog: &Catalog,
     table: &TableName,
-    alias: Option<&TableName>,
+    alias: Option<&RelationName>,
 ) -> Result<OutputSchema, IrError> {
     let table_schema = lookup_table(catalog, table)?;
     validate_table_columns(table_schema)?;
-    let qualifier = alias.unwrap_or(table);
+    let qualifier =
+        alias.map_or_else(|| table.qualifier(), |name| TableQualifier::unqualified(name.clone()));
     let columns = table_schema
         .columns
         .iter()
@@ -86,7 +88,7 @@ fn validate_scan(
             nullable: col.nullable,
         })
         .collect();
-    Ok(OutputSchema { columns })
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::from([qualifier])))
 }
 
 fn validate_join(
@@ -95,11 +97,13 @@ fn validate_join(
     right: OutputSchema,
     on: &ScalarExpression,
 ) -> Result<OutputSchema, IrError> {
-    let left_qualifiers: BTreeSet<&TableName> =
-        left.columns.iter().filter_map(|col| col.qualifier.as_ref()).collect();
-    let mut right_qualifiers = right.columns.iter().filter_map(|col| col.qualifier.as_ref());
-    if let Some(shared) = right_qualifiers.find(|qualifier| left_qualifiers.contains(qualifier)) {
-        return Err(IrError::DuplicateTableScope(shared.clone()));
+    let left_qualifiers = left.visible_scopes();
+    let right_qualifiers = right.visible_scopes();
+    if let Some(conflict) = right_qualifiers
+        .iter()
+        .find(|right_q| left_qualifiers.iter().any(|left_q| left_q.conflicts_with(right_q)))
+    {
+        return Err(IrError::DuplicateTableScope(conflict.clone()));
     }
     // LEFT JOIN emits NULL-padded right columns when no right row satisfies the ON predicate.
     let right_null_padded = match kind {
@@ -110,8 +114,10 @@ fn validate_join(
         .columns
         .into_iter()
         .map(|col| OutputColumn { nullable: col.nullable || right_null_padded, ..col });
+    let mut scopes = left_qualifiers;
+    scopes.extend(right_qualifiers);
     let combined =
-        OutputSchema { columns: left.columns.into_iter().chain(right_columns).collect() };
+        OutputSchema::with_scopes(left.columns.into_iter().chain(right_columns).collect(), scopes);
     validate_predicate(&combined, on)?;
     Ok(combined)
 }
@@ -138,7 +144,7 @@ fn validate_project(
             })
         })
         .collect::<Result<_, IrError>>()?;
-    Ok(OutputSchema { columns })
+    Ok(OutputSchema::with_scopes(columns, BTreeSet::new()))
 }
 
 fn validate_aggregate(
@@ -168,7 +174,7 @@ fn validate_aggregate(
         columns.push(column);
     }
 
-    Ok(OutputSchema { columns })
+    Ok(OutputSchema::with_scopes(columns, input.visible_scopes()))
 }
 
 fn aggregate_column(

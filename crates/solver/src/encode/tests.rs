@@ -20,7 +20,7 @@ use super::{alloc_input_tables, encode_axioms, encode_law_violation, keys_collid
 fn sample_catalog() -> Catalog {
     let mut tables = BTreeMap::new();
     tables.insert(
-        TableName::new("parents"),
+        TableName::public("parents"),
         TableSchema {
             columns: vec![ColumnDef {
                 name: ColumnName::new("code"),
@@ -30,7 +30,7 @@ fn sample_catalog() -> Catalog {
         },
     );
     tables.insert(
-        TableName::new("children"),
+        TableName::public("children"),
         TableSchema {
             columns: vec![
                 ColumnDef { name: ColumnName::new("code"), ty: SqlType::Text, nullable: true },
@@ -43,7 +43,7 @@ fn sample_catalog() -> Catalog {
 
 fn preserves_sum_law() -> Law {
     Law::PreservesSum {
-        input_table: TableName::new("orders"),
+        input_table: TableName::public("orders"),
         input_column: ColumnName::new("amount"),
         output_column: ColumnName::new("amount"),
     }
@@ -60,7 +60,7 @@ fn alloc_input_tables_enforces_prefix_packed_symmetry_and_not_null() {
     z3::with_z3_config(&Config::new(), || {
         let catalog = sample_catalog();
         let (inputs, constraints) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
-        let parents = &inputs[&TableName::new("parents")];
+        let parents = &inputs[&TableName::public("parents")];
         assert_eq!(parents.rows.len(), 2);
 
         let solver = Solver::new();
@@ -86,15 +86,16 @@ fn encode_axioms_handles_text_foreign_key_and_empty_parent_table() {
     z3::with_z3_config(&Config::new(), || {
         let catalog = sample_catalog();
         let (mut inputs, _) = alloc_input_tables(&catalog, 1, InputDomain::POSTGRES);
-        let parent_schema = inputs[&TableName::new("parents")].schema.clone();
+        let parent_schema = inputs[&TableName::public("parents")].schema.clone();
+        let parent_scopes = inputs[&TableName::public("parents")].scopes.clone();
         inputs.insert(
-            TableName::new("parents"),
-            SymTable { schema: parent_schema, rows: Vec::new() },
+            TableName::public("parents"),
+            SymTable { schema: parent_schema, scopes: parent_scopes, rows: Vec::new() },
         );
         let fk = Axiom::ForeignKey {
-            child_table: TableName::new("children"),
+            child_table: TableName::public("children"),
             child_column: ColumnName::new("code"),
-            parent_table: TableName::new("parents"),
+            parent_table: TableName::public("parents"),
             parent_column: ColumnName::new("code"),
         };
         let fk_constraints = encode_axioms(&[fk], &inputs).expect("FK encoding must succeed");
@@ -103,7 +104,7 @@ fn encode_axioms_handles_text_foreign_key_and_empty_parent_table() {
         for constraint in &fk_constraints {
             solver_non_null.assert(constraint);
         }
-        let child_row = &inputs[&TableName::new("children")].rows[0];
+        let child_row = &inputs[&TableName::public("children")].rows[0];
         solver_non_null.assert(&child_row.present);
         solver_non_null.assert(child_row.vals[0].is_null().not());
         assert_eq!(solver_non_null.check(), SatResult::Unsat);
@@ -125,7 +126,7 @@ fn keys_collide_and_null_literal_projection_respect_nulls_distinct() {
         let (inputs, _) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
         let plan = RelationalExpression::Project {
             input: Box::new(RelationalExpression::Scan {
-                table: TableName::new("parents"),
+                table: TableName::public("parents"),
                 alias: None,
             }),
             items: vec![ProjectionItem {
@@ -157,7 +158,7 @@ fn empty_tables_satisfy_not_null_unique_and_preserves_sum() {
             Vec::new(),
         );
         let mut inputs = BTreeMap::new();
-        inputs.insert(TableName::new("orders"), empty.clone());
+        inputs.insert(TableName::public("orders"), empty.clone());
 
         let not_null =
             encode_law_violation(&Law::NotNull { column: ColumnName::new("id") }, &inputs, &empty)
@@ -183,7 +184,7 @@ fn preserves_sum_handles_nulls_and_detects_mismatches() {
     z3::with_z3_config(&Config::new(), || {
         let schema = vec![col_meta(None, "amount", SqlType::Int)];
         let inputs = BTreeMap::from([(
-            TableName::new("orders"),
+            TableName::public("orders"),
             sym_table(
                 schema.clone(),
                 vec![
@@ -203,7 +204,7 @@ fn preserves_sum_handles_nulls_and_detects_mismatches() {
         assert!(!is_sat(&ok_violation));
 
         let all_null_input = BTreeMap::from([(
-            TableName::new("orders"),
+            TableName::public("orders"),
             sym_table(schema.clone(), vec![sym_row(true, vec![int_val(None)])]),
         )]);
         let empty_output = sym_table(schema.clone(), Vec::new());
@@ -234,7 +235,7 @@ fn preserves_sum_rejects_unknown_table_and_non_int_column() {
             vec![col_meta(None, "amount", SqlType::Text)],
             vec![sym_row(true, vec![SymVal::null_of_type(SqlType::Text)])],
         );
-        let inputs = BTreeMap::from([(TableName::new("orders"), text_table)]);
+        let inputs = BTreeMap::from([(TableName::public("orders"), text_table)]);
         assert_invariant_err(&encode_law_violation(&preserves_sum_law(), &inputs, &empty_out));
     });
 }
@@ -247,7 +248,7 @@ fn temporal_catalog() -> Catalog {
         column("tz", SqlType::TimestampTz, false),
         column("n", SqlType::Int, true),
     ];
-    Catalog { tables: BTreeMap::from([(TableName::new("t"), TableSchema { columns })]) }
+    Catalog { tables: BTreeMap::from([(TableName::public("t"), TableSchema { columns })]) }
 }
 
 fn temporal_term(val: &SymVal) -> &Int {
@@ -288,7 +289,7 @@ fn temporal_columns_admit_only_the_finite_range_and_the_two_infinities() {
     z3::with_z3_config(&Config::new(), || {
         let (inputs, constraints) =
             alloc_input_tables(&temporal_catalog(), 1, InputDomain::POSTGRES);
-        let row = &inputs[&TableName::new("t")].rows[0];
+        let row = &inputs[&TableName::public("t")].rows[0];
         let date_edges = domain_edges(
             Date::NEG_INFINITY.days().into(),
             Date::MIN.days().into(),
@@ -330,7 +331,7 @@ fn domain_constraints_are_added_once_per_temporal_cell_and_hold_for_null_cells()
         let not_null_cells = 2 * 2;
         assert_eq!(int_bool_text_constraints.len(), symmetry_per_table + not_null_cells);
 
-        let row = &inputs[&TableName::new("t")].rows[0];
+        let row = &inputs[&TableName::public("t")].rows[0];
         let solver = Solver::new();
         for constraint in &constraints {
             solver.assert(constraint);
@@ -347,7 +348,7 @@ fn narrowed_domain_bounds_only_finite_timestamps_and_keeps_infinities_and_dates(
         let (min, max) = (civil_timestamp(1900, 1, 1, 0), civil_timestamp(2100, 1, 1, 0));
         let domain = InputDomain::with_finite_timestamp_range(min, max).expect("valid range");
         let (inputs, constraints) = alloc_input_tables(&temporal_catalog(), 1, domain);
-        let row = &inputs[&TableName::new("t")].rows[0];
+        let row = &inputs[&TableName::public("t")].rows[0];
         let date_edges = domain_edges(
             Date::NEG_INFINITY.days().into(),
             Date::MIN.days().into(),

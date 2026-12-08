@@ -224,8 +224,8 @@ fn multi_file_mixed_pass_and_fail_text() {
     assert!(run.stdout.contains(FAILING_QUERY_PATH));
     assert!(run.stdout.contains("PASS"));
     assert!(run.stdout.contains("FAIL"));
-    assert!(run.stdout.contains("Input table: orders"));
-    assert!(run.stdout.contains("Input table: payments"));
+    assert!(run.stdout.contains("Input table: public.orders"));
+    assert!(run.stdout.contains("Input table: public.payments"));
     assert!(run.stdout.contains("Query output"));
 
     insta::assert_snapshot!("multi_file_mixed_text", run.stdout);
@@ -439,7 +439,7 @@ fn btc_week_query_without_key_violates_unique_open_time_text() {
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
     assert!(run.stdout.contains("FAIL  unique(open_time)"));
     assert!(run.stdout.contains("PASS  not_null(open_time)  [proven up to 3 rows/table]"));
-    assert!(run.stdout.contains("Input table: int_binance_token_prices"));
+    assert!(run.stdout.contains("Input table: public.int_binance_token_prices"));
 
     insta::assert_snapshot!("temporal_btc_week_violated_text", run.stdout);
 }
@@ -656,7 +656,7 @@ fn join_using_passing_proves_grouped_laws() {
 }
 
 fn assert_has_duplicate_payment_rows(law_result: &serde_json::Value) {
-    let bag_payment_rows = law_result["outcome"]["Violated"]["inputs"]["payments"]["rows"]
+    let bag_payment_rows = law_result["outcome"]["Violated"]["inputs"]["public.payments"]["rows"]
         .as_array()
         .expect("payments input rows should be a JSON array");
     let distinct_payment_rows: BTreeSet<String> =
@@ -675,10 +675,10 @@ fn join_using_left_fanout_violates_uniqueness_and_sum_preservation() {
     assert!(text_run.stderr.is_empty(), "expected empty stderr, got: {}", text_run.stderr);
     for expected in [
         "FAIL  unique(order_id)",
-        "FAIL  preserves_sum(orders.amount -> amount)",
+        "FAIL  preserves_sum(public.orders.amount -> amount)",
         "FAIL  unique(order_id, payment_id)",
-        "Input table: orders",
-        "Input table: payments",
+        "Input table: public.orders",
+        "Input table: public.payments",
         "Query output",
     ] {
         assert!(

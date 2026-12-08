@@ -32,7 +32,7 @@ impl<'a> Extractor<'a> {
         for (table_name, schema) in &catalog.tables {
             let columns = schema.columns.iter().map(|col| col.name.clone()).collect();
             let sym_table = lookup_table(inputs, table_name)?;
-            let instance = self.table(sym_table, table_name.as_ref(), columns)?;
+            let instance = self.table(sym_table, &table_name.to_string(), columns)?;
             input_instances.insert(table_name.clone(), instance);
         }
         let output_columns = output_schema.columns.iter().map(|col| col.name.clone());
@@ -184,7 +184,7 @@ mod tests {
             let solver = Solver::new();
             assert_eq!(solver.check(), SatResult::Sat);
             let model = solver.get_model().expect("empty solver must produce a model");
-            let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
+            let plan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
             let text_domain = TextDomain::from_plan(&plan);
             let mut extractor = Extractor::new(&model, &text_domain);
             let table = sym_table(
@@ -213,7 +213,8 @@ mod tests {
             let solver = Solver::new();
             assert_eq!(solver.check(), SatResult::Sat);
             let model = solver.get_model().expect("empty solver must produce a model");
-            let plan = RelationalExpression::Scan { table: TableName::new("orders"), alias: None };
+            let plan =
+                RelationalExpression::Scan { table: TableName::public("orders"), alias: None };
             let text_domain = TextDomain::from_plan(&plan);
             let mut extractor = Extractor::new(&model, &text_domain);
             let table = sym_table(
@@ -327,7 +328,7 @@ mod tests {
             let solver = Solver::new();
             assert_eq!(solver.check(), SatResult::Sat);
             let model = solver.get_model().expect("empty solver must produce a model");
-            let plan = RelationalExpression::Scan { table: TableName::new("t"), alias: None };
+            let plan = RelationalExpression::Scan { table: TableName::public("t"), alias: None };
             let text_domain = TextDomain::from_plan(&plan);
             let mut extractor = Extractor::new(&model, &text_domain);
             let day = civil_date(2026, 11, 1);

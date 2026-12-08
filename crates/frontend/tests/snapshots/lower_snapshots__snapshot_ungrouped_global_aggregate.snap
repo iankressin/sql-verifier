@@ -4,4 +4,4 @@ expression: "format!(\"{}\", lowered.plan)"
 ---
 Project [total AS total, cnt AS cnt]
   Aggregate [aggs: SUM(amount) AS total, COUNT(*) AS cnt]
-    Scan orders
+    Scan public.orders

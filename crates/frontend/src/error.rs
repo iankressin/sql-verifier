@@ -145,7 +145,7 @@ mod tests {
 
         let span = TextSpan { offset: 7, len: 5 };
         let spanned = FrontendError::Ir {
-            source: IrError::UnknownTable(TableName::new("ghost")),
+            source: IrError::UnknownTable(TableName::public("ghost").qualifier()),
             span: Some(span),
         };
         assert_eq!(spanned.span(), Some(span));

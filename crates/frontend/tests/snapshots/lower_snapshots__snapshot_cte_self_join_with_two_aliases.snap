@@ -10,10 +10,10 @@ Project [a.order_id AS first_id, b.order_id AS second_id]
     Rename AS a
       Project [order_id AS order_id, customer_id AS customer_id]
         Filter [amount > 100]
-          Scan orders
+          Scan public.orders
     Rename AS b
       Project [order_id AS order_id, customer_id AS customer_id]
         Filter [amount > 100]
-          Scan orders
+          Scan public.orders
 
 [("first_id", Int, false), ("second_id", Int, false)]

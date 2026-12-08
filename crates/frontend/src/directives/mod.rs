@@ -214,7 +214,7 @@ impl<'a> LawParser<'a> {
 
     fn preserves_sum(&mut self) -> Result<Law, FrontendError> {
         self.token("(")?;
-        let input_table = TableName::new(self.ident()?);
+        let input_table = TableName::public(self.ident()?);
         self.rest = self.rest.strip_prefix('.').ok_or_else(|| self.err("expected `.`"))?;
         let input_column = ColumnName::new(self.adjacent_ident()?);
         self.token("->")?;

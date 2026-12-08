@@ -4,4 +4,4 @@ expression: "format!(\"{}\", lowered.plan)"
 ---
 Project [order_id AS id, amount AS order_amount, note AS order_note]
   Filter [(amount > 100) AND (note IS NOT NULL)]
-    Scan orders
+    Scan public.orders

@@ -36,13 +36,14 @@ impl SolverError {
 mod tests {
     use std::error::Error as _;
 
-    use sqlws_ir::{IrError, SqlType, TableName};
+    use sqlws_ir::{IrError, RelationName, SqlType, TableQualifier};
 
     use super::SolverError;
 
     #[test]
     fn ir_error_converts_and_chains_source() {
-        let ir_error = IrError::UnknownTable(TableName::new("orders"));
+        let ir_error =
+            IrError::UnknownTable(TableQualifier::unqualified(RelationName::new("orders")));
         let solver_error: SolverError = ir_error.clone().into();
         assert_eq!(solver_error, SolverError::Ir(ir_error));
         assert_eq!(solver_error.to_string(), "unknown table `orders`");

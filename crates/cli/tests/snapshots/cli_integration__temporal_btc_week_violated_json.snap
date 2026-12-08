@@ -21,7 +21,7 @@ expression: run.stdout
           "outcome": {
             "Violated": {
               "inputs": {
-                "int_binance_token_prices": {
+                "public.int_binance_token_prices": {
                   "columns": [
                     "token",
                     "open_time",

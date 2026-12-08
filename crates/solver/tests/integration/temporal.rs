@@ -183,7 +183,7 @@ fn strict_infinity_bounds_drop_exactly_the_infinite_dates() {
 }
 
 fn dropped_dates(cx: &Counterexample) -> Vec<Date> {
-    let days = &cx.inputs[&TableName::new("days")];
+    let days = &cx.inputs[&TableName::public("days")];
     let all_dates = column_values(days, "d", as_date);
     days.rows
         .iter()

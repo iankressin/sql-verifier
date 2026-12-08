@@ -58,7 +58,7 @@ fn schema_not_null_violation_is_rejected() {
         ),
     )]);
     let expected_error = OracleError::SchemaNotNullViolated {
-        table: TableName::new("orders"),
+        table: TableName::public("orders"),
         column: ColumnName::new("amount"),
         row_index: 1,
     };
@@ -139,7 +139,7 @@ fn unknown_input_table_is_rejected() {
         ),
         ("ghost", table_rows(&["id"], vec![row([CellValue::Int(1)])])),
     ]);
-    let expected_error = OracleError::UnknownInputTable(TableName::new("ghost"));
+    let expected_error = OracleError::UnknownInputTable(TableName::public("ghost"));
 
     assert_eq!(
         check_schema_and_axioms(&verification_spec, &input_tables),
@@ -168,7 +168,7 @@ fn cell_type_mismatch_is_rejected() {
         ),
     )]);
     let expected_error = OracleError::CellTypeMismatch {
-        table: TableName::new("orders"),
+        table: TableName::public("orders"),
         column: ColumnName::new("amount"),
         expected: SqlType::Int,
         actual: CellValue::Text("abc".to_owned()),
@@ -272,7 +272,7 @@ fn column_mismatch_and_row_shape_mismatch_are_rejected() {
 
     let reordered_cols = inputs([("orders", table_rows(&["amount", "id"], vec![]))]);
     let expected_col_err = OracleError::ColumnMismatch {
-        table: TableName::new("orders"),
+        table: TableName::public("orders"),
         expected: vec![ColumnName::new("id"), ColumnName::new("amount")],
         actual: vec![ColumnName::new("amount"), ColumnName::new("id")],
     };
@@ -288,7 +288,7 @@ fn column_mismatch_and_row_shape_mismatch_are_rejected() {
     let bad_row_inputs =
         inputs([("orders", table_rows(&["id", "amount"], vec![row([CellValue::Int(1)])]))]);
     let expected_row_err =
-        OracleError::RowShapeMismatch { table: TableName::new("orders"), row_index: 0 };
+        OracleError::RowShapeMismatch { table: TableName::public("orders"), row_index: 0 };
     assert_eq!(
         check_schema_and_axioms(&verification_spec, &bad_row_inputs),
         Err(expected_row_err.clone()),
@@ -338,6 +338,6 @@ fn missing_law_column_and_missing_input_table_errors_are_reported() {
     let sum_law = orders_preserves_sum_law();
     assert_eq!(
         evaluate_law(&BTreeMap::new(), &output, &sum_law),
-        Err(OracleError::MissingInputTableForLaw { table: TableName::new("orders") }),
+        Err(OracleError::MissingInputTableForLaw { table: TableName::public("orders") }),
     );
 }

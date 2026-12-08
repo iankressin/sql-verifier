@@ -93,7 +93,7 @@ fn orders_preserves_sum_law() -> Law {
 
 fn assert_axiom_violated(result: &Result<(), OracleError>, expected: &Axiom) {
     assert!(
-        matches!(result, Err(OracleError::AxiomViolated { axiom, .. }) if axiom == expected),
+        matches!(result, Err(OracleError::AxiomViolated { axiom, .. }) if axiom.as_ref() == expected),
         "expected AxiomViolated({expected:?}), got {result:?}",
     );
 }
