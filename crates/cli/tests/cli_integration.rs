@@ -50,6 +50,22 @@ const JOIN_USING_INVALID_AMBIGUOUS_QUERY_PATH: &str =
 const JOIN_USING_INVALID_DUPLICATE_QUERY_PATH: &str =
     "tests/fixtures/join_using_invalid_duplicate.sql";
 
+const NUMERIC_SCHEMA_PATH: &str = "tests/fixtures/schema_numeric.toml";
+const NUMERIC_STOCK_SCHEMA_PATH: &str = "tests/fixtures/schema_numeric_stock.toml";
+const INT_STOCK_SCHEMA_PATH: &str = "tests/fixtures/schema_int_stock.toml";
+const UNCONSTRAINED_NUMERIC_SCHEMA_PATH: &str = "tests/fixtures/schema_numeric_unconstrained.toml";
+const INVALID_TYPMOD_SCHEMA_PATH: &str = "tests/fixtures/schema_numeric_invalid_typmod.toml";
+const QUANTITY_TOTALS_QUERY_PATH: &str = "tests/fixtures/numeric_quantity_totals.sql";
+const NUMERIC_FANOUT_QUERY_PATH: &str = "tests/fixtures/numeric_left_join_fanout.sql";
+const NUMERIC_EMPTY_SUM_QUERY_PATH: &str = "tests/fixtures/numeric_empty_sum.sql";
+const NAN_QUANTITY_QUERY_PATH: &str = "tests/fixtures/numeric_nan_quantity.sql";
+const EXACT_EQUALITY_QUERY_PATH: &str = "tests/fixtures/numeric_exact_equality.sql";
+const ONE_THIRD_QUERY_PATH: &str = "tests/fixtures/numeric_one_third.sql";
+const ONE_HALF_QUERY_PATH: &str = "tests/fixtures/numeric_one_half.sql";
+const INVALID_NUMERIC_LITERAL_QUERY_PATH: &str = "tests/fixtures/numeric_invalid_literal.sql";
+const NUMERIC_FIELD_OVERFLOW_QUERY_PATH: &str = "tests/fixtures/numeric_field_overflow.sql";
+const NUMERIC_CAST_TO_BOOL_QUERY_PATH: &str = "tests/fixtures/numeric_cast_to_bool.sql";
+
 struct CliRun {
     status: ExitStatus,
     stdout: String,
@@ -128,14 +144,26 @@ fn violated_output_column(
     column: &str,
     cell_type: &str,
 ) -> Vec<String> {
-    let output = &result["outcome"]["Violated"]["output"];
-    let columns = output["columns"].as_array().expect("output columns should be a JSON array");
+    typed_column_values(&result["outcome"]["Violated"]["output"], column, cell_type)
+}
+
+fn violated_input_column(
+    result: &serde_json::Value,
+    table: &str,
+    column: &str,
+    cell_type: &str,
+) -> Vec<String> {
+    typed_column_values(&result["outcome"]["Violated"]["inputs"][table], column, cell_type)
+}
+
+fn typed_column_values(instance: &serde_json::Value, column: &str, cell_type: &str) -> Vec<String> {
+    let columns = instance["columns"].as_array().expect("table columns should be a JSON array");
     let index = columns
         .iter()
         .position(|name| name == column)
-        .unwrap_or_else(|| panic!("output should have column `{column}`, got: {columns:?}"));
-    let rows = output["rows"].as_array().expect("output rows should be a JSON array");
-    assert!(!rows.is_empty(), "a violated law should have output rows");
+        .unwrap_or_else(|| panic!("table should have column `{column}`, got: {columns:?}"));
+    let rows = instance["rows"].as_array().expect("table rows should be a JSON array");
+    assert!(!rows.is_empty(), "a counterexample table should have rows: {instance}");
     rows.iter()
         .map(|row| {
             let cell = &row["cells"][index];
@@ -844,4 +872,178 @@ fn join_using_invalid_duplicate_column_reports_span() {
         stderr.contains("USING (order_id, order_id)"),
         "expected source snippet in stderr, got: {stderr}",
     );
+}
+
+#[test]
+fn numeric_grouped_sum_preserves_amount_totals() {
+    let run = run_check(NUMERIC_SCHEMA_PATH, "text", QUANTITY_TOTALS_QUERY_PATH);
+
+    assert_eq!(run.status, ExitStatus::Pass);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    let expected = format!(
+        "==> {QUANTITY_TOTALS_QUERY_PATH} (bound: 3)\n\
+         PASS  unique(quantity)  [proven up to 3 rows/table]\n\
+         PASS  not_null(total_amount)  [proven up to 3 rows/table]\n\
+         PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]\n"
+    );
+    assert_eq!(run.stdout, expected);
+}
+
+#[test]
+fn numeric_left_join_fanout_violates_preserves_sum_text() {
+    let run = run_check(NUMERIC_SCHEMA_PATH, "text", NUMERIC_FANOUT_QUERY_PATH);
+
+    assert_eq!(run.status, ExitStatus::Violated);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    assert!(run.stdout.contains("FAIL  preserves_sum(public.orders.amount -> total_amount)"));
+    assert!(run.stdout.contains("Input table: public.orders"));
+    assert!(run.stdout.contains("Input table: public.payments"));
+
+    insta::assert_snapshot!("numeric_violated_text", run.stdout);
+}
+
+#[test]
+fn numeric_left_join_fanout_json_duplicates_order_amounts() {
+    let run = run_check(NUMERIC_SCHEMA_PATH, "json", NUMERIC_FANOUT_QUERY_PATH);
+
+    assert_eq!(run.status, ExitStatus::Violated);
+    assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
+    let report: serde_json::Value =
+        serde_json::from_str(&run.stdout).expect("stdout should be valid JSON");
+    let [preserves_sum] = law_results(&report) else {
+        panic!("expected one law result, got: {report}");
+    };
+    let amounts = violated_input_column(preserves_sum, "public.orders", "amount", "Numeric");
+    let totals = violated_output_column(preserves_sum, "total_amount", "Numeric");
+    assert!(totals.len() > amounts.len(), "fanout should repeat an order: {amounts:?} {totals:?}");
+    assert!(
+        totals.iter().all(|total| amounts.contains(total)),
+        "every output total should copy an input amount: {amounts:?} {totals:?}"
+    );
+
+    insta::assert_snapshot!("numeric_violated_json", run.stdout);
+}
+
+#[test]
+fn numeric_sum_over_empty_orders_is_null_despite_not_null_amount() {
+    let (status, report) = run_check_json(NUMERIC_SCHEMA_PATH, NUMERIC_EMPTY_SUM_QUERY_PATH);
+
+    assert_eq!(status, ExitStatus::Violated);
+    let [not_null_total] = law_results(&report) else {
+        panic!("expected one law result, got: {report}");
+    };
+    let counterexample = &not_null_total["outcome"]["Violated"];
+    assert_eq!(counterexample["inputs"]["public.orders"]["rows"], serde_json::json!([]));
+    assert_eq!(counterexample["output"]["rows"], serde_json::json!([{"cells": ["Null"]}]));
+}
+
+#[test]
+fn numeric_nan_quantity_breaks_a_filter_that_holds_for_int() {
+    let (int_status, int_report) = run_check_json(INT_STOCK_SCHEMA_PATH, NAN_QUANTITY_QUERY_PATH);
+    assert_eq!(int_status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&int_report), ["ProvenUpToBound"]);
+
+    // PostgreSQL: NaN + 1 is NaN and NaN > NaN is false, so the filter drops a NaN quantity.
+    let (status, report) = run_check_json(NUMERIC_STOCK_SCHEMA_PATH, NAN_QUANTITY_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Violated);
+    let [preserves_sum] = law_results(&report) else {
+        panic!("expected one law result, got: {report}");
+    };
+    let quantities = violated_input_column(preserves_sum, "public.stock", "quantity", "Numeric");
+    assert!(quantities.iter().any(|quantity| quantity == "NaN"), "got: {quantities:?}");
+
+    let run = run_check(NUMERIC_STOCK_SCHEMA_PATH, "text", NAN_QUANTITY_QUERY_PATH);
+    assert_eq!(run.status, ExitStatus::Violated);
+    insta::assert_snapshot!("numeric_nan_quantity_text", run.stdout);
+}
+
+#[test]
+fn numeric_value_equality_and_int_promotion_verify_cleanly() {
+    let (status, report) = run_check_json(NUMERIC_SCHEMA_PATH, EXACT_EQUALITY_QUERY_PATH);
+
+    assert_eq!(status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound"]);
+}
+
+#[test]
+fn unconstrained_numeric_rejects_non_decimal_models() {
+    // A finite PostgreSQL numeric is a terminating decimal, so no x has x + x + x = 1, while 0.5 + 0.5 = 1.
+    let (third_status, third_report) =
+        run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, ONE_THIRD_QUERY_PATH);
+    assert_eq!(third_status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&third_report), ["ProvenUpToBound"]);
+
+    let (half_status, half_report) =
+        run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, ONE_HALF_QUERY_PATH);
+    assert_eq!(half_status, ExitStatus::Violated);
+    let [not_null_y] = law_results(&half_report) else {
+        panic!("expected one law result, got: {half_report}");
+    };
+    assert_eq!(violated_input_column(not_null_y, "public.t", "x", "Numeric"), ["0.5"]);
+}
+
+#[test]
+fn invalid_numeric_literal_reports_span_on_literal() {
+    let stderr = check_error_stderr(
+        NUMERIC_SCHEMA_PATH,
+        INVALID_NUMERIC_LITERAL_QUERY_PATH,
+        "invalid input syntax for type numeric: \"abc\"",
+    );
+    insta::assert_snapshot!("numeric_invalid_literal_stderr", stderr);
+}
+
+#[test]
+fn numeric_typmod_overflow_reports_span_on_literal() {
+    let stderr = check_error_stderr(
+        NUMERIC_SCHEMA_PATH,
+        NUMERIC_FIELD_OVERFLOW_QUERY_PATH,
+        "numeric field overflow",
+    );
+    insta::assert_snapshot!("numeric_field_overflow_stderr", stderr);
+}
+
+#[test]
+fn numeric_cast_to_bool_reports_span_on_operand() {
+    let stderr = check_error_stderr(
+        NUMERIC_SCHEMA_PATH,
+        NUMERIC_CAST_TO_BOOL_QUERY_PATH,
+        "cannot cast type NUMERIC to BOOL",
+    );
+    insta::assert_snapshot!("numeric_cast_to_bool_stderr", stderr);
+}
+
+#[test]
+fn invalid_numeric_typmod_in_schema_reports_span_on_type() {
+    let run = run_cli(&[
+        "sqlws",
+        "check",
+        "--schema",
+        INVALID_TYPMOD_SCHEMA_PATH,
+        NUMERIC_EMPTY_SUM_QUERY_PATH,
+    ]);
+
+    assert_eq!(run.status, ExitStatus::Error);
+    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
+    assert!(
+        run.stderr.contains("NUMERIC precision 0 must be between 1 and 1000"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(INVALID_TYPMOD_SCHEMA_PATH), "{}", run.stderr);
+    insta::assert_snapshot!("numeric_invalid_typmod_stderr", run.stderr);
+}
+
+#[test]
+fn numeric_exit_codes_from_compiled_binary() {
+    let (pass_code, pass_stdout, _) =
+        run_binary(&["check", "--schema", NUMERIC_SCHEMA_PATH, QUANTITY_TOTALS_QUERY_PATH]);
+    assert_eq!(pass_code, Some(0), "stdout: {pass_stdout}");
+
+    let (fail_code, fail_stdout, _) =
+        run_binary(&["check", "--schema", NUMERIC_SCHEMA_PATH, NUMERIC_FANOUT_QUERY_PATH]);
+    assert_eq!(fail_code, Some(1), "stdout: {fail_stdout}");
+
+    let (error_code, _, error_stderr) =
+        run_binary(&["check", "--schema", NUMERIC_SCHEMA_PATH, INVALID_NUMERIC_LITERAL_QUERY_PATH]);
+    assert_eq!(error_code, Some(2), "stderr: {error_stderr}");
 }

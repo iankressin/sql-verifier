@@ -1,0 +1,6 @@
+[[tables]]
+name = "t"
+columns = [
+  { name = "x", type = "numeric" },
+  { name = "y", type = "int" },
+]

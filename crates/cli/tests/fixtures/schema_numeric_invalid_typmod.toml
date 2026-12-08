@@ -1,0 +1,6 @@
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = false },
+  { name = "amount", type = "numeric(0,2)", nullable = false },
+]

@@ -183,8 +183,8 @@ mod tests {
     use miette::Diagnostic;
     use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
-        CellValue, CivilDate, CivilTime, ColumnName, Counterexample, Date, Law, LawResult, Row,
-        TableInstance, TableName, Timestamp, VerificationBound, VerificationOutcome,
+        CellValue, CivilDate, CivilTime, ColumnName, Counterexample, Date, Decimal, Law, LawResult,
+        Numeric, Row, TableInstance, TableName, Timestamp, VerificationBound, VerificationOutcome,
     };
     use sqlws_solver::SolverError;
 
@@ -218,6 +218,11 @@ mod tests {
         String::from_utf8(buf).unwrap()
     }
 
+    fn finite_numeric(negative: bool, digits: &str, exponent: i64) -> CellValue {
+        let decimal = Decimal::from_parts(negative, digits, exponent).expect("valid decimal parts");
+        CellValue::Numeric(Numeric::Finite(decimal))
+    }
+
     fn sample_law() -> Law {
         Law::NotNull { column: ColumnName::new("id") }
     }
@@ -248,6 +253,54 @@ mod tests {
         assert_eq!(format_cell(&CellValue::Bool(false)), "false");
         assert_eq!(format_cell(&CellValue::Text(String::from("alice"))), "\"alice\"");
         assert_eq!(format_cell(&CellValue::Text(String::from("<NULL>"))), "\"<NULL>\"");
+        assert_eq!(format_cell(&finite_numeric(false, "1250", 2)), "12.5");
+        assert_eq!(format_cell(&finite_numeric(true, "1", -2)), "-0.001");
+        assert_eq!(format_cell(&finite_numeric(false, "12", 4)), "1200");
+        assert_eq!(format_cell(&finite_numeric(false, "1", 25)), "1000000000000000000000000");
+        assert_eq!(format_cell(&CellValue::Numeric(Numeric::zero())), "0");
+        assert_eq!(format_cell(&CellValue::Numeric(Numeric::NaN)), "NaN");
+        assert_eq!(format_cell(&CellValue::Numeric(Numeric::Infinity)), "Infinity");
+        assert_eq!(format_cell(&CellValue::Numeric(Numeric::NegInfinity)), "-Infinity");
+    }
+
+    #[test]
+    fn numeric_cells_serialize_to_json_as_canonical_postgres_text_and_round_trip() {
+        let cells = vec![
+            finite_numeric(false, "125", 2),
+            finite_numeric(true, "1", -2),
+            CellValue::Numeric(Numeric::NaN),
+            CellValue::Numeric(Numeric::Infinity),
+            CellValue::Numeric(Numeric::NegInfinity),
+        ];
+        let json = serde_json::to_value(&cells).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"Numeric": "12.5"},
+                {"Numeric": "-0.001"},
+                {"Numeric": "NaN"},
+                {"Numeric": "Infinity"},
+                {"Numeric": "-Infinity"},
+            ])
+        );
+        let decoded: Vec<CellValue> = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, cells);
+        let non_canonical = [
+            serde_json::json!(12.5),
+            serde_json::json!("12.50"),
+            serde_json::json!("012.5"),
+            serde_json::json!(".5"),
+            serde_json::json!("+12.5"),
+            serde_json::json!("-0"),
+            serde_json::json!("1e3"),
+            serde_json::json!("nan"),
+            serde_json::json!("inf"),
+        ];
+        for value in non_canonical {
+            let cell = serde_json::json!({"Numeric": value});
+            let decoded = serde_json::from_value::<CellValue>(cell.clone());
+            assert!(decoded.is_err(), "{cell} should be rejected, got: {decoded:?}");
+        }
     }
 
     fn civil_timestamp(year: i32, month: u8, day: u8, time: CivilTime) -> Timestamp {
@@ -350,19 +403,21 @@ PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table
         inputs.insert(
             TableName::public("orders"),
             make_table(
-                &["id", "active", "note", "empty"],
+                &["id", "active", "note", "empty", "amount"],
                 vec![
                     make_row(vec![
                         CellValue::Int(1),
                         CellValue::Bool(true),
                         CellValue::Text(String::from("ok")),
                         CellValue::Null,
+                        finite_numeric(true, "1", -2),
                     ]),
                     make_row(vec![
                         CellValue::Null,
                         CellValue::Bool(false),
                         CellValue::Text(String::from("bad")),
                         CellValue::Null,
+                        CellValue::Numeric(Numeric::NaN),
                     ]),
                 ],
             ),
@@ -391,6 +446,8 @@ PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table
         assert!(rendered.contains("false"));
         assert!(rendered.contains("\"ok\""));
         assert!(rendered.contains("\"bad\""));
+        assert!(rendered.contains("┆ -0.001 │"));
+        assert!(rendered.contains("┆ NaN    │"));
         assert!(rendered.contains("  Query output (1 row)\n  ┌"));
         for line in rendered.lines().skip(2) {
             assert!(line.starts_with("  "), "expected 2-space indent: {line:?}");
