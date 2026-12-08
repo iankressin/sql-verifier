@@ -7,8 +7,7 @@ use sqlws_frontend::{
 };
 use sqlws_ir::{
     Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, NumericTypmod, SchemaName, SqlType,
-    TableName,
-    TableSchema,
+    TableName, TableSchema,
 };
 
 fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
@@ -138,7 +137,7 @@ fn numeric_column_schema(ty: &str) -> String {
 fn parsed_price_column(ty: &str) -> ColumnDef {
     let spec = parse_schema_toml(&numeric_column_schema(ty))
         .unwrap_or_else(|err| panic!("`{ty}` should parse: {err:?}"));
-    let table = spec.catalog().table(&TableName::new("items")).expect("items table");
+    let table = spec.catalog().table(&TableName::public("items")).expect("items table");
     table.column(&ColumnName::new("price")).expect("price column").clone()
 }
 

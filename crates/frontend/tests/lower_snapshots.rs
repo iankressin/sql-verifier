@@ -771,18 +771,24 @@ fn lowers_decimal_literals_as_numeric() {
     let compared = lower_ok("SELECT order_id FROM orders WHERE amount > 1.5");
     assert_eq!(
         format!("{}", compared.plan),
-        "Project [order_id AS order_id]\n  Filter [amount > NUMERIC '1.5']\n    Scan orders"
+        "Project [order_id AS order_id]\n  Filter [amount > NUMERIC '1.5']\n    Scan public.orders"
     );
 
     let projected = lower_ok("SELECT 1.5 AS ratio FROM orders");
-    assert_eq!(format!("{}", projected.plan), "Project [NUMERIC '1.5' AS ratio]\n  Scan orders");
+    assert_eq!(
+        format!("{}", projected.plan),
+        "Project [NUMERIC '1.5' AS ratio]\n  Scan public.orders"
+    );
     assert_eq!(
         schema_summary(&projected.output_schema.columns),
         vec![("ratio", SqlType::Numeric, false)]
     );
 
     let scientific = lower_ok("SELECT 1e5 AS sci FROM orders");
-    assert_eq!(format!("{}", scientific.plan), "Project [NUMERIC '100000' AS sci]\n  Scan orders");
+    assert_eq!(
+        format!("{}", scientific.plan),
+        "Project [NUMERIC '100000' AS sci]\n  Scan public.orders"
+    );
 }
 
 #[test]
@@ -877,7 +883,7 @@ fn lowers_integer_literals_beyond_bigint_as_numeric() {
             format!("{}", lowered.plan),
             format!(
                 "Project [order_id AS order_id]\n  Filter [amount > NUMERIC '{value}']\n    \
-                 Scan orders"
+                 Scan public.orders"
             ),
             "`{sql}`"
         );

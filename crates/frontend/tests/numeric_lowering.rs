@@ -403,7 +403,7 @@ fn sum_of_a_numeric_column_is_a_nullable_numeric() {
     assert_eq!(
         plan.to_string(),
         "Project [total AS total]\n  Aggregate [aggs: SUM(amount) AS total]\n    \
-         Filter [amount > NUMERIC '0']\n      Scan ledger"
+         Filter [amount > NUMERIC '0']\n      Scan public.ledger"
     );
 }
 
