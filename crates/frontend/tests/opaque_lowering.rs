@@ -179,6 +179,7 @@ fn opaque_operands_reject_ordering_arithmetic_sum_and_other_types() {
         ),
         ("SELECT v FROM accounts WHERE id >= v", opaque_as_int(TypeContext::OrderingComparison)),
         ("SELECT id + 1 AS next FROM accounts", opaque_as_int(TypeContext::ArithmeticOperand)),
+        ("SELECT id + 'a' AS next FROM accounts", opaque_as_int(TypeContext::ArithmeticOperand)),
         ("SELECT -id AS neg FROM accounts", opaque_as_int(TypeContext::UnaryNegationOperand)),
         ("SELECT SUM(other_id) AS total FROM accounts", opaque_as_int(TypeContext::SumArgument)),
         (

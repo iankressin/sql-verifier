@@ -379,7 +379,7 @@ The scale may be negative or exceed the precision: `numeric(2,-3)` holds `12000`
 
 ### Opaque Columns (`opaque`)
 
-`opaque` stands for a PostgreSQL type sqlws does not model: `uuid`, `json`, `jsonb`, `inet`, `char(n)`, `citext`, `interval`, `time`, arrays, enums and the like. The [`sqlws-schema`](https://github.com/iankressin/sql-verifier/tree/main/skills/sqlws-schema) script writes each such column as `type = "opaque"` with a `# uuid` comment naming its real type; `text` and `varchar` columns stay `text`.
+`opaque` stands for a PostgreSQL type (or a `text`/`varchar` column with a nondeterministic collation) sqlws does not model: `uuid`, `json`, `jsonb`, `inet`, `char(n)`, `citext`, `interval`, `time`, arrays, enums and the like. The [`sqlws-schema`](https://github.com/iankressin/sql-verifier/tree/main/skills/sqlws-schema) script writes each such column as `type = "opaque"` with a `# uuid` comment naming its real type; `text` and `varchar` columns with deterministic collations stay `text`.
 
 sqlws knows only whether two opaque values are equal, so it supports what needs nothing more:
 
@@ -400,7 +400,7 @@ WHERE id = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
 
 With `id` declared `opaque`, sqlws exits `2` and points at the first literal. Declaring the column `text` to get such a query through brings the false proof back.
 
-**Counterexample rendering.** Opaque cells print as labels `v0`, `v1`, … without quotes, one label per distinct value, so equal labels mean equal values; any distinct values of the real type reproduce the counterexample. JSON output tags them `{"Opaque": "v0"}`.
+**Counterexample rendering.** Opaque cells print as labels `v0`, `v1`, … without quotes, one label per distinct value, so equal labels mean equal values; distinct values of the real type reproduce the counterexample when the real type has at least that many values. JSON output tags them `{"Opaque": "v0"}`.
 
 ---
 

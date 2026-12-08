@@ -178,3 +178,9 @@ CREATE TABLE routes (
   route_id integer PRIMARY KEY,
   net cidr REFERENCES subnets (net)
 );
+CREATE COLLATION ci_handle (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+CREATE TABLE ci_users (
+  handle text COLLATE ci_handle NOT NULL,
+  note text
+);
+INSERT INTO ci_users (handle, note) VALUES ('alice', NULL);

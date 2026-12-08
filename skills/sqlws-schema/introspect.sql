@@ -188,6 +188,10 @@ col AS (
     format_type(a.atttypid, a.atttypmod) AS declared,
     coalesce(db.base, a.atttypid) AS base,
     CASE WHEN db.typid IS NULL THEN a.atttypmod ELSE db.typmod END AS base_typmod,
+    a.attcollation,
+    -- Nondeterministic collations (e.g. case-insensitive ICU) can treat distinct spellings as
+    -- equal, so text/varchar columns using one must be opaque rather than text.
+    coalesce((SELECT collisdeterministic FROM pg_collation WHERE oid = a.attcollation), true) AS deterministic_collation,
     -- PostgreSQL 18 sets attnotnull for a NOT NULL constraint added NOT VALID, though
     -- rows that predate it may still hold NULL.
     EXISTS (
@@ -212,16 +216,20 @@ typed AS (
       WHEN c.base = 'date'::regtype THEN 'date'
       WHEN c.base = 'timestamp'::regtype THEN 'timestamp'
       WHEN c.base = 'timestamptz'::regtype THEN 'timestamptz'
-      WHEN c.base IN ('text'::regtype, 'varchar'::regtype) THEN 'text'
-      -- PostgreSQL reads a literal through the column type's input function, which can give
-      -- two spellings one value (uuid case, jsonb key order, char(n) trailing spaces). sqlws
-      -- rejects literals on an opaque column, where it would treat them as distinct text.
+      WHEN c.base IN ('text'::regtype, 'varchar'::regtype) AND c.deterministic_collation THEN 'text'
+      -- PostgreSQL reads a literal through the column type's input function (or compares via a
+      -- nondeterministic collation), which can give two spellings one value (uuid case, jsonb key
+      -- order, char(n) trailing spaces, case-insensitive collations). sqlws rejects literals on an
+      -- opaque column, where it would treat them as distinct text.
       ELSE 'opaque'
     END AS ty,
-    c.base NOT IN (
-      'int2'::regtype, 'int4'::regtype, 'int8'::regtype, 'numeric'::regtype,
-      'bool'::regtype, 'text'::regtype, 'varchar'::regtype,
-      'date'::regtype, 'timestamp'::regtype, 'timestamptz'::regtype
+    (
+      c.base NOT IN (
+        'int2'::regtype, 'int4'::regtype, 'int8'::regtype, 'numeric'::regtype,
+        'bool'::regtype, 'text'::regtype, 'varchar'::regtype,
+        'date'::regtype, 'timestamp'::regtype, 'timestamptz'::regtype
+      )
+      OR (c.base IN ('text'::regtype, 'varchar'::regtype) AND NOT c.deterministic_collation)
     ) AS opaque
   FROM col c
 ),
@@ -381,7 +389,7 @@ fk_judged AS (
       WHEN split_part(cq.ty, '(', 1) <> split_part(pq.ty, '(', 1) THEN 'type_mismatch'
       -- Every type sqlws cannot model is written as opaque. A key between two such types,
       -- such as cidr to inet, compares through a cross-type operator sqlws cannot check.
-      WHEN cq.ty = 'opaque' AND cq.base <> pq.base THEN 'opaque_mismatch'
+      WHEN cq.ty = 'opaque' AND (cq.base <> pq.base OR cq.attcollation <> pq.attcollation) THEN 'opaque_mismatch'
       ELSE 'ok'
     END AS verdict
   FROM foreign_key f
@@ -426,7 +434,9 @@ table_block AS (
       string_agg(
         format('  { name = %s, type = "%s", nullable = %s },%s',
           q.name_q, q.ty, CASE WHEN q.not_null THEN 'false' ELSE 'true' END,
-          CASE WHEN q.opaque THEN ' # ' || regexp_replace(q.declared, :'control_chars', '?', 'g') ELSE '' END),
+          CASE WHEN q.opaque THEN ' # ' || regexp_replace(q.declared, :'control_chars', '?', 'g')
+            || CASE WHEN q.base IN ('text'::regtype, 'varchar'::regtype) AND NOT q.deterministic_collation THEN ' (nondeterministic collation)' ELSE '' END
+            ELSE '' END),
         E'\n' ORDER BY q.attnum)) AS block
   FROM quoted q
   GROUP BY q.relid, q.nsp, q.rel
@@ -480,9 +490,10 @@ session_note AS (
 notes_block AS (
   SELECT concat_ws(E'\n',
     '# Notes. The database enforces more than this file says, and sqlws assumes only what the file says.',
-    (SELECT '#   Columns with a "# type" comment hold a type sqlws cannot model. They are written as'
-      || E'\n#   type = "opaque": =, <>, IS NULL, GROUP BY, DISTINCT and COUNT between columns match the'
-      || E'\n#   database. Comparing one with a string literal, ordering and arithmetic are rejected.'
+    (SELECT '#   Columns with a "# type" comment hold a type (or nondeterministic collation) sqlws cannot model.'
+      || E'\n#   They are written as type = "opaque": =, <>, IS NULL, GROUP BY, DISTINCT and COUNT between'
+      || E'\n#   columns match the database (types without an = operator such as json, point or xml are not'
+      || E'\n#   detected). Comparing one with a string literal, ordering and arithmetic are rejected.'
       WHERE EXISTS (SELECT 1 FROM quoted WHERE opaque)),
     (SELECT string_agg(regexp_replace(format('#   [session]: %s', n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.ord) FROM session_note n),
     (SELECT string_agg(regexp_replace(format('#   %s.%s: %s', n.nsp, n.rel, n.text), :'control_chars', '?', 'g'), E'\n' ORDER BY n.nsp COLLATE "C", n.rel COLLATE "C", n.ord, n.text COLLATE "C") FROM note n),

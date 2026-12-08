@@ -72,11 +72,12 @@ We will add `SqlType::Opaque`, spelled `opaque` in `schema.toml` and displayed `
 ### `sqlws-schema` skill
 
 * `introspect.sql` emits `type = "opaque"` (keeping the `# <pg type>` comment) for every
-  unmodelled PostgreSQL type instead of `type = "text"`. True `text` and `varchar` columns remain
-  `type = "text"`.
-* Foreign keys between two `opaque` columns of different PostgreSQL base types (for example
-  `uuid` vs `text`) are prevented by checking PostgreSQL base type compatibility in `introspect.sql`
-  so unrelated opaque columns cannot accidentally form a key.
+  unmodelled PostgreSQL type — and for `text`/`varchar` columns using a nondeterministic collation
+  (`pg_collation.collisdeterministic = false`) — instead of `type = "text"`. Deterministic `text`
+  and `varchar` columns remain `type = "text"`.
+* Foreign keys between two `opaque` columns of different PostgreSQL base types or collations (for
+  example `cidr` referencing `inet`) are prevented by checking PostgreSQL base type and collation
+  equality in `introspect.sql` so unrelated opaque columns cannot accidentally form a key.
 
 ## Consequences
 
