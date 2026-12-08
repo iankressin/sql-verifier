@@ -12,7 +12,7 @@ expression: run.stdout
         {
           "law": {
             "PreservesSum": {
-              "input_table": "orders",
+              "input_table": "public.orders",
               "input_column": "amount",
               "output_column": "total_amount"
             }
@@ -20,7 +20,7 @@ expression: run.stdout
           "outcome": {
             "Violated": {
               "inputs": {
-                "orders": {
+                "public.orders": {
                   "columns": [
                     "order_id",
                     "amount",
@@ -54,7 +54,7 @@ expression: run.stdout
                     }
                   ]
                 },
-                "payments": {
+                "public.payments": {
                   "columns": [
                     "payment_id",
                     "order_id"

@@ -884,7 +884,7 @@ fn numeric_grouped_sum_preserves_amount_totals() {
         "==> {QUANTITY_TOTALS_QUERY_PATH} (bound: 3)\n\
          PASS  unique(quantity)  [proven up to 3 rows/table]\n\
          PASS  not_null(total_amount)  [proven up to 3 rows/table]\n\
-         PASS  preserves_sum(orders.amount -> total_amount)  [proven up to 3 rows/table]\n"
+         PASS  preserves_sum(public.orders.amount -> total_amount)  [proven up to 3 rows/table]\n"
     );
     assert_eq!(run.stdout, expected);
 }
@@ -895,9 +895,9 @@ fn numeric_left_join_fanout_violates_preserves_sum_text() {
 
     assert_eq!(run.status, ExitStatus::Violated);
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
-    assert!(run.stdout.contains("FAIL  preserves_sum(orders.amount -> total_amount)"));
-    assert!(run.stdout.contains("Input table: orders"));
-    assert!(run.stdout.contains("Input table: payments"));
+    assert!(run.stdout.contains("FAIL  preserves_sum(public.orders.amount -> total_amount)"));
+    assert!(run.stdout.contains("Input table: public.orders"));
+    assert!(run.stdout.contains("Input table: public.payments"));
 
     insta::assert_snapshot!("numeric_violated_text", run.stdout);
 }
@@ -913,7 +913,7 @@ fn numeric_left_join_fanout_json_duplicates_order_amounts() {
     let [preserves_sum] = law_results(&report) else {
         panic!("expected one law result, got: {report}");
     };
-    let amounts = violated_input_column(preserves_sum, "orders", "amount", "Numeric");
+    let amounts = violated_input_column(preserves_sum, "public.orders", "amount", "Numeric");
     let totals = violated_output_column(preserves_sum, "total_amount", "Numeric");
     assert!(totals.len() > amounts.len(), "fanout should repeat an order: {amounts:?} {totals:?}");
     assert!(
@@ -933,7 +933,7 @@ fn numeric_sum_over_empty_orders_is_null_despite_not_null_amount() {
         panic!("expected one law result, got: {report}");
     };
     let counterexample = &not_null_total["outcome"]["Violated"];
-    assert_eq!(counterexample["inputs"]["orders"]["rows"], serde_json::json!([]));
+    assert_eq!(counterexample["inputs"]["public.orders"]["rows"], serde_json::json!([]));
     assert_eq!(counterexample["output"]["rows"], serde_json::json!([{"cells": ["Null"]}]));
 }
 
@@ -949,7 +949,7 @@ fn numeric_nan_quantity_breaks_a_filter_that_holds_for_int() {
     let [preserves_sum] = law_results(&report) else {
         panic!("expected one law result, got: {report}");
     };
-    let quantities = violated_input_column(preserves_sum, "stock", "quantity", "Numeric");
+    let quantities = violated_input_column(preserves_sum, "public.stock", "quantity", "Numeric");
     assert!(quantities.iter().any(|quantity| quantity == "NaN"), "got: {quantities:?}");
 
     let run = run_check(NUMERIC_STOCK_SCHEMA_PATH, "text", NAN_QUANTITY_QUERY_PATH);
@@ -979,7 +979,7 @@ fn unconstrained_numeric_rejects_non_decimal_models() {
     let [not_null_y] = law_results(&half_report) else {
         panic!("expected one law result, got: {half_report}");
     };
-    assert_eq!(violated_input_column(not_null_y, "t", "x", "Numeric"), ["0.5"]);
+    assert_eq!(violated_input_column(not_null_y, "public.t", "x", "Numeric"), ["0.5"]);
 }
 
 #[test]
