@@ -1,0 +1,160 @@
+name: Factory rework
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        type: number
+        required: true
+      issue:
+        type: number
+        required: true
+      round:
+        type: number
+        required: true
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  INSTA_UPDATE: "no"
+
+jobs:
+  rework:
+    name: rework
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      id-token: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ inputs.pr }}
+      ISSUE: ${{ inputs.issue }}
+      ROUND: ${{ inputs.round }}
+      BRANCH: factory/issue-${{ inputs.issue }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Load the factory from main
+        run: |
+          echo "WORK=$RUNNER_TEMP/factory" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/factory/src"
+          git archive origin/main .github/factory | tar -x -C "$RUNNER_TEMP/factory/src"
+
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just,cargo-nextest,cargo-deny,cargo-machete
+
+      - name: Warm the build on main
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo nextest run --workspace --no-run
+
+      - name: Switch to the branch and gather the inputs
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git checkout -B "$BRANCH" "origin/$BRANCH"
+          echo "before=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 "$WORK/src/.github/factory/factory.py" latest-review --pr "$PR" --out "$WORK/review.md"
+          python3 "$WORK/src/.github/factory/factory.py" read-plan --issue "$ISSUE" --out "$WORK/plan.md"
+          python3 "$WORK/src/.github/factory/factory.py" history --pr "$PR" --out "$WORK/history.md"
+
+      - name: Fix what the review names
+        id: claude
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        timeout-minutes: 140
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: claude[bot]
+          restrict_untrusted_prs: "false"
+          prompt: |
+            Run: rework round ${{ env.ROUND }} of 3 on pull request #${{ env.PR }} for issue #${{ env.ISSUE }} in ${{ github.repository }}.
+            Instructions: ${{ env.WORK }}/src/.github/factory/prompts/rework.md. Read them first and follow them.
+            Branch: ${{ env.BRANCH }}, checked out.
+            Review to answer: ${{ env.WORK }}/review.md
+            Plan: ${{ env.WORK }}/plan.md
+            Earlier reviews and rework replies: ${{ env.WORK }}/history.md
+            Push command: git push origin ${{ env.BRANCH }}
+            Write the rework summary to: ${{ env.WORK }}/rework.md
+            Checks: just fmt-check lint docs policy && just test ci
+          claude_args: >-
+            --model claude-opus-5-5
+            --permission-mode acceptEdits
+            --add-dir ${{ env.WORK }}
+            --allowedTools "Agent,Bash(just:*),Bash(cargo:*),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin ${{ env.BRANCH }})"
+            --disallowedTools "Bash(gh:*)"
+            --json-schema '{"type":"object","properties":{"outcome":{"type":"string","enum":["pushed","stopped"]},"reason":{"type":"string"}},"required":["outcome","reason"],"additionalProperties":false}'
+
+      - name: Read the result
+        id: result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          if [ -z "$RESULT" ]; then RESULT='{}'; fi
+          outcome="$(jq -r '.outcome // "stopped"' <<< "$RESULT" 2> /dev/null || echo stopped)"
+          case "$outcome" in pushed | stopped) ;; *) outcome=stopped ;; esac
+          jq -r '.reason // "The run failed before the agent reported a result."' <<< "$RESULT" > "$WORK/reason.md" 2> /dev/null \
+            || echo "The agent's result could not be read." > "$WORK/reason.md"
+          sha="$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)"
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Post the rework summary
+        if: always() && steps.result.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.result.outputs.sha }}
+        run: |
+          if [ ! -s "$WORK/rework.md" ]; then
+            echo "The agent wrote no rework summary." > "$WORK/rework.md"
+          fi
+          python3 "$WORK/src/.github/factory/factory.py" post-rework \
+            --pr "$PR" --round "$ROUND" --sha "$SHA" --file "$WORK/rework.md"
+
+      - name: Hand off when nothing was pushed
+        if: steps.result.outputs.outcome == 'pushed' && steps.result.outputs.sha == steps.inputs.outputs.before
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 "$WORK/src/.github/factory/factory.py" handoff
+          --number "$PR"
+          --message "rework round ${{ inputs.round }} added no commits, so no new review will run. See its summary above."
+
+      - name: Hand off after the last round
+        if: steps.result.outputs.outcome == 'pushed' && steps.result.outputs.sha != steps.inputs.outputs.before && inputs.round >= 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 "$WORK/src/.github/factory/factory.py" handoff
+          --number "$PR"
+          --message "three rounds of automated review and fixes are done. This pull request is ready for your review."
+
+      - name: Hand off after a stop
+        if: always() && (failure() || steps.result.outputs.outcome == 'stopped')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 "$WORK/src/.github/factory/factory.py" handoff --number "$PR" \
+            --message "rework round ${{ inputs.round }} stopped, so the factory stopped on this pull request." \
+            --file "$WORK/reason.md"
+          exit 1
+
+      - name: Check for a merge conflict
+        if: steps.result.outputs.outcome == 'pushed' && steps.result.outputs.sha != steps.inputs.outputs.before && inputs.round < 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$WORK/src/.github/factory/factory.py" check-mergeable --pr "$PR"

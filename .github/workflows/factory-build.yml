@@ -1,0 +1,127 @@
+name: Factory build
+
+on:
+  workflow_call:
+    inputs:
+      issue:
+        type: number
+        required: true
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  INSTA_UPDATE: "no"
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      id-token: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ inputs.issue }}
+      BRANCH: factory/issue-${{ inputs.issue }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Load the factory from main
+        run: |
+          echo "WORK=$RUNNER_TEMP/factory" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/factory/src"
+          git archive origin/main .github/factory | tar -x -C "$RUNNER_TEMP/factory/src"
+
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just,cargo-nextest,cargo-deny,cargo-machete
+
+      - name: Warm the build on main
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo nextest run --workspace --no-run
+
+      - name: Read the plan and the branch
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 "$WORK/src/.github/factory/factory.py" read-plan --issue "$ISSUE" --out "$WORK/plan.md" >> "$GITHUB_OUTPUT"
+          if git rev-parse --verify --quiet "refs/remotes/origin/$BRANCH" > /dev/null; then
+            git checkout -B "$BRANCH" "origin/$BRANCH"
+            echo "resume=yes" >> "$GITHUB_OUTPUT"
+          else
+            git checkout -b "$BRANCH"
+            echo "resume=no" >> "$GITHUB_OUTPUT"
+          fi
+          pr="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          echo "pr=${pr:-none}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the plan
+        id: claude
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        timeout-minutes: 300
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            Run: build for issue #${{ env.ISSUE }} in ${{ github.repository }}.
+            Instructions: ${{ env.WORK }}/src/.github/factory/prompts/build.md. Read them first and follow them.
+            Plan version ${{ steps.plan.outputs.version }}: ${{ env.WORK }}/plan.md
+            Branch: ${{ env.BRANCH }}, checked out. Resume: ${{ steps.plan.outputs.resume }}.
+            Existing pull request: ${{ steps.plan.outputs.pr }}
+            Push command: git push origin ${{ env.BRANCH }}
+            Pull request body: ${{ env.WORK }}/pr-body.md
+            Checks: just fmt-check lint docs policy && just test ci
+          claude_args: >-
+            --model claude-opus-5-5
+            --permission-mode acceptEdits
+            --add-dir ${{ env.WORK }}
+            --allowedTools "Agent,Bash(just:*),Bash(cargo:*),Bash(date:*),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin ${{ env.BRANCH }}),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(gh pr view:*),Bash(gh pr ready:*)"
+            --json-schema '{"type":"object","properties":{"outcome":{"type":"string","enum":["pr_opened","stopped"]},"pr_number":{"type":"integer"},"reason":{"type":"string"}},"required":["outcome","pr_number","reason"],"additionalProperties":false}'
+
+      - name: Read the result
+        id: result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          if [ -z "$RESULT" ]; then RESULT='{}'; fi
+          outcome="$(jq -r '.outcome // "stopped"' <<< "$RESULT" 2> /dev/null || echo stopped)"
+          case "$outcome" in pr_opened | stopped) ;; *) outcome=stopped ;; esac
+          jq -r '.reason // "The run failed before the agent reported a result."' <<< "$RESULT" > "$WORK/reason.md" 2> /dev/null \
+            || echo "The agent's result could not be read." > "$WORK/reason.md"
+          pr="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ "$outcome" = pr_opened ] && [ -z "$pr" ]; then
+            outcome=stopped
+            echo "The agent reported a pull request, but none is open for $BRANCH." > "$WORK/reason.md"
+          fi
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+          echo "target=${pr:-$ISSUE}" >> "$GITHUB_OUTPUT"
+
+      - name: Hand off
+        if: always() && (failure() || steps.result.outputs.outcome == 'stopped')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.result.outputs.target || inputs.issue }}
+        run: |
+          python3 "$WORK/src/.github/factory/factory.py" handoff --number "$TARGET" \
+            --message "the build stopped before the pull request was ready." --file "$WORK/reason.md"
+          exit 1
+
+      - name: Check for a merge conflict
+        if: steps.result.outputs.outcome == 'pr_opened'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.result.outputs.target }}
+        run: python3 "$WORK/src/.github/factory/factory.py" check-mergeable --pr "$TARGET"
