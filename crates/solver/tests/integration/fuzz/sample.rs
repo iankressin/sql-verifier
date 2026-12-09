@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    Axiom, Catalog, CellValue, ColumnDef, ColumnName, Date, Numeric, NumericTypmod, Row, SqlType,
-    TableInstance, TableName, TableSchema, Timestamp, VerificationSpec,
+    Catalog, CellValue, ColumnDef, ColumnName, Date, Numeric, NumericTypmod, Row, SqlType,
+    TableInstance, TableName, TableSchema, Timestamp,
 };
+use sqlws_laws::{Call, Value};
 
 use super::temporal_pool::{date_pool, timestamp_pool};
+use crate::support::case::{CallSpec, subject_table};
 
 const INT_DOMAIN: [i128; 5] = [-2, -1, 0, 1, 2];
 const BOOL_DOMAIN: [bool; 2] = [false, true];
@@ -104,7 +106,7 @@ enum ColumnSource {
 
 #[must_use]
 pub(crate) fn sample_valid_datasets(
-    spec: &VerificationSpec,
+    spec: &CallSpec,
     bound: usize,
     seed: u64,
     target_count: usize,
@@ -149,7 +151,7 @@ pub(crate) fn sample_valid_datasets(
     accepted
 }
 
-fn empty_dataset(spec: &VerificationSpec) -> BTreeMap<TableName, TableInstance> {
+fn empty_dataset(spec: &CallSpec) -> BTreeMap<TableName, TableInstance> {
     spec.catalog
         .tables
         .iter()
@@ -166,36 +168,61 @@ fn schema_column_names(schema: &TableSchema) -> Vec<ColumnName> {
     schema.columns.iter().map(|column| column.name.clone()).collect()
 }
 
-fn build_sampling_plan(spec: &VerificationSpec, bound: usize) -> SamplingPlan {
+fn build_sampling_plan(spec: &CallSpec, bound: usize) -> SamplingPlan {
     let mut not_null_columns: BTreeMap<TableName, BTreeSet<ColumnName>> = BTreeMap::new();
     let mut foreign_keys: ForeignKeys = BTreeMap::new();
 
     for axiom in &spec.axioms {
-        match axiom {
-            Axiom::NotNull { table, column } => {
-                not_null_columns.entry(table.clone()).or_default().insert(column.clone());
-            }
-            Axiom::ForeignKey { child_table, child_column, parent_table, parent_column } => {
-                if child_table == parent_table {
-                    continue;
+        match axiom.law().as_str() {
+            "not_null" => {
+                if let Some((table, column)) = not_null_hint(axiom) {
+                    not_null_columns.entry(table).or_default().insert(column);
                 }
-                let target = ForeignKeyTarget {
-                    parent_table: parent_table.clone(),
-                    parent_column: parent_column.clone(),
-                };
-                foreign_keys
-                    .entry(child_table.clone())
-                    .or_default()
-                    .entry(child_column.clone())
-                    .or_default()
-                    .insert(target);
             }
-            Axiom::Unique { .. } => {}
+            "foreign_key" => {
+                if let Some((child_table, child_column, target)) = foreign_key_hint(axiom) {
+                    foreign_keys
+                        .entry(child_table)
+                        .or_default()
+                        .entry(child_column)
+                        .or_default()
+                        .insert(target);
+                }
+            }
+            _ => {}
         }
     }
 
     let table_order = topological_table_order(&spec.catalog, &foreign_keys);
     SamplingPlan { bound, table_order, not_null_columns, foreign_keys }
+}
+
+fn not_null_hint(axiom: &Call) -> Option<(TableName, ColumnName)> {
+    Some((subject_table(axiom).ok()?, column_value(axiom, "column")?))
+}
+
+fn foreign_key_hint(axiom: &Call) -> Option<(TableName, ColumnName, ForeignKeyTarget)> {
+    let child_table = subject_table(axiom).ok()?;
+    let Some(Value::Table(parent_name)) = axiom.get("parent_table") else {
+        return None;
+    };
+    let Some(Value::Schema(parent_schema)) = axiom.get("parent_schema") else {
+        return None;
+    };
+    let parent_table = TableName::new(parent_schema.clone(), parent_name.clone());
+    if parent_table == child_table {
+        return None;
+    }
+    let target =
+        ForeignKeyTarget { parent_table, parent_column: column_value(axiom, "parent_column")? };
+    Some((child_table, column_value(axiom, "child_column")?, target))
+}
+
+fn column_value(axiom: &Call, field: &str) -> Option<ColumnName> {
+    let Some(Value::Column(column)) = axiom.get(field) else {
+        return None;
+    };
+    Some(column.clone())
 }
 
 fn topological_table_order(catalog: &Catalog, foreign_keys: &ForeignKeys) -> Vec<TableName> {
@@ -230,7 +257,7 @@ fn topological_table_order(catalog: &Catalog, foreign_keys: &ForeignKeys) -> Vec
 }
 
 fn generate_dataset(
-    spec: &VerificationSpec,
+    spec: &CallSpec,
     plan: &SamplingPlan,
     rng: &mut SplitMix64,
 ) -> BTreeMap<TableName, TableInstance> {

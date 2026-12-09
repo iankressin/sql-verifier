@@ -3,19 +3,19 @@ use std::slice;
 
 use sqlws_ir::{
     AggOp, Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName, LawName, Message,
-    Outcome, Probe, RelationalExpression, SchemaName, TableInstance, TableName,
+    Outcome, Probe, RelationalExpression, SchemaName, TableInstance, TableName, VerificationSpec,
 };
 use sqlws_laws::{
     Call, Example, ExampleTable, Form, Forms, Param, Params, Relation, Site, Value, World,
     as_axiom, bind, examples, forms, holds, names, params,
 };
-use sqlws_solver::{ClaimProblem, verify_claims};
+use sqlws_solver::verify;
 
 use super::duck::probe_row_counts;
-use super::host::CatalogHost;
 use super::pin::{largest_table, pin_dataset};
 use crate::oracle::{DuckDbSession, assert_bag_eq};
 use crate::support::dsl::agg_item;
+use crate::support::host::CatalogHost;
 
 type Dataset = BTreeMap<TableName, TableInstance>;
 
@@ -119,9 +119,13 @@ fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &E
     let max_bound = largest_table(dataset);
     let plan = RelationalExpression::Scan { table: example.subject.clone(), alias: None };
     let solve = |law: &Claim| {
-        let problem =
-            ClaimProblem { catalog, axioms: &axioms, laws: slice::from_ref(law), max_bound };
-        solved(&plan, &problem, example)
+        let spec = VerificationSpec {
+            catalog: catalog.clone(),
+            axioms: axioms.clone(),
+            laws: vec![law.clone()],
+            max_bound,
+        };
+        solved(&plan, &spec, example)
     };
     let outcome = solve(claim);
     if !example.holds {
@@ -138,9 +142,9 @@ fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &E
     assert_inputs_are_the_dataset(pins_admit_the_dataset, dataset, example);
 }
 
-fn solved(plan: &RelationalExpression, problem: &ClaimProblem<'_>, example: &Example) -> Outcome {
-    let results = verify_claims(plan, problem)
-        .unwrap_or_else(|err| panic!("{}: verify_claims must succeed: {err:?}", example.name));
+fn solved(plan: &RelationalExpression, spec: &VerificationSpec, example: &Example) -> Outcome {
+    let results = verify(plan, spec)
+        .unwrap_or_else(|err| panic!("{}: verify must succeed: {err:?}", example.name));
     let [ClaimResult { outcome, .. }] = results.as_slice() else {
         panic!("{}: one law claim gives one result, got {results:#?}", example.name);
     };

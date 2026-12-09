@@ -6,10 +6,10 @@ use sqlws_laws::{
 };
 
 use super::duck::probe_row_counts;
-use super::host::CatalogHost;
 use crate::fuzz::sample::sample_valid_datasets;
 use crate::oracle::DuckDbSession;
 use crate::support::dsl::spec;
+use crate::support::host::CatalogHost;
 
 const SAMPLES_PER_SITE: usize = 500;
 const SAMPLE_BOUND: usize = 3;

@@ -3,12 +3,10 @@ use std::slice;
 
 use proptest::prelude::{BoxedStrategy, any};
 use proptest::test_runner::TestRunner;
-use sqlws_ir::{
-    Claim, ClaimResult, Counterexample, Law, LawResult, Outcome, VerificationOutcome, Witness,
-};
-use sqlws_solver::{ClaimProblem, verify_claims_in_domain, verify_in_domain};
+use sqlws_ir::{Claim, Counterexample, Outcome, Witness};
+use sqlws_laws::Call;
+use sqlws_solver::verify_in_domain;
 
-use super::calls::{CaseClaims, claims_for_case, holds_for_law};
 use super::duck::probe_row_counts;
 use crate::fuzz::r#gen::{
     FuzzCase, join_aggregate_case_strategy, join_case_strategy, single_table_case_strategy,
@@ -34,13 +32,17 @@ fn run_probe_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
 }
 
 fn assert_registry_probes(case: &FuzzCase, sample_seed: u64, session: &mut DuckDbSession) {
-    let claims = claims_for_case(case);
-    assert_labels(case, &claims);
-    let claim_results = claim_verdicts(case, &claims);
-    let law_results = law_verdicts(case);
-    assert_same_verdict_kinds(case, &claim_results, &law_results);
+    let bound = case.bound_spec();
+    let results = verify_in_domain(&case.plan, &bound.spec, duckdb_input_domain())
+        .unwrap_or_else(|err| panic!("verify_in_domain failed: {err:?}\n{}", case.fmt_context()));
+    assert_eq!(
+        results.len(),
+        bound.spec.laws.len(),
+        "one result per law claim:\n{}\nresults: {results:#?}",
+        case.fmt_context(),
+    );
     let mut proven = Vec::new();
-    for ((law, claim), result) in case.spec.laws.iter().zip(&claims.laws).zip(&claim_results) {
+    for ((law, claim), result) in bound.law_calls.iter().zip(&bound.spec.laws).zip(&results) {
         match &result.outcome {
             Outcome::Violated { counterexample, witness } => {
                 let violation = Violation { law, claim, counterexample, witness };
@@ -54,70 +56,8 @@ fn assert_registry_probes(case: &FuzzCase, sample_seed: u64, session: &mut DuckD
     }
 }
 
-fn assert_labels(case: &FuzzCase, claims: &CaseClaims) {
-    assert_eq!(
-        claims.laws.len(),
-        case.spec.laws.len(),
-        "one claim per law:\n{}\nclaims: {claims:#?}",
-        case.fmt_context(),
-    );
-    for (law, claim) in case.spec.laws.iter().zip(&claims.laws) {
-        assert_eq!(claim.label.text, law.to_string(), "law label:\n{}", case.fmt_context());
-    }
-    assert_eq!(
-        claims.axioms.len(),
-        case.spec.axioms.len(),
-        "one claim per axiom:\n{}\nclaims: {claims:#?}",
-        case.fmt_context(),
-    );
-    for (axiom, claim) in case.spec.axioms.iter().zip(&claims.axioms) {
-        assert_eq!(claim.label.text, axiom.to_string(), "axiom label:\n{}", case.fmt_context());
-    }
-}
-
-fn claim_verdicts(case: &FuzzCase, claims: &CaseClaims) -> Vec<ClaimResult> {
-    let problem = ClaimProblem {
-        catalog: &case.spec.catalog,
-        axioms: &claims.axioms,
-        laws: &claims.laws,
-        max_bound: case.spec.max_bound,
-    };
-    verify_claims_in_domain(&case.plan, &problem, duckdb_input_domain()).unwrap_or_else(|err| {
-        panic!("verify_claims_in_domain failed: {err:?}\n{}", case.fmt_context())
-    })
-}
-
-fn law_verdicts(case: &FuzzCase) -> Vec<LawResult> {
-    verify_in_domain(&case.plan, &case.spec, duckdb_input_domain())
-        .unwrap_or_else(|err| panic!("verify_in_domain failed: {err:?}\n{}", case.fmt_context()))
-}
-
-fn assert_same_verdict_kinds(
-    case: &FuzzCase,
-    claim_results: &[ClaimResult],
-    law_results: &[LawResult],
-) {
-    assert_eq!(
-        claim_results.len(),
-        law_results.len(),
-        "result count mismatch:\n{}\nclaim results: {claim_results:#?}\nlaw results: {law_results:#?}",
-        case.fmt_context(),
-    );
-    for (claim_result, law_result) in claim_results.iter().zip(law_results) {
-        let claim_proven = matches!(claim_result.outcome, Outcome::Proven { .. });
-        let law_proven = matches!(law_result.outcome, VerificationOutcome::ProvenUpToBound { .. });
-        assert_eq!(
-            claim_proven,
-            law_proven,
-            "verdict kinds differ for {}:\n{}\nclaim result: {claim_result:#?}\nlaw result: {law_result:#?}",
-            law_result.law,
-            case.fmt_context(),
-        );
-    }
-}
-
 struct Violation<'a> {
-    law: &'a Law,
+    law: &'a Call,
     claim: &'a Claim,
     counterexample: &'a Counterexample,
     witness: &'a Witness,
@@ -127,7 +67,7 @@ fn assert_violated_claim(case: &FuzzCase, violation: &Violation<'_>, session: &m
     let Violation { law, claim, counterexample, witness } = violation;
     let context = || {
         format!(
-            "{}\nlaw: {law}\nclaim: {claim:#?}\ncounterexample: {counterexample:#?}\nwitness: {witness:#?}",
+            "{}\nlaw: {law:?}\nclaim: {claim:#?}\ncounterexample: {counterexample:#?}\nwitness: {witness:#?}",
             case.fmt_context()
         )
     };
@@ -144,7 +84,7 @@ fn assert_violated_claim(case: &FuzzCase, violation: &Violation<'_>, session: &m
         context(),
     );
     assert_eq!(
-        holds_for_law(case, law, &inputs, &counterexample.output),
+        case.spec.law_holds(&case.plan, law, &inputs, &counterexample.output),
         Ok(false),
         "holds must reject the counterexample\n{}",
         context(),
