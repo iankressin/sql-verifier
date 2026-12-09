@@ -42,6 +42,12 @@ pub enum WorldError {
     NonFinite { column: ColumnName },
     #[error("the exact sum overflows")]
     Overflow,
+    #[error("cannot compare {left:?} with {right:?}")]
+    NotComparable { left: Box<CellValue>, right: Box<CellValue> },
+    #[error("cannot do arithmetic on {value:?}")]
+    NotArithmetic { value: CellValue },
+    #[error("{value:?} is not a boolean")]
+    NotBoolean { value: CellValue },
 }
 
 pub(crate) fn cells<'a>(
@@ -88,7 +94,7 @@ impl Total {
         Ok(self.units_at_scale(scale)?.cmp(&other.units_at_scale(scale)?))
     }
 
-    fn of_decimal(decimal: &Decimal) -> Result<Self, WorldError> {
+    pub(crate) fn of_decimal(decimal: &Decimal) -> Result<Self, WorldError> {
         let (numerator, denominator) = decimal.to_rational_parts();
         let units = numerator.parse::<i128>().map_err(|_| WorldError::Overflow)?;
         let digits = denominator.len().checked_sub(1).ok_or(WorldError::Overflow)?;
@@ -102,10 +108,23 @@ impl Total {
         self.units.checked_mul(factor).ok_or(WorldError::Overflow)
     }
 
-    fn plus(self, other: Self) -> Result<Self, WorldError> {
+    pub(crate) fn plus(self, other: Self) -> Result<Self, WorldError> {
         let scale = self.scale.max(other.scale);
         let units = self.units_at_scale(scale)?.checked_add(other.units_at_scale(scale)?);
         Ok(Self { units: units.ok_or(WorldError::Overflow)?, scale })
+    }
+
+    pub(crate) fn negate(self) -> Result<Self, WorldError> {
+        let units = self.units.checked_neg().ok_or(WorldError::Overflow)?;
+        Ok(Self { units, scale: self.scale })
+    }
+
+    pub(crate) fn to_decimal(self) -> Result<Decimal, WorldError> {
+        let digits = self.units.unsigned_abs().to_string();
+        let length = i64::try_from(digits.len()).map_err(|_| WorldError::Overflow)?;
+        let exponent = length.checked_sub(i64::from(self.scale)).ok_or(WorldError::Overflow)?;
+        Decimal::from_parts(self.units.is_negative(), &digits, exponent)
+            .map_err(|_| WorldError::Overflow)
     }
 }
 
