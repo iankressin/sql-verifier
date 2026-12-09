@@ -56,7 +56,7 @@ npx --yes @grok/agent-sdk@0.7.8 deploy \
   --team <id>
 ```
 
-Hosting installs and serves `/workspace`, the clone root. `bot` is a symlink to `factory/bot`, and the root `package.json` installs `zod` and `@grok/agent-sdk` there. The channel asks for `contents-write` so it can create refs. No GitHub token is placed in a cloud agent's environment.
+Hosting installs and serves `/workspace`, the clone root. `bot` is a symlink to `factory/bot`, and the root `package.json` installs `zod` and `@grok/agent-sdk` there. The channel sets `cursorAccount: true` and does not list repositories, so the health check does not mint a GitHub token. `checks: true` raises that lease to `contents-write`, which is what a push needs. Watched repositories come from `--cursor-events-repo`. No GitHub token is placed in a cloud agent's environment.
 
 The deploy, a live plan, and the environment image were not run here. This checkout has no Cursor API key, so `GET /v1/models` was not called and the image build time was not measured.
 
