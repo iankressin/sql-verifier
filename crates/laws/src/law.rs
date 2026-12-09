@@ -1,4 +1,4 @@
-use sqlws_ir::{IrError, LawName, Probe};
+use sqlws_ir::{ColumnName, IrError, LawName, Probe, SqlType, TableName};
 
 use crate::call::{Args, Call};
 use crate::example::Example;
@@ -37,10 +37,76 @@ pub enum LawError {
     WrongKind { law: LawName, field: &'static str, expected: &'static str },
     #[error("`{law}` did not read `{field}`")]
     UnreadField { law: LawName, field: String },
+    #[error("`{law}`: `{column}` is {actual}, but a total needs INT or NUMERIC")]
+    NotSummable { law: LawName, column: ColumnName, actual: SqlType },
+    #[error("`{law}`: `filtered = true` {reason}")]
+    FilteredRefused { law: LawName, reason: FilterRefusal },
     #[error(transparent)]
     Ir(#[from] IrError),
     #[error(transparent)]
     Host(#[from] HostError),
     #[error(transparent)]
-    World(#[from] WorldError),
+    World(Box<WorldError>),
+}
+
+impl From<WorldError> for LawError {
+    fn from(error: WorldError) -> Self {
+        Self::World(Box::new(error))
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
+pub enum FilterRefusal {
+    #[error("cannot be used in an axiom")]
+    InAxiom,
+    #[error("needs a query that reads `{table}` once, and this query reads it {scans} times")]
+    ReadsTableTwice { table: TableName, scans: usize },
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use sqlws_ir::{ColumnName, LawName, SqlType, TableName};
+
+    use super::{FilterRefusal, LawError};
+    use crate::shared::world::WorldError;
+
+    #[test]
+    fn world_errors_keep_their_text_behind_a_box() {
+        let error = LawError::from(WorldError::Overflow);
+        assert_eq!(error, LawError::World(Box::new(WorldError::Overflow)));
+        assert_eq!(error.to_string(), "the exact sum overflows");
+        assert!(error.source().is_none());
+    }
+
+    #[test]
+    fn law_errors_print_their_reasons() {
+        let law = LawName::new("preserves_count");
+        let not_summable = LawError::NotSummable {
+            law: law.clone(),
+            column: ColumnName::new("label"),
+            actual: SqlType::Text,
+        };
+        assert_eq!(
+            not_summable.to_string(),
+            "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC"
+        );
+
+        let in_axiom =
+            LawError::FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom };
+        assert_eq!(
+            in_axiom.to_string(),
+            "`preserves_count`: `filtered = true` cannot be used in an axiom"
+        );
+
+        let reason =
+            FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
+        let self_join = LawError::FilteredRefused { law, reason };
+        assert_eq!(
+            self_join.to_string(),
+            "`preserves_count`: `filtered = true` needs a query that reads \
+             `public.transactions` once, and this query reads it 2 times"
+        );
+    }
 }

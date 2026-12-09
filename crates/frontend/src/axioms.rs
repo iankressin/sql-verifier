@@ -141,6 +141,10 @@ fn push_fields(param: &Param, positional: bool, fields: &mut Vec<Field>) {
             push_fields(from, positional, fields);
             push_fields(to, positional, fields);
         }
+        Param::OptionalArrow(from, to) => {
+            push_fields(from, positional, fields);
+            push_fields(to, false, fields);
+        }
     }
 }
 
@@ -216,6 +220,15 @@ mod tests {
     const KEYED: Params =
         Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
 
+    const COUNTED: Params = Params {
+        positional: &[Param::OptionalArrow(
+            &Param::Table { table: "input_table", schema: "input_schema" },
+            &Param::Column("output_column"),
+        )],
+        options: &[Param::Flag("filtered")],
+        subject: SubjectFields::OUTPUT,
+    };
+
     fn entry(text: &str) -> toml::Table {
         toml::from_str(text).unwrap()
     }
@@ -279,5 +292,30 @@ mod tests {
 
         let unique = axiom_call::<Error>(entry("kind = 'unique'\ntable = 't'\ncolumns = ['a']"));
         assert_eq!(unique.unwrap().get("nulls_distinct"), None);
+    }
+
+    #[test]
+    fn optional_arrow_target_is_an_optional_field() {
+        let law = LawName::new("counted");
+        let tables = "output_table = 'blocks'\ninput_table = 'transactions'";
+        let bare = read_call::<Error>(law.clone(), &COUNTED, entry(tables)).unwrap();
+        let expected = Call::new(law.clone())
+            .with("output_table", Value::table("blocks"))
+            .with("output_schema", Value::schema("public"))
+            .with("input_table", Value::table("transactions"))
+            .with("input_schema", Value::schema("public"));
+        assert_eq!(bare, expected);
+
+        let named = entry(&format!("{tables}\noutput_column = 'n'"));
+        let target = read_call::<Error>(law.clone(), &COUNTED, named).unwrap();
+        assert_eq!(target, expected.with("output_column", Value::column("n")));
+
+        let number = entry(&format!("{tables}\noutput_column = 1"));
+        let err = read_call::<Error>(law.clone(), &COUNTED, number).unwrap_err();
+        assert_eq!(err.to_string(), "invalid type for `output_column`: expected a string");
+
+        let no_input = entry("output_table = 'blocks'\noutput_column = 'n'");
+        let err = read_call::<Error>(law, &COUNTED, no_input).unwrap_err();
+        assert_eq!(err.to_string(), "missing field `input_table`");
     }
 }

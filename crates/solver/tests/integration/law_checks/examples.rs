@@ -224,7 +224,7 @@ fn read_columns(param: &Param, example: &Example) -> Vec<(TableName, ColumnName)
         Param::TableColumn { table, schema, column } => {
             table_column(call, table, schema, column).into_iter().collect()
         }
-        Param::Arrow(left, right) => {
+        Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
             [*left, *right].iter().flat_map(|side| read_columns(side, example)).collect()
         }
         Param::Table { .. } | Param::Flag(_) | Param::KeyMap(_) => Vec::new(),
@@ -301,6 +301,8 @@ fn sets(call: &Call, param: &Param) -> bool {
         Param::TableColumn { table, column, .. } => {
             call.get(table).is_some() && call.get(column).is_some()
         }
-        Param::Arrow(left, right) => sets(call, left) && sets(call, right),
+        Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
+            sets(call, left) && sets(call, right)
+        }
     }
 }

@@ -143,6 +143,8 @@ pub(crate) fn law_error(error: LawError, span: Option<TextSpan>) -> FrontendErro
         | LawError::MissingField { .. }
         | LawError::WrongKind { .. }
         | LawError::UnreadField { .. }
+        | LawError::NotSummable { .. }
+        | LawError::FilteredRefused { .. }
         | LawError::World(_)) => FrontendError::Law { source, span },
     }
 }
@@ -151,8 +153,8 @@ pub(crate) fn law_error(error: LawError, span: Option<TextSpan>) -> FrontendErro
 mod tests {
     use std::error::Error as _;
 
-    use sqlws_ir::{ColumnName, IrError, LawName, RelationName, TableName};
-    use sqlws_laws::{Form, HostError, LawError, TableRef};
+    use sqlws_ir::{ColumnName, IrError, LawName, RelationName, SqlType, TableName};
+    use sqlws_laws::{FilterRefusal, Form, HostError, LawError, TableRef};
 
     use super::{FrontendError, law_error};
     use crate::lower::{JoinSide, JoinUsingError};
@@ -238,5 +240,22 @@ mod tests {
         assert_eq!(err.to_string(), "`foreign_key` has no law form");
         assert_eq!(err.span(), span);
         assert!(err.source().is_some());
+
+        let law = LawName::new("preserves_count");
+        let not_summable = LawError::NotSummable {
+            law: law.clone(),
+            column: ColumnName::new("label"),
+            actual: SqlType::Text,
+        };
+        assert_eq!(
+            law_error(not_summable.clone(), span),
+            FrontendError::Law { source: not_summable, span }
+        );
+
+        let refused = LawError::FilteredRefused { law, reason: FilterRefusal::InAxiom };
+        assert_eq!(
+            law_error(refused.clone(), None),
+            FrontendError::Law { source: refused, span: None }
+        );
     }
 }
