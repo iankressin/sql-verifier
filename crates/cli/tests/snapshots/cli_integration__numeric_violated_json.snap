@@ -33,19 +33,41 @@ expression: run.stdout
                     {
                       "cells": [
                         {
-                          "Int": 4
+                          "Int": 5
                         },
                         {
-                          "Numeric": "0.01"
+                          "Numeric": "-0.01"
                         },
                         {
                           "Numeric": "-99999"
                         },
                         {
-                          "Numeric": "0.00001"
+                          "Numeric": "-0.00999"
                         },
                         {
-                          "Numeric": "-1000"
+                          "Numeric": "-99000"
+                        },
+                        {
+                          "Numeric": "-Infinity"
+                        }
+                      ]
+                    },
+                    {
+                      "cells": [
+                        {
+                          "Int": 4
+                        },
+                        {
+                          "Numeric": "0.02"
+                        },
+                        {
+                          "Numeric": "-99999"
+                        },
+                        {
+                          "Numeric": "-0.00999"
+                        },
+                        {
+                          "Numeric": "-99000"
                         },
                         {
                           "Numeric": "-Infinity"
@@ -92,10 +114,10 @@ expression: run.stdout
                   {
                     "cells": [
                       {
-                        "Int": 4
+                        "Int": 5
                       },
                       {
-                        "Numeric": "0.01"
+                        "Numeric": "-0.01"
                       }
                     ]
                   },
@@ -105,7 +127,17 @@ expression: run.stdout
                         "Int": 4
                       },
                       {
-                        "Numeric": "0.01"
+                        "Numeric": "0.02"
+                      }
+                    ]
+                  },
+                  {
+                    "cells": [
+                      {
+                        "Int": 4
+                      },
+                      {
+                        "Numeric": "0.02"
                       }
                     ]
                   }
