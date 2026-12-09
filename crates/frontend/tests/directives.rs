@@ -5,10 +5,10 @@ use sqlws_frontend::{
     directive_laws, parse_schema_toml, parse_sql_directives, prepare_query,
 };
 use sqlws_ir::{
-    ColumnName, ColumnRef, IrError, LawName, RelationName, SchemaName, SqlType, TableQualifier,
-    TypeContext, VerificationBound,
+    ColumnName, ColumnRef, IrError, LawName, RelationName, SchemaName, SqlType, TableName,
+    TableQualifier, TypeContext, VerificationBound,
 };
-use sqlws_laws::{Call, Form, LawError, Value};
+use sqlws_laws::{Call, FilterRefusal, Form, LawError, Value};
 
 fn span_slice(source: &str, offset: usize, len: usize) -> Option<&str> {
     source.get(offset..(offset + len))
@@ -683,8 +683,11 @@ fn prepare_query_rejects_unknown_schema_and_ignores_aliases_and_ctes_in_preserve
 }
 
 const DIRECTIVE_ERRORS: &[(&str, &str)] = &[
-    ("uniq(a)", "unknown law `uniq`; expected `unique`, `not_null`, or `preserves_sum`"),
-    ("(a)", "expected law kind (`unique`, `not_null`, or `preserves_sum`)"),
+    (
+        "uniq(a)",
+        "unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`, or `preserves_count`",
+    ),
+    ("(a)", "expected law kind (`unique`, `not_null`, `preserves_sum`, or `preserves_count`)"),
     ("unique(id,)", "expected identifier"),
     ("unique(\"\")", "quoted identifier cannot be empty"),
     ("unique(\"x", "unterminated quoted identifier"),
@@ -730,9 +733,70 @@ fn directive_errors_have_their_texts() {
 
 #[test]
 fn directive_laws_are_the_law_forms() {
-    let expected: Vec<LawName> =
-        ["unique", "not_null", "preserves_sum"].into_iter().map(LawName::new).collect();
+    let expected: Vec<LawName> = ["unique", "not_null", "preserves_sum", "preserves_count"]
+        .into_iter()
+        .map(LawName::new)
+        .collect();
     assert_eq!(directive_laws(), expected);
+}
+
+#[test]
+fn preserves_count_directives_parse() {
+    let sql = "\
+        -- @law preserves_count(transactions)\n\
+        -- @law preserves_count(billing.transactions -> tx_count, filtered = true)\n\
+        SELECT 1\n";
+
+    let directives = parse_sql_directives(sql).expect("preserves_count forms should parse");
+    let rows = Call::new(LawName::new("preserves_count"))
+        .with("input_table", Value::table("transactions"));
+    let filtered_total = rows
+        .clone()
+        .with("input_schema", Value::schema("billing"))
+        .with("output_column", Value::column("tx_count"))
+        .with("filtered", Value::Flag(true));
+    assert_eq!(calls(directives), vec![rows, filtered_total]);
+}
+
+fn transactions_schema() -> SchemaSpec {
+    let toml = "[[tables]]\n\
+                name = \"transactions\"\n\
+                columns = [\n\
+                  { name = \"hash\", type = \"text\", nullable = false },\n\
+                  { name = \"status\", type = \"int\", nullable = true },\n\
+                ]\n";
+    parse_schema_toml(toml).expect("valid transactions schema")
+}
+
+#[test]
+fn filtered_on_a_self_join_is_refused_at_the_directive() {
+    let sql = "-- @law preserves_count(transactions, filtered = true)\n\
+               SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash \
+               WHERE a.status = 1\n";
+    let err = prepare_query(sql, &transactions_schema(), None)
+        .expect_err("filtered on a self-join should be refused");
+    assert_eq!(
+        err.to_string(),
+        "`preserves_count`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times"
+    );
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        LawError::FilteredRefused {
+            law: LawName::new("preserves_count"),
+            reason: FilterRefusal::ReadsTableTwice {
+                table: TableName::public("transactions"),
+                scans: 2,
+            },
+        }
+    );
+    let span = span.expect("expected directive span");
+    assert_eq!(
+        span_slice(sql, span.offset, span.len),
+        Some("@law preserves_count(transactions, filtered = true)")
+    );
 }
 
 fn search_path_schema(search_path: &str) -> SchemaSpec {

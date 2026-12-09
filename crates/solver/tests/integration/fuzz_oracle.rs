@@ -5,10 +5,10 @@ use proptest::prelude::{BoxedStrategy, any};
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
 use sqlws_ir::{
-    BinaryOp, CellValue, ClaimResult, Counterexample, JoinKind, Outcome, OutputSchema,
-    RelationalExpression, SqlType, TableInstance, TableName, Timestamp, validate_plan,
+    BinaryOp, CellValue, ClaimResult, Counterexample, JoinKind, LawName, Outcome, OutputSchema,
+    RelationalExpression, SchemaName, SqlType, TableInstance, TableName, Timestamp, validate_plan,
 };
-use sqlws_laws::{Call, Value};
+use sqlws_laws::{Call, Value, as_axiom};
 
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
@@ -332,18 +332,11 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
 }
 
 fn law_kind(call: &Call) -> String {
-    match call.get("nulls_distinct") {
-        Some(Value::Flag(true)) => format!("{} nulls_distinct", call.law()),
-        None
-        | Some(
-            Value::Flag(false)
-            | Value::Table(_)
-            | Value::Schema(_)
-            | Value::Column(_)
-            | Value::Columns(_)
-            | Value::Pairs(_),
-        ) => call.law().to_string(),
-    }
+    let flags = call
+        .fields()
+        .filter(|(_, value)| **value == Value::Flag(true))
+        .map(|(field, _)| format!(" {field}"));
+    std::iter::once(call.law().to_string()).chain(flags).collect()
 }
 
 #[test]
@@ -363,8 +356,12 @@ fn fuzz_draws_every_kind() {
         "law unique nulls_distinct",
         "law not_null",
         "law preserves_sum",
+        "law preserves_count",
+        "law preserves_count filtered",
         "axiom unique",
         "axiom not_null",
+        "axiom preserves_sum",
+        "axiom preserves_count",
         "axiom foreign_key",
     ];
     for kind in expected {
@@ -381,4 +378,49 @@ fn candidates_include_flag_copies() {
     let axioms = axiom_candidates(&catalog);
     assert!(axioms.contains(&unique_axiom("t", &["a"], false)), "no unique axiom: {axioms:#?}");
     assert!(axioms.contains(&unique_axiom("t", &["a"], true)), "no axiom copy: {axioms:#?}");
+}
+
+fn preserves_count_law(input_table: &str) -> Call {
+    Call::new(LawName::new("preserves_count"))
+        .with("input_table", Value::table(input_table))
+        .with("input_schema", Value::Schema(SchemaName::public()))
+}
+
+fn self_join(table: &str) -> RelationalExpression {
+    let join = RelationalExpression::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(scan(table, Some("x"))),
+        right: Box::new(scan(table, Some("y"))),
+        on: bin(BinaryOp::Eq, qcol("x", "a"), qcol("y", "a")),
+    };
+    RelationalExpression::Project {
+        input: Box::new(join),
+        items: vec![proj_item(qcol("x", "a"), "p0"), proj_item(qcol("y", "a"), "p1")],
+    }
+}
+
+fn filtered_counts(calls: &[Call]) -> Vec<&Call> {
+    calls
+        .iter()
+        .filter(|call| call.law().as_str() == "preserves_count" && call.get("filtered").is_some())
+        .collect()
+}
+
+#[test]
+fn candidates_drop_refused_flag_copies() {
+    let catalog = catalog(vec![table_schema("t", vec![null_col("a", SqlType::Int)])]);
+    let axioms = axiom_candidates(&catalog);
+    let count_axiom = as_axiom(&preserves_count_law("t"), &TableName::public("t"))
+        .expect("preserves_count has an axiom subject");
+    assert!(axioms.contains(&count_axiom), "no preserves_count(t) on t: {axioms:#?}");
+    let flagged: Vec<&Call> = axioms.iter().filter(|call| call.get("filtered").is_some()).collect();
+    assert!(flagged.is_empty(), "an axiom keeps `filtered`: {flagged:#?}");
+
+    let twice = law_candidates(&catalog, &self_join("t"));
+    assert!(twice.contains(&preserves_count_law("t")), "no preserves_count(t): {twice:#?}");
+    assert_eq!(filtered_counts(&twice), Vec::<&Call>::new(), "t is scanned twice");
+
+    let once = law_candidates(&catalog, &scan("t", None));
+    let filtered = preserves_count_law("t").with("filtered", Value::Flag(true));
+    assert!(once.contains(&filtered), "no filtered copy over one scan: {once:#?}");
 }
