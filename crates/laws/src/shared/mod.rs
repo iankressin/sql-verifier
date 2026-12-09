@@ -2,4 +2,5 @@
 
 pub(crate) mod keys;
 pub mod logic;
+pub(crate) mod totals;
 pub(crate) mod world;

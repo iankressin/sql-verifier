@@ -1,5 +1,6 @@
 mod foreign_key;
 mod not_null;
+mod preserves_sum;
 mod unique;
 
 use sqlws_ir::{Claim, LawName, Probe, TableName};
@@ -53,6 +54,7 @@ fn holds_of<L: Law>(
 pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<unique::Unique>(Forms::Both),
     LawDef::of::<not_null::NotNull>(Forms::Both),
+    LawDef::of::<preserves_sum::PreservesSum>(Forms::Law),
     LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
 ];
 
@@ -153,13 +155,17 @@ fn entry(law: &LawName) -> Result<&'static LawDef, LawError> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use sqlws_ir::{
-        Axiom, Catalog, Claim, ClaimLabel, ColumnName, IrError, JoinKind, LawName, Message, Piece,
-        Probe, RelationName, SchemaName, SqlType, TableName, validate_plan,
+        Axiom, Catalog, CellValue, Claim, ClaimLabel, ColumnName, IrError, JoinKind, LawName,
+        Message, Numeric, Piece, Probe, RelationName, Row, SchemaName, SqlType, TableInstance,
+        TableName, TypeContext, validate_plan,
     };
 
     use super::{
-        LawDef, as_axiom, axiom_subject, bind, bound, examples, forms, holds, names, params,
+        LawDef, as_axiom, axiom_subject, bind, bound, candidates, examples, forms, holds, names,
+        params,
     };
     use crate::call::{Args, Call, Value};
     use crate::example::Example;
@@ -168,7 +174,7 @@ mod tests {
     use crate::params::{Form, Forms, Param, Params, SubjectFields};
     use crate::relation::Relation;
     use crate::shared::logic::always;
-    use crate::shared::world::{World, WorldError};
+    use crate::shared::world::{World, WorldError, sum};
     use crate::site::Site;
     use crate::testing::{PublicHost, public_catalog};
 
@@ -605,11 +611,42 @@ mod tests {
             .with("parent_column", Value::column(column))
     }
 
+    fn preserves_sum_call(table: &str, input: &str, output: &str) -> Call {
+        Call::new(LawName::new("preserves_sum"))
+            .with("input_table", Value::table(table))
+            .with("input_column", Value::column(input))
+            .with("output_column", Value::column(output))
+    }
+
     fn family() -> Catalog {
         public_catalog(&[
             ("child", &[("parent_id", SqlType::Int)]),
             ("parent", &[("id", SqlType::Int)]),
         ])
+    }
+
+    fn ledger() -> Catalog {
+        public_catalog(&[
+            ("orders", &[("amount", SqlType::Int)]),
+            ("out", &[("total", SqlType::Numeric)]),
+        ])
+    }
+
+    fn renamed(mut catalog: Catalog, from: &TableName, to: &TableName) -> Catalog {
+        let schema = catalog.tables.remove(from).expect("the table to rename");
+        catalog.tables.insert(to.clone(), schema);
+        catalog
+    }
+
+    fn one_column(column: &str, cells: Vec<CellValue>) -> TableInstance {
+        TableInstance {
+            columns: vec![ColumnName::new(column)],
+            rows: cells.into_iter().map(|cell| Row { cells: vec![cell] }).collect(),
+        }
+    }
+
+    fn numeric(text: &str) -> CellValue {
+        CellValue::Numeric(Numeric::parse_output(text).expect("a numeric literal"))
     }
 
     fn output_names(catalog: &Catalog, claim: &Claim) -> Vec<String> {
@@ -672,5 +709,247 @@ mod tests {
         let call = foreign_key_call("boss_id", "t", "id");
         let claim = claim_at(&catalog, &TableName::public("t"), Form::Axiom, &call);
         assert_eq!(output_names(&catalog, &claim), ["key"]);
+    }
+
+    #[test]
+    fn preserves_sum_label_equals_todays_display() {
+        let call = preserves_sum_call("orders", "amount", "total");
+        let claim = claim_at(&ledger(), &TableName::public("out"), Form::Law, &call);
+        assert_eq!(claim.label.text, "preserves_sum(public.orders.amount -> total)");
+        assert_eq!(claim.label.law, LawName::new("preserves_sum"));
+        assert_eq!(claim.label.on, None);
+        assert_eq!(claim.label.part_of, None);
+    }
+
+    #[test]
+    fn label_quotes_a_table_as_display_does() {
+        let table = TableName::qualified("Billing", "Order Items");
+        let catalog = renamed(ledger(), &TableName::public("orders"), &table);
+        let call = preserves_sum_call("Order Items", "amount", "total")
+            .with("input_schema", Value::schema("Billing"));
+        let claim = claim_at(&catalog, &TableName::public("out"), Form::Law, &call);
+        assert_eq!(claim.label.text, format!("preserves_sum({table}.amount -> total)"));
+    }
+
+    #[test]
+    fn preserves_sum_keeps_todays_type_errors() {
+        let catalog = public_catalog(&[
+            ("orders", &[("amount", SqlType::Int), ("note", SqlType::Text)]),
+            ("out", &[("total", SqlType::Numeric), ("label", SqlType::Text)]),
+        ]);
+        let out = TableName::public("out");
+        let mismatch = |context| {
+            Err(LawError::Ir(IrError::TypeMismatch {
+                expected: SqlType::Int,
+                actual: SqlType::Text,
+                context,
+            }))
+        };
+        let input = preserves_sum_call("orders", "note", "total");
+        let output = preserves_sum_call("orders", "amount", "label");
+        let both = preserves_sum_call("orders", "note", "label");
+        assert_eq!(
+            bind_at(&catalog, &out, Form::Law, &input),
+            mismatch(TypeContext::PreservesSumInputColumn)
+        );
+        assert_eq!(
+            bind_at(&catalog, &out, Form::Law, &output),
+            mismatch(TypeContext::PreservesSumOutputColumn)
+        );
+        assert_eq!(
+            bind_at(&catalog, &out, Form::Law, &both),
+            mismatch(TypeContext::PreservesSumInputColumn)
+        );
+    }
+
+    #[test]
+    fn probe_validates_when_the_query_scans_the_input_table() {
+        let catalog = ledger();
+        let call = preserves_sum_call("orders", "amount", "amount");
+        let claim = claim_at(&catalog, &TableName::public("orders"), Form::Law, &call);
+        assert_eq!(output_names(&catalog, &claim), ["input", "output"]);
+    }
+
+    #[test]
+    fn holds_reads_the_resolved_table() {
+        let (public_orders, billing_orders) =
+            (TableName::public("orders"), TableName::qualified("billing", "orders"));
+        let out = TableName::public("out");
+        let mut catalog = ledger();
+        let schema = catalog.tables[&public_orders].clone();
+        catalog.tables.insert(billing_orders.clone(), schema);
+        let dataset = BTreeMap::from([
+            (billing_orders, one_column("amount", vec![CellValue::Int(5)])),
+            (public_orders, one_column("amount", vec![CellValue::Int(9)])),
+            (out.clone(), one_column("total", vec![numeric("5")])),
+        ]);
+        let subject = Relation::from_table(&catalog, &out).unwrap();
+        let host = PublicHost { catalog: &catalog };
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let world = World::new(&dataset[&out], &dataset);
+        let call = preserves_sum_call("orders", "amount", "total");
+        let billing = call.clone().with("input_schema", Value::schema("billing"));
+        assert_eq!(holds(&billing, &site, &world), Ok(true));
+        assert_eq!(holds(&call, &site, &world), Ok(false));
+    }
+
+    #[test]
+    fn sum_rejects_a_non_finite_cell() {
+        let rows = one_column("a", vec![CellValue::Int(1), CellValue::Numeric(Numeric::NaN)]);
+        let summed = sum(&rows, &ColumnName::new("a"));
+        assert!(matches!(summed, Err(WorldError::NonFinite { .. })), "{summed:?}");
+    }
+
+    #[test]
+    fn sum_is_exact_and_reads_no_rows_as_zero() {
+        let a = ColumnName::new("a");
+        let total = |cells| sum(&one_column("a", cells), &a).unwrap();
+        let equal = |left, right| total(left).compare(total(right)).unwrap();
+        assert!(equal(vec![CellValue::Int(3)], vec![numeric("1.5"), numeric("1.5")]).is_eq());
+        assert!(equal(vec![numeric("0.1"), numeric("0.2")], vec![numeric("0.30")]).is_eq());
+        assert!(equal(vec![], vec![CellValue::Null, CellValue::Null]).is_eq());
+        assert!(equal(vec![CellValue::Int(0)], vec![]).is_eq());
+        assert!(equal(vec![numeric("-0.5")], vec![]).is_lt());
+        assert!(equal(vec![numeric("2.01")], vec![CellValue::Int(2)]).is_gt());
+    }
+
+    #[test]
+    fn sum_reports_overflow_and_cells_it_cannot_add() {
+        let a = ColumnName::new("a");
+        let overflow = one_column("a", vec![CellValue::Int(i128::MAX), CellValue::Int(1)]);
+        assert_eq!(sum(&overflow, &a).err(), Some(WorldError::Overflow));
+        let text = CellValue::Text(String::from("x"));
+        assert_eq!(
+            sum(&one_column("a", vec![text.clone()]), &a).err(),
+            Some(WorldError::NotSummable { column: a.clone(), value: text })
+        );
+        assert_eq!(
+            sum(&one_column("a", vec![]), &ColumnName::new("b")).err(),
+            Some(WorldError::MissingColumn(ColumnName::new("b")))
+        );
+    }
+
+    #[test]
+    fn probes_say_what_decisions_fixes_for_foreign_key_and_preserves_sum() {
+        let call = foreign_key_call("parent_id", "parent", "id");
+        let child = TableName::public("child");
+        let claim = claim_at(&family(), &child, Form::Axiom, &call);
+        assert_eq!(
+            claim.probes[0].says,
+            Message(vec![
+                text("parent_id = "),
+                Piece::Value(ColumnName::new("key")),
+                text(" has no row in public.parent.id"),
+            ])
+        );
+        let call = preserves_sum_call("orders", "amount", "total");
+        let out = TableName::public("out");
+        let claim = claim_at(&ledger(), &out, Form::Law, &call);
+        assert_eq!(
+            claim.probes[0].says,
+            Message(vec![
+                text("SUM(total) = "),
+                Piece::Count(ColumnName::new("output")),
+                text(", SUM(public.orders.amount) = "),
+                Piece::Count(ColumnName::new("input")),
+            ])
+        );
+    }
+
+    #[test]
+    fn names_list_the_four_laws_in_registry_order() {
+        let expected = ["unique", "not_null", "preserves_sum", "foreign_key"].map(LawName::new);
+        assert_eq!(names(), expected);
+        assert_eq!(forms(&LawName::new("preserves_sum")), Ok(Forms::Law));
+        assert_eq!(forms(&LawName::new("foreign_key")), Ok(Forms::Axiom));
+    }
+
+    #[test]
+    fn table_fields_report_a_missing_or_wrong_value() {
+        let out = TableName::public("out");
+        let law = LawName::new("preserves_sum");
+        let no_table = Call::new(law.clone())
+            .with("input_column", Value::column("amount"))
+            .with("output_column", Value::column("total"));
+        let column_as_table = no_table.clone().with("input_table", Value::column("orders"));
+        let table_as_schema = preserves_sum_call("orders", "amount", "total")
+            .with("input_schema", Value::table("public"));
+        assert_eq!(
+            bind_at(&ledger(), &out, Form::Law, &no_table),
+            Err(LawError::MissingField { law: law.clone(), field: "input_table" })
+        );
+        assert_eq!(
+            bind_at(&ledger(), &out, Form::Law, &column_as_table),
+            Err(LawError::WrongKind {
+                law: law.clone(),
+                field: "input_table",
+                expected: "a table"
+            })
+        );
+        assert_eq!(
+            bind_at(&ledger(), &out, Form::Law, &table_as_schema),
+            Err(LawError::WrongKind { law, field: "input_schema", expected: "a schema" })
+        );
+    }
+
+    #[test]
+    fn foreign_key_and_preserves_sum_examples_are_the_planned_ones() {
+        let names = |law| -> Vec<&str> {
+            examples(&LawName::new(law)).unwrap().iter().map(|example| example.name).collect()
+        };
+        assert_eq!(
+            names("foreign_key"),
+            [
+                "empty_child",
+                "empty_parent",
+                "null_child_key",
+                "null_parent_key",
+                "duplicate_children",
+                "duplicate_parents",
+                "missing_parent",
+            ]
+        );
+        assert_eq!(
+            names("preserves_sum"),
+            [
+                "both_empty",
+                "empty_output_zero_input",
+                "empty_output",
+                "null_cells_are_skipped",
+                "all_null_reads_as_zero",
+                "duplicate_rows",
+                "lost_row",
+                "int_against_numeric",
+            ]
+        );
+    }
+
+    #[test]
+    fn candidates_pair_columns_by_type() {
+        let catalog = public_catalog(&[
+            ("child", &[("id", SqlType::Int), ("note", SqlType::Text)]),
+            ("parent", &[("id", SqlType::Int), ("label", SqlType::Text)]),
+        ]);
+        let subject = Relation::from_table(&catalog, &TableName::public("child")).unwrap();
+        let host = PublicHost { catalog: &catalog };
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let parent = |child: &str, column: &str| {
+            Call::new(LawName::new("foreign_key"))
+                .with("child_column", Value::column(child))
+                .with("parent_table", Value::table("parent"))
+                .with("parent_schema", Value::schema("public"))
+                .with("parent_column", Value::column(column))
+        };
+        assert_eq!(
+            candidates(&LawName::new("foreign_key"), &site),
+            Ok(vec![parent("id", "id"), parent("note", "label")])
+        );
+        let input = |table: &str| {
+            preserves_sum_call(table, "id", "id").with("input_schema", Value::schema("public"))
+        };
+        assert_eq!(
+            candidates(&LawName::new("preserves_sum"), &site),
+            Ok(vec![input("child"), input("parent")])
+        );
     }
 }

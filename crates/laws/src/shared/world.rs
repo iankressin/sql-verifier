@@ -1,6 +1,7 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use sqlws_ir::{CellValue, ColumnName, Row, TableInstance, TableName};
+use sqlws_ir::{CellValue, ColumnName, Decimal, Numeric, Row, TableInstance, TableName};
 
 #[derive(Debug, Clone, Copy)]
 pub struct World<'a> {
@@ -71,6 +72,66 @@ fn column_index(rows: &TableInstance, column: &ColumnName) -> Result<usize, Worl
 
 fn cell<'a>(row: &'a Row, index: usize, column: &ColumnName) -> Result<&'a CellValue, WorldError> {
     row.cells.get(index).ok_or_else(|| WorldError::MissingColumn(column.clone()))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Total {
+    units: i128,
+    scale: u32,
+}
+
+impl Total {
+    const ZERO: Self = Self { units: 0, scale: 0 };
+
+    pub(crate) fn compare(self, other: Self) -> Result<Ordering, WorldError> {
+        let scale = self.scale.max(other.scale);
+        Ok(self.units_at_scale(scale)?.cmp(&other.units_at_scale(scale)?))
+    }
+
+    fn of_decimal(decimal: &Decimal) -> Result<Self, WorldError> {
+        let (numerator, denominator) = decimal.to_rational_parts();
+        let units = numerator.parse::<i128>().map_err(|_| WorldError::Overflow)?;
+        let digits = denominator.len().checked_sub(1).ok_or(WorldError::Overflow)?;
+        let scale = u32::try_from(digits).map_err(|_| WorldError::Overflow)?;
+        Ok(Self { units, scale })
+    }
+
+    fn units_at_scale(self, scale: u32) -> Result<i128, WorldError> {
+        let extra_digits = scale.checked_sub(self.scale).ok_or(WorldError::Overflow)?;
+        let factor = 10_i128.checked_pow(extra_digits).ok_or(WorldError::Overflow)?;
+        self.units.checked_mul(factor).ok_or(WorldError::Overflow)
+    }
+
+    fn plus(self, other: Self) -> Result<Self, WorldError> {
+        let scale = self.scale.max(other.scale);
+        let units = self.units_at_scale(scale)?.checked_add(other.units_at_scale(scale)?);
+        Ok(Self { units: units.ok_or(WorldError::Overflow)?, scale })
+    }
+}
+
+pub(crate) fn sum(rows: &TableInstance, column: &ColumnName) -> Result<Total, WorldError> {
+    cells(rows, column)?.into_iter().try_fold(Total::ZERO, |total, cell| {
+        summand(cell, column)?.map_or(Ok(total), |addend| total.plus(addend))
+    })
+}
+
+fn summand(cell: &CellValue, column: &ColumnName) -> Result<Option<Total>, WorldError> {
+    match cell {
+        CellValue::Null => Ok(None),
+        CellValue::Int(units) => Ok(Some(Total { units: *units, scale: 0 })),
+        CellValue::Numeric(Numeric::Finite(decimal)) => Total::of_decimal(decimal).map(Some),
+        CellValue::Numeric(Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN) => {
+            Err(WorldError::NonFinite { column: column.clone() })
+        }
+        CellValue::Bool(_)
+        | CellValue::Text(_)
+        | CellValue::Date(_)
+        | CellValue::Timestamp(_)
+        | CellValue::TimestampTz(_)
+        | CellValue::Opaque(_) => {
+            Err(WorldError::NotSummable { column: column.clone(), value: cell.clone() })
+        }
+    }
 }
 
 #[cfg(test)]
