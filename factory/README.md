@@ -31,3 +31,7 @@ tags those schemas omit.
 Row 3 is no. The plan says to stop, report this table, and change nothing else.
 No cloud agent was launched, no label was created, and the GitHub Actions
 factory under `.github/` is unchanged.
+
+`CI / policy` fails on yanked `serde` 1.0.229, `serde_core` 1.0.229 and
+`serde_derive` 1.0.229. That failure is already on `main`. This branch does
+not change `Cargo.lock`.
