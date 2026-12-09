@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{CellValue, ColumnName, TableInstance, TableName};
+use sqlws_ir::{CellValue, ColumnName, Row, TableInstance, TableName};
 
 #[derive(Debug, Clone, Copy)]
 pub struct World<'a> {
@@ -41,6 +41,36 @@ pub enum WorldError {
     NonFinite { column: ColumnName },
     #[error("the exact sum overflows")]
     Overflow,
+}
+
+pub(crate) fn cells<'a>(
+    rows: &'a TableInstance,
+    column: &ColumnName,
+) -> Result<Vec<&'a CellValue>, WorldError> {
+    let index = column_index(rows, column)?;
+    rows.rows.iter().map(|row| cell(row, index, column)).collect()
+}
+
+pub(crate) fn key_rows<'a>(
+    rows: &'a TableInstance,
+    columns: &[ColumnName],
+) -> Result<Vec<Vec<&'a CellValue>>, WorldError> {
+    let indexes = columns
+        .iter()
+        .map(|column| Ok((column_index(rows, column)?, column)))
+        .collect::<Result<Vec<_>, WorldError>>()?;
+    rows.rows
+        .iter()
+        .map(|row| indexes.iter().map(|&(index, column)| cell(row, index, column)).collect())
+        .collect()
+}
+
+fn column_index(rows: &TableInstance, column: &ColumnName) -> Result<usize, WorldError> {
+    rows.column_index(column).ok_or_else(|| WorldError::MissingColumn(column.clone()))
+}
+
+fn cell<'a>(row: &'a Row, index: usize, column: &ColumnName) -> Result<&'a CellValue, WorldError> {
+    row.cells.get(index).ok_or_else(|| WorldError::MissingColumn(column.clone()))
 }
 
 #[cfg(test)]

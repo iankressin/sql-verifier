@@ -1,6 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
+
+use crate::host::TableRef;
+use crate::law::LawError;
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Value {
@@ -64,6 +67,84 @@ impl Call {
 
     pub fn fields(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.values.iter().map(|(field, value)| (field.as_str(), value))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Args<'a> {
+    call: &'a Call,
+    read: BTreeSet<&'a str>,
+}
+
+impl<'a> Args<'a> {
+    pub(crate) const fn new(call: &'a Call) -> Self {
+        Self { call, read: BTreeSet::new() }
+    }
+
+    pub(crate) fn mark_read(&mut self, field: &'static str) {
+        self.read.insert(field);
+    }
+
+    pub(crate) fn first_unread(&self) -> Option<&'a str> {
+        self.call.fields().map(|(field, _)| field).find(|field| !self.read.contains(field))
+    }
+
+    pub(crate) fn column(&mut self, field: &'static str) -> Result<ColumnName, LawError> {
+        let value = self.required(field)?;
+        let Value::Column(column) = value else {
+            return Err(self.wrong_kind(field, "a column"));
+        };
+        Ok(column.clone())
+    }
+
+    pub(crate) fn columns(&mut self, field: &'static str) -> Result<Vec<ColumnName>, LawError> {
+        let value = self.required(field)?;
+        let Value::Columns(columns) = value else {
+            return Err(self.wrong_kind(field, "a column list"));
+        };
+        Ok(columns.clone())
+    }
+
+    pub(crate) fn flag(&mut self, field: &'static str) -> Result<bool, LawError> {
+        let Some(value) = self.optional(field) else {
+            return Ok(false);
+        };
+        let Value::Flag(set) = value else {
+            return Err(self.wrong_kind(field, "true or false"));
+        };
+        Ok(*set)
+    }
+
+    pub(crate) fn table(
+        &mut self,
+        table: &'static str,
+        schema: &'static str,
+    ) -> Result<TableRef, LawError> {
+        let Value::Table(name) = self.required(table)? else {
+            return Err(self.wrong_kind(table, "a table"));
+        };
+        let Some(value) = self.optional(schema) else {
+            return Ok(TableRef { schema: None, name: name.clone() });
+        };
+        let Value::Schema(schema_name) = value else {
+            return Err(self.wrong_kind(schema, "a schema"));
+        };
+        Ok(TableRef { schema: Some(schema_name.clone()), name: name.clone() })
+    }
+
+    fn optional(&mut self, field: &'static str) -> Option<&'a Value> {
+        let value = self.call.get(field)?;
+        self.mark_read(field);
+        Some(value)
+    }
+
+    fn required(&mut self, field: &'static str) -> Result<&'a Value, LawError> {
+        self.optional(field)
+            .ok_or_else(|| LawError::MissingField { law: self.call.law().clone(), field })
+    }
+
+    fn wrong_kind(&self, field: &'static str, expected: &'static str) -> LawError {
+        LawError::WrongKind { law: self.call.law().clone(), field, expected }
     }
 }
 
