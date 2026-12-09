@@ -1,0 +1,148 @@
+name: Factory PR review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: >-
+    ${{ startsWith(github.head_ref, 'factory/issue-')
+    && github.event.pull_request.head.repo.full_name == github.repository
+    && format('factory-{0}', github.head_ref)
+    || format('factory-other-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: PR review
+    if: >-
+      startsWith(github.head_ref, 'factory/issue-') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      id-token: write
+    outputs:
+      verdict: ${{ steps.result.outputs.verdict }}
+      issue: ${{ steps.gate.outputs.issue }}
+      next_round: ${{ steps.gate.outputs.next_round }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Load the factory from main
+        run: |
+          echo "WORK=$RUNNER_TEMP/factory" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/factory/src"
+          git archive origin/main .github/factory | tar -x -C "$RUNNER_TEMP/factory/src"
+
+      - name: Decide whether to review
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          python3 "$WORK/src/.github/factory/factory.py" pr-gate --pr "$PR" --sha "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Gather the inputs
+        if: steps.gate.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ steps.gate.outputs.issue }}
+        run: |
+          python3 "$WORK/src/.github/factory/factory.py" read-plan --issue "$ISSUE" --out "$WORK/plan.md"
+          python3 "$WORK/src/.github/factory/factory.py" history --pr "$PR" --out "$WORK/history.md"
+          git diff origin/main...HEAD > "$WORK/diff.patch"
+
+      - name: Review the pull request
+        id: claude
+        if: steps.gate.outputs.proceed == 'true'
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        timeout-minutes: 45
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: claude[bot]
+          prompt: |
+            Run: PR review of pull request #${{ env.PR }} for issue #${{ steps.gate.outputs.issue }} in ${{ github.repository }}.
+            Instructions: ${{ env.WORK }}/src/.github/factory/prompts/pr-review.md. Read them first and follow them.
+            Head commit: ${{ steps.gate.outputs.sha }}
+            Rework rounds done: ${{ steps.gate.outputs.rounds }} of 3
+            Plan: ${{ env.WORK }}/plan.md
+            Diff against main: ${{ env.WORK }}/diff.patch
+            Earlier reviews and rework replies: ${{ env.WORK }}/history.md
+            Write the review to: ${{ env.WORK }}/review.md
+          claude_args: >-
+            --model claude-opus-5-5
+            --permission-mode default
+            --add-dir ${{ env.WORK }}
+            --allowedTools "Agent,Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Edit(/${{ env.WORK }}/review.md)"
+            --disallowedTools "NotebookEdit,Bash(git commit:*),Bash(git push:*),Bash(gh:*)"
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["fix","pass"]}},"required":["verdict"],"additionalProperties":false}'
+
+      - name: Read the result
+        id: result
+        if: always() && steps.gate.outputs.proceed == 'true'
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          if [ -z "$RESULT" ]; then RESULT='{}'; fi
+          verdict="$(jq -r '.verdict // "none"' <<< "$RESULT" 2> /dev/null || echo none)"
+          case "$verdict" in fix | pass) ;; *) verdict=none ;; esac
+          if [ "$verdict" != none ] && [ ! -s "$WORK/review.md" ]; then verdict=none; fi
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+
+      - name: Post the review
+        if: steps.result.outputs.verdict == 'fix' || steps.result.outputs.verdict == 'pass'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.gate.outputs.sha }}
+          VERDICT: ${{ steps.result.outputs.verdict }}
+        run: >-
+          python3 "$WORK/src/.github/factory/factory.py" post-review
+          --pr "$PR" --sha "$SHA" --verdict "$VERDICT" --file "$WORK/review.md"
+
+      - name: Hand off after a passing review
+        if: steps.result.outputs.verdict == 'pass'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 "$WORK/src/.github/factory/factory.py" handoff
+          --number "$PR"
+          --message "the automated review passed. This pull request is ready for your review."
+
+      - name: Hand off after a failed review
+        if: always() && steps.gate.outputs.proceed != 'false' && (failure() || steps.result.outputs.verdict == 'none')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 "$WORK/src/.github/factory/factory.py" handoff --number "$PR" \
+            --message "the automated review failed, so the factory stopped on this pull request."
+          exit 1
+
+  rework:
+    name: rework
+    needs: review
+    if: needs.review.outputs.verdict == 'fix'
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/factory-rework.yml
+    with:
+      pr: ${{ github.event.pull_request.number }}
+      issue: ${{ fromJSON(needs.review.outputs.issue) }}
+      round: ${{ fromJSON(needs.review.outputs.next_round) }}
+    secrets: inherit
