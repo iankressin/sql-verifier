@@ -10,18 +10,81 @@ expression: run.stdout
       "bound": 3,
       "results": [
         {
-          "law": {
-            "Unique": {
-              "columns": [
-                "open_time"
-              ],
-              "nulls_distinct": false
-            }
+          "label": {
+            "law": "unique",
+            "text": "unique(open_time)",
+            "part_of": null,
+            "on": null
           },
           "outcome": {
             "Violated": {
-              "inputs": {
-                "public.int_binance_token_prices": {
+              "counterexample": {
+                "inputs": {
+                  "public.int_binance_token_prices": {
+                    "columns": [
+                      "token",
+                      "open_time",
+                      "close_time",
+                      "open",
+                      "high",
+                      "low",
+                      "close"
+                    ],
+                    "rows": [
+                      {
+                        "cells": [
+                          {
+                            "Text": "BTC"
+                          },
+                          {
+                            "TimestampTz": "2026-11-01 00:00:00+00"
+                          },
+                          {
+                            "TimestampTz": "-infinity"
+                          },
+                          {
+                            "Text": "BTC"
+                          },
+                          {
+                            "Text": "BTC"
+                          },
+                          {
+                            "Text": "BTC"
+                          },
+                          {
+                            "Text": "BTC"
+                          }
+                        ]
+                      },
+                      {
+                        "cells": [
+                          {
+                            "Text": "BTC"
+                          },
+                          {
+                            "TimestampTz": "2026-11-01 00:00:00+00"
+                          },
+                          {
+                            "TimestampTz": "infinity"
+                          },
+                          {
+                            "Text": "BTC"
+                          },
+                          {
+                            "Text": "BTC"
+                          },
+                          {
+                            "Text": "BTC"
+                          },
+                          {
+                            "Text": "BTC"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "output": {
                   "columns": [
                     "token",
                     "open_time",
@@ -85,83 +148,37 @@ expression: run.stdout
                   ]
                 }
               },
-              "output": {
-                "columns": [
-                  "token",
-                  "open_time",
-                  "close_time",
-                  "open",
-                  "high",
-                  "low",
-                  "close"
-                ],
-                "rows": [
-                  {
-                    "cells": [
-                      {
-                        "Text": "BTC"
-                      },
-                      {
-                        "TimestampTz": "2026-11-01 00:00:00+00"
-                      },
-                      {
-                        "TimestampTz": "-infinity"
-                      },
-                      {
-                        "Text": "BTC"
-                      },
-                      {
-                        "Text": "BTC"
-                      },
-                      {
-                        "Text": "BTC"
-                      },
-                      {
-                        "Text": "BTC"
-                      }
-                    ]
-                  },
-                  {
-                    "cells": [
-                      {
-                        "Text": "BTC"
-                      },
-                      {
-                        "TimestampTz": "2026-11-01 00:00:00+00"
-                      },
-                      {
-                        "TimestampTz": "infinity"
-                      },
-                      {
-                        "Text": "BTC"
-                      },
-                      {
-                        "Text": "BTC"
-                      },
-                      {
-                        "Text": "BTC"
-                      },
-                      {
-                        "Text": "BTC"
-                      }
-                    ]
-                  }
-                ]
+              "witness": {
+                "probe": 0,
+                "row": {
+                  "cells": [
+                    {
+                      "TimestampTz": "2026-11-01 00:00:00+00"
+                    },
+                    {
+                      "Int": 2
+                    }
+                  ]
+                }
               }
             }
-          }
+          },
+          "violation": "open_time = 2026-11-01 00:00:00+00: 2 rows"
         },
         {
-          "law": {
-            "NotNull": {
-              "column": "open_time"
-            }
+          "label": {
+            "law": "not_null",
+            "text": "not_null(open_time)",
+            "part_of": null,
+            "on": null
           },
           "outcome": {
-            "ProvenUpToBound": {
-              "bound": 3
+            "Proven": {
+              "bound": 3,
+              "uses": []
             }
-          }
+          },
+          "violation": null
         }
       ]
     }
