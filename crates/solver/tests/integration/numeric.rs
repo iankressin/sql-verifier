@@ -1,11 +1,12 @@
 use sqlws_ir::{
-    AggOp, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, Counterexample, JoinKind,
-    Law, LawResult, Literal, RelationalExpression, ScalarExpression, SqlType, TableInstance,
-    TableName, UnaryOp, VerificationOutcome, validate_plan,
+    AggOp, BinaryOp, Catalog, CellValue, ClaimResult, ColumnDef, ColumnName, Counterexample,
+    JoinKind, Literal, Outcome, RelationalExpression, ScalarExpression, SqlType, TableInstance,
+    TableName, UnaryOp, validate_plan,
 };
-use sqlws_solver::{dump_smt2, verify};
+use sqlws_laws::Call;
 
-use crate::support::assert::{assert_proven, assert_smt2_snapshot};
+use crate::support::assert::{assert_proven, assert_smt2_snapshot, law_smt2};
+use crate::support::case::verified;
 use crate::support::dsl::{
     agg_item, bin, bound, catalog, fk_axiom, int_lit, not_null_col, not_null_law, null_col,
     numeric_cell, numeric_col, numeric_lit, numeric_typmod_col, preserves_sum_law, proj_item, qcol,
@@ -53,17 +54,18 @@ fn not_nan(column: &str) -> ScalarExpression {
 fn outcome(
     plan: &RelationalExpression,
     columns: Catalog,
-    axioms: Vec<Axiom>,
-    law: &Law,
+    axioms: Vec<Call>,
+    law: &Call,
     max_bound: usize,
 ) -> Option<Counterexample> {
     let verification = spec(columns, axioms, vec![law.clone()], max_bound);
-    let results = verify(plan, &verification).expect("verification must succeed");
-    let [result] = <[LawResult; 1]>::try_from(results).expect("one law, one result");
-    assert_eq!(&result.law, law);
+    let pairs = verified(plan, &verification);
+    let [(call, result)] =
+        <[(Call, ClaimResult); 1]>::try_from(pairs).expect("one law, one result");
+    assert_eq!(&call, law);
     match result.outcome {
-        VerificationOutcome::Violated(cx) => Some(cx),
-        VerificationOutcome::ProvenUpToBound { bound: proven } => {
+        Outcome::Violated { counterexample, witness: _ } => Some(counterexample),
+        Outcome::Proven { bound: proven, uses: _ } => {
             assert_eq!(proven, bound(max_bound));
             None
         }
@@ -72,7 +74,7 @@ fn outcome(
 
 fn row_satisfying(
     columns: Vec<ColumnDef>,
-    axioms: Vec<Axiom>,
+    axioms: Vec<Call>,
     predicate: ScalarExpression,
 ) -> Option<Counterexample> {
     let marker = ScalarExpression::Literal(Literal::TypedNull(SqlType::Int));
@@ -413,8 +415,8 @@ fn dump_smt2_numeric_grouped_sum_preserves_sum_matches_snapshot() {
     };
     let law = preserves_sum_law("orders", "amount", "total");
     let verification = spec(columns, Vec::new(), vec![law.clone()], 2);
-    let first = dump_smt2(&grouped, &verification, &law, bound(2)).expect("dump_smt2 succeeds");
-    let second = dump_smt2(&grouped, &verification, &law, bound(2)).expect("second dump succeeds");
+    let first = law_smt2(&grouped, &verification, &law, 2).expect("dump_smt2 succeeds");
+    let second = law_smt2(&grouped, &verification, &law, 2).expect("second dump succeeds");
     assert_eq!(first, second);
     assert_smt2_snapshot("numeric__grouped_sum_preserves_sum_bound2", &first);
 }

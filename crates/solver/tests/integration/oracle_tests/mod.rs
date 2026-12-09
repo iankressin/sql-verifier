@@ -8,13 +8,16 @@ mod verify;
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    Axiom, Catalog, CellValue, Law, SqlType, TableInstance, TableName, VerificationSpec,
+    BinaryOp, Catalog, CellValue, JoinKind, ProjectionItem, RelationalExpression, SqlType,
+    TableInstance, TableName,
 };
+use sqlws_laws::Call;
 
 use crate::oracle::OracleError;
+use crate::support::case::CallSpec;
 use crate::support::dsl::{
-    catalog, fk_axiom, inputs, not_null_col, null_col, preserves_sum_law, row, spec, table_rows,
-    table_schema, unique_axiom,
+    bin, catalog, fk_axiom, inputs, not_null_col, null_col, preserves_sum_law, proj_item, qcol,
+    row, scan, spec, table_rows, table_schema, ucol, unique_axiom,
 };
 
 const LEFT_JOIN_SQL: &str = concat!(
@@ -23,8 +26,32 @@ const LEFT_JOIN_SQL: &str = concat!(
     "LEFT JOIN payments p ON p.order_id = o.id",
 );
 
-fn oracle_spec(catalog: Catalog, axioms: Vec<Axiom>, laws: Vec<Law>) -> VerificationSpec {
+fn oracle_spec(catalog: Catalog, axioms: Vec<Call>, laws: Vec<Call>) -> CallSpec {
     spec(catalog, axioms, laws, 4)
+}
+
+fn select(table: &str, columns: &[&str]) -> RelationalExpression {
+    RelationalExpression::Project {
+        input: Box::new(scan(table, None)),
+        items: columns.iter().map(|column| proj_item(ucol(column), column)).collect(),
+    }
+}
+
+fn orders_left_join_payments(items: Vec<ProjectionItem>) -> RelationalExpression {
+    let joined = RelationalExpression::Join {
+        kind: JoinKind::Left,
+        left: Box::new(scan("orders", Some("o"))),
+        right: Box::new(scan("payments", Some("p"))),
+        on: bin(BinaryOp::Eq, qcol("p", "order_id"), qcol("o", "id")),
+    };
+    RelationalExpression::Project { input: Box::new(joined), items }
+}
+
+fn left_join_plan() -> RelationalExpression {
+    orders_left_join_payments(vec![
+        proj_item(qcol("o", "id"), "order_id"),
+        proj_item(qcol("p", "id"), "payment_id"),
+    ])
 }
 
 fn orders_only_catalog() -> Catalog {
@@ -57,11 +84,11 @@ fn nullable_fk_catalog() -> Catalog {
     ])
 }
 
-fn payments_fk_axiom() -> Axiom {
+fn payments_fk_axiom() -> Call {
     fk_axiom("payments", "order_id", "orders", "id")
 }
 
-fn orders_payments_axioms() -> Vec<Axiom> {
+fn orders_payments_axioms() -> Vec<Call> {
     vec![
         unique_axiom("orders", &["id"], false),
         unique_axiom("payments", &["id"], false),
@@ -88,13 +115,13 @@ fn fan_out_inputs() -> BTreeMap<TableName, TableInstance> {
     ])
 }
 
-fn orders_preserves_sum_law() -> Law {
+fn orders_preserves_sum_law() -> Call {
     preserves_sum_law("orders", "amount", "total")
 }
 
-fn assert_axiom_violated(result: &Result<(), OracleError>, expected: &Axiom) {
+fn assert_axiom_violated(result: &Result<(), OracleError>, expected: &Call) {
     assert!(
-        matches!(result, Err(OracleError::AxiomViolated { axiom, .. }) if axiom.as_ref() == expected),
+        matches!(result, Err(OracleError::AxiomViolated { axiom }) if axiom.as_ref() == expected),
         "expected AxiomViolated({expected:?}), got {result:?}",
     );
 }

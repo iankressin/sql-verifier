@@ -1,15 +1,17 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, Counterexample, JoinKind, Law, RelationalExpression,
+    AggOp, BinaryOp, Catalog, CellValue, Counterexample, JoinKind, RelationalExpression,
     ScalarExpression, SqlType, TableInstance, TableName, TableSchema, UnaryOp, validate_plan,
 };
+use sqlws_laws::Call;
 
 use crate::oracle::{
     DuckDbSession, OracleError, OutputTypeHints, assert_bag_eq, check_schema_and_axioms,
     execute_in_duckdb,
 };
 use crate::support::assert::{assert_proven, expect_violated_oracle_ok};
+use crate::support::case::CallSpec;
 use crate::support::dsl::{
     agg_item, bin, catalog, cell, fk_axiom, inputs, not_null_axiom, not_null_col, not_null_law,
     null_col, opaque_cell, proj_item, qcol, row, scan, spec, table_rows, table_schema,
@@ -105,7 +107,7 @@ fn sessions_left_join_accounts() -> RelationalExpression {
     }
 }
 
-fn accounts_spec(axioms: Vec<sqlws_ir::Axiom>, law: &Law) -> sqlws_ir::VerificationSpec {
+fn accounts_spec(axioms: Vec<Call>, law: &Call) -> CallSpec {
     spec(accounts_catalog(), axioms, vec![law.clone()], 3)
 }
 
@@ -419,7 +421,7 @@ fn oracle_checks_opaque_foreign_keys_and_cell_types() {
     for valid in [opaque_cell("v3"), CellValue::Null] {
         assert_eq!(check_schema_and_axioms(&verification, &dataset(valid)), Ok(()));
     }
-    let Err(OracleError::AxiomViolated { axiom, .. }) =
+    let Err(OracleError::AxiomViolated { axiom }) =
         check_schema_and_axioms(&verification, &dataset(opaque_cell("v9")))
     else {
         panic!("a dangling opaque child key must violate the foreign key");

@@ -17,12 +17,6 @@ pub(crate) struct ScaledDecimal {
 }
 
 impl ScaledDecimal {
-    pub(crate) const ZERO: Self = Self { units: 0, scale: 0 };
-
-    pub(crate) const fn from_int(value: i128) -> Self {
-        Self { units: value, scale: 0 }
-    }
-
     pub(crate) fn from_decimal(decimal: &Decimal) -> Option<Self> {
         let (numerator, denominator) = decimal.to_rational_parts();
         let units = numerator.parse::<i128>().ok()?;
@@ -33,17 +27,6 @@ impl ScaledDecimal {
     pub(crate) fn units_at_scale(self, scale: u32) -> Option<i128> {
         let extra_digits = scale.checked_sub(self.scale)?;
         self.units.checked_mul(10_i128.checked_pow(extra_digits)?)
-    }
-
-    pub(crate) fn checked_add(self, other: Self) -> Option<Self> {
-        let scale = self.scale.max(other.scale);
-        let units = self.units_at_scale(scale)?.checked_add(other.units_at_scale(scale)?)?;
-        Some(Self { units, scale })
-    }
-
-    pub(crate) fn numerically_eq(self, other: Self) -> Option<bool> {
-        let scale = self.scale.max(other.scale);
-        Some(self.units_at_scale(scale)? == other.units_at_scale(scale)?)
     }
 }
 

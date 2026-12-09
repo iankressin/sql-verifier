@@ -1,6 +1,5 @@
-use sqlws_ir::{
-    Axiom, CellValue, ColumnName, Law, NumericTypmod, SqlType, TableInstance, TableName,
-};
+use sqlws_ir::{CellValue, ColumnName, NumericTypmod, SqlType, TableInstance, TableName};
+use sqlws_laws::{Call, LawError};
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum OracleError {
@@ -31,8 +30,8 @@ pub(crate) enum OracleError {
     #[error("schema NOT NULL violated in `{table}.{column}` at row {row_index}")]
     SchemaNotNullViolated { table: TableName, column: ColumnName, row_index: usize },
 
-    #[error("axiom violated ({axiom:?}): {detail}")]
-    AxiomViolated { axiom: Box<Axiom>, detail: String },
+    #[error("axiom violated: {axiom:?}")]
+    AxiomViolated { axiom: Box<Call> },
 
     #[error("output columns mismatch: expected {expected:?}, actual {actual:?}")]
     OutputColumnsMismatch { expected: Vec<ColumnName>, actual: Vec<ColumnName> },
@@ -41,22 +40,10 @@ pub(crate) enum OracleError {
     OutputBagMismatch { expected: TableInstance, actual: TableInstance },
 
     #[error("law was not violated by counterexample: {law:?}")]
-    LawNotViolated { law: Law },
+    LawNotViolated { law: Box<Call> },
 
-    #[error("missing law column `{column}`")]
-    MissingLawColumn { column: ColumnName },
-
-    #[error("missing input table `{table}` for law")]
-    MissingInputTableForLaw { table: TableName },
-
-    #[error("non-integer value {value:?} in SUM column `{column}`")]
-    NonIntegerValueInSum { column: ColumnName, value: CellValue },
-
-    #[error("non-finite value {value:?} in SUM column `{column}`")]
-    NonFiniteNumericInSum { column: ColumnName, value: CellValue },
-
-    #[error("integer overflow while evaluating law")]
-    IntegerOverflow,
+    #[error("law error: {0}")]
+    Law(#[from] LawError),
 
     #[error("unsupported DuckDB value: {0}")]
     UnsupportedDuckDbValue(String),

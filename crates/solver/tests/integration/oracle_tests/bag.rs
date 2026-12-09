@@ -1,8 +1,8 @@
 use sqlws_ir::{CellValue, ColumnName, Counterexample};
 
 use super::{
-    fan_out_inputs, oracle_spec, orders_only_catalog, orders_payments_axioms,
-    orders_payments_catalog,
+    fan_out_inputs, left_join_plan, oracle_spec, orders_only_catalog, orders_payments_axioms,
+    orders_payments_catalog, select,
 };
 use crate::oracle::{OracleError, assert_bag_eq, execute_in_duckdb, verify_counterexample};
 use crate::support::dsl::{inputs, row, table_rows, unique_law};
@@ -33,7 +33,8 @@ fn output_bag_mismatch_rejects_missing_duplicate_row() {
     );
 
     let cx = Counterexample { inputs: input_tables, output: claimed };
-    let result = verify_counterexample(sql, &verification_spec, &law, &cx);
+    let plan = select("orders", &["amount"]);
+    let result = verify_counterexample(sql, &plan, &verification_spec, &law, &cx);
     assert!(
         matches!(result, Err(OracleError::OutputBagMismatch { .. })),
         "expected OutputBagMismatch, got {result:?}",
@@ -65,7 +66,10 @@ fn output_row_order_is_ignored_in_bag_eq_and_verification() {
     assert_eq!(assert_bag_eq(&reversed, &forward), Ok(()));
 
     let cx = Counterexample { inputs: input_tables, output: reversed };
-    assert_eq!(verify_counterexample(sql, &verification_spec, &law, &cx), Ok(()));
+    assert_eq!(
+        verify_counterexample(sql, &left_join_plan(), &verification_spec, &law, &cx),
+        Ok(())
+    );
 }
 
 #[test]
@@ -87,7 +91,9 @@ fn output_columns_mismatch_is_rejected() {
         table_rows(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(10)])]),
     )]);
     let cx = Counterexample { inputs: input_tables, output: expected_table };
-    let result = verify_counterexample("SELECT id FROM orders", &verification_spec, &law, &cx);
+    let plan = select("orders", &["id"]);
+    let result =
+        verify_counterexample("SELECT id FROM orders", &plan, &verification_spec, &law, &cx);
     assert!(
         matches!(result, Err(OracleError::OutputColumnsMismatch { .. })),
         "expected OutputColumnsMismatch, got {result:?}",

@@ -1,17 +1,15 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{
-    Catalog, CellValue, ColumnName, Counterexample, Numeric, SqlType, TableInstance, TableName,
-};
+use sqlws_ir::{Catalog, CellValue, Counterexample, Numeric, SqlType, TableInstance, TableName};
 
-use super::oracle_spec;
+use super::{oracle_spec, select};
 use crate::oracle::{
-    DuckDbSession, OracleError, OutputTypeHints, check_schema_and_axioms, evaluate_law,
-    execute_in_duckdb, verify_counterexample,
+    DuckDbSession, OracleError, OutputTypeHints, check_schema_and_axioms, execute_in_duckdb,
+    verify_counterexample,
 };
 use crate::support::dsl::{
-    catalog, inputs, not_null_col, null_col, numeric_cell, numeric_col, numeric_typmod_col,
-    preserves_sum_law, row, table_rows, table_schema, unique_law,
+    catalog, inputs, not_null_col, null_col, numeric_cell, numeric_col, numeric_typmod_col, row,
+    table_rows, table_schema, unique_law,
 };
 
 fn typeof_text(session: &mut DuckDbSession, expression: &str) -> String {
@@ -219,40 +217,6 @@ fn single_column(name: &str, cells: Vec<CellValue>) -> TableInstance {
 }
 
 #[test]
-fn preserves_sum_compares_mixed_int_and_numeric_sums_exactly() {
-    let law = preserves_sum_law("orders", "qty", "total");
-    let dataset = amounts(vec![
-        row([CellValue::Int(1), CellValue::Int(2), CellValue::Null]),
-        row([CellValue::Int(2), CellValue::Null, CellValue::Null]),
-        row([CellValue::Int(3), CellValue::Int(1), CellValue::Null]),
-    ]);
-    let holds =
-        |cells: Vec<CellValue>| evaluate_law(&dataset, &single_column("total", cells), &law);
-    assert_eq!(holds(vec![numeric_cell("3")]), Ok(true));
-    assert_eq!(holds(vec![numeric_cell("1.5"), CellValue::Null, numeric_cell("1.5")]), Ok(true));
-    assert_eq!(holds(vec![numeric_cell("2.999999"), numeric_cell("0.000001")]), Ok(true));
-    assert_eq!(holds(vec![numeric_cell("3.000001")]), Ok(false));
-    assert_eq!(holds(vec![CellValue::Int(1), numeric_cell("2")]), Ok(true));
-    assert_eq!(
-        holds(vec![CellValue::Numeric(Numeric::NaN)]),
-        Err(OracleError::NonFiniteNumericInSum {
-            column: ColumnName::new("total"),
-            value: CellValue::Numeric(Numeric::NaN),
-        })
-    );
-
-    let numeric_law = preserves_sum_law("orders", "amount", "total");
-    // COALESCE(SUM(col), 0) makes an empty or all-NULL numeric input match a zero output.
-    let no_amounts = amounts(Vec::new());
-    let numeric_holds = |cells: Vec<CellValue>| {
-        evaluate_law(&no_amounts, &single_column("total", cells), &numeric_law)
-    };
-    assert_eq!(numeric_holds(Vec::new()), Ok(true));
-    assert_eq!(numeric_holds(vec![CellValue::Int(0), CellValue::Null]), Ok(true));
-    assert_eq!(numeric_holds(vec![numeric_cell("-0.01")]), Ok(false));
-}
-
-#[test]
 fn counterexample_with_scale_zero_numeric_output_replays() {
     let cat = scales_catalog();
     let law = unique_law(&["whole"], false);
@@ -262,5 +226,6 @@ fn counterexample_with_scale_zero_numeric_output_replays() {
         inputs: scales_inputs(vec![duplicate.clone(), duplicate]),
         output: single_column("whole", vec![numeric_cell("3"), numeric_cell("3")]),
     };
-    assert_eq!(verify_counterexample("SELECT whole FROM t", &spec, &law, &cx), Ok(()));
+    let plan = select("t", &["whole"]);
+    assert_eq!(verify_counterexample("SELECT whole FROM t", &plan, &spec, &law, &cx), Ok(()));
 }

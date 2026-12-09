@@ -1,13 +1,11 @@
-use std::collections::BTreeMap;
-
 use sqlws_ir::{CellValue, ColumnName, Counterexample, SqlType, TableName};
 
 use super::{
     assert_axiom_violated, nullable_fk_catalog, oracle_spec, orders_only_catalog,
-    orders_preserves_sum_law, payments_fk_axiom,
+    payments_fk_axiom, select,
 };
 use crate::oracle::{
-    OracleError, check_schema_and_axioms, evaluate_law, execute_in_duckdb, verify_counterexample,
+    OracleError, check_schema_and_axioms, execute_in_duckdb, verify_counterexample,
 };
 use crate::support::dsl::{
     catalog, inputs, not_null_axiom, not_null_law, null_col, row, table_rows, table_schema,
@@ -38,7 +36,13 @@ fn input_unique_axiom_violation_is_rejected() {
         output: table_rows(&["id"], vec![row([CellValue::Int(1)]), row([CellValue::Int(1)])]),
     };
     assert_axiom_violated(
-        &verify_counterexample("SELECT id FROM orders", &verification_spec, &law, &cx),
+        &verify_counterexample(
+            "SELECT id FROM orders",
+            &select("orders", &["id"]),
+            &verification_spec,
+            &law,
+            &cx,
+        ),
         &unique_id,
     );
 }
@@ -73,7 +77,13 @@ fn schema_not_null_violation_is_rejected() {
         output: table_rows(&["amount"], vec![row([CellValue::Int(10)]), row([CellValue::Null])]),
     };
     assert_eq!(
-        verify_counterexample("SELECT amount FROM orders", &verification_spec, &law, &cx),
+        verify_counterexample(
+            "SELECT amount FROM orders",
+            &select("orders", &["amount"]),
+            &verification_spec,
+            &law,
+            &cx,
+        ),
         Err(expected_error),
     );
 }
@@ -98,7 +108,13 @@ fn foreign_key_allows_null_child() {
         output: table_rows(&["order_id"], vec![row([CellValue::Null])]),
     };
     assert_eq!(
-        verify_counterexample("SELECT order_id FROM payments", &verification_spec, &law, &cx),
+        verify_counterexample(
+            "SELECT order_id FROM payments",
+            &select("payments", &["order_id"]),
+            &verification_spec,
+            &law,
+            &cx,
+        ),
         Ok(()),
     );
 }
@@ -123,7 +139,13 @@ fn foreign_key_rejects_dangling_non_null_child() {
         output: table_rows(&["order_id"], vec![row([CellValue::Int(99)])]),
     };
     assert_axiom_violated(
-        &verify_counterexample("SELECT order_id FROM payments", &verification_spec, &law, &cx),
+        &verify_counterexample(
+            "SELECT order_id FROM payments",
+            &select("payments", &["order_id"]),
+            &verification_spec,
+            &law,
+            &cx,
+        ),
         &fk_axiom,
     );
 }
@@ -151,7 +173,13 @@ fn unknown_input_table_is_rejected() {
         output: table_rows(&["id"], vec![row([CellValue::Int(1)])]),
     };
     assert_eq!(
-        verify_counterexample("SELECT id FROM orders", &verification_spec, &law, &cx),
+        verify_counterexample(
+            "SELECT id FROM orders",
+            &select("orders", &["id"]),
+            &verification_spec,
+            &law,
+            &cx,
+        ),
         Err(expected_error),
     );
 }
@@ -184,71 +212,14 @@ fn cell_type_mismatch_is_rejected() {
         output: table_rows(&["amount"], vec![row([CellValue::Text("abc".to_owned())])]),
     };
     assert_eq!(
-        verify_counterexample("SELECT amount FROM orders", &verification_spec, &law, &cx),
-        Err(expected_error),
-    );
-}
-
-#[test]
-fn non_integer_value_in_sum_is_rejected() {
-    let sum_law = orders_preserves_sum_law();
-
-    let valid_inputs = inputs([(
-        "orders",
-        table_rows(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(10)])]),
-    )]);
-    let text_output = table_rows(&["total"], vec![row([CellValue::Text("ten".to_owned())])]);
-    assert_eq!(
-        evaluate_law(&valid_inputs, &text_output, &sum_law),
-        Err(OracleError::NonIntegerValueInSum {
-            column: ColumnName::new("total"),
-            value: CellValue::Text("ten".to_owned()),
-        }),
-    );
-
-    let bool_inputs = inputs([(
-        "orders",
-        table_rows(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Bool(true)])]),
-    )]);
-    let int_output = table_rows(&["total"], vec![row([CellValue::Int(1)])]);
-    assert_eq!(
-        evaluate_law(&bool_inputs, &int_output, &sum_law),
-        Err(OracleError::NonIntegerValueInSum {
-            column: ColumnName::new("amount"),
-            value: CellValue::Bool(true),
-        }),
-    );
-}
-
-#[test]
-fn integer_overflow_in_preserves_sum_is_rejected() {
-    let sum_law = orders_preserves_sum_law();
-
-    let overflow_inputs = inputs([(
-        "orders",
-        table_rows(
-            &["id", "amount"],
-            vec![
-                row([CellValue::Int(1), CellValue::Int(i128::MAX)]),
-                row([CellValue::Int(2), CellValue::Int(1)]),
-            ],
+        verify_counterexample(
+            "SELECT amount FROM orders",
+            &select("orders", &["amount"]),
+            &verification_spec,
+            &law,
+            &cx,
         ),
-    )]);
-    let zero_output = table_rows(&["total"], vec![row([CellValue::Int(0)])]);
-    assert_eq!(
-        evaluate_law(&overflow_inputs, &zero_output, &sum_law),
-        Err(OracleError::IntegerOverflow),
-    );
-
-    let zero_inputs = inputs([(
-        "orders",
-        table_rows(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(0)])]),
-    )]);
-    let underflow_output =
-        table_rows(&["total"], vec![row([CellValue::Int(i128::MIN)]), row([CellValue::Int(-1)])]);
-    assert_eq!(
-        evaluate_law(&zero_inputs, &underflow_output, &sum_law),
-        Err(OracleError::IntegerOverflow),
+        Err(expected_error),
     );
 }
 
@@ -312,32 +283,5 @@ fn column_mismatch_and_row_shape_mismatch_are_rejected() {
     assert_eq!(
         execute_in_duckdb("SELECT id FROM orders", &orders_catalog, &wide_row_inputs),
         Err(expected_row_err),
-    );
-}
-
-#[test]
-fn missing_law_column_and_missing_input_table_errors_are_reported() {
-    let input_tables = inputs([(
-        "orders",
-        table_rows(&["id", "amount"], vec![row([CellValue::Int(1), CellValue::Int(10)])]),
-    )]);
-    let output = table_rows(&["total"], vec![row([CellValue::Int(10)])]);
-
-    let missing_not_null = not_null_law("nope");
-    assert_eq!(
-        evaluate_law(&input_tables, &output, &missing_not_null),
-        Err(OracleError::MissingLawColumn { column: ColumnName::new("nope") }),
-    );
-
-    let missing_unique = unique_law(&["nope"], false);
-    assert_eq!(
-        evaluate_law(&input_tables, &output, &missing_unique),
-        Err(OracleError::MissingLawColumn { column: ColumnName::new("nope") }),
-    );
-
-    let sum_law = orders_preserves_sum_law();
-    assert_eq!(
-        evaluate_law(&BTreeMap::new(), &output, &sum_law),
-        Err(OracleError::MissingInputTableForLaw { table: TableName::public("orders") }),
     );
 }

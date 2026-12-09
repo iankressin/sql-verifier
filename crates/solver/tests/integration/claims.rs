@@ -1,9 +1,9 @@
 use sqlws_ir::{
     AggOp, BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName,
     Counterexample, IrError, LawName, Literal, Message, Outcome, Piece, Probe,
-    RelationalExpression, Row, ScalarExpression, SqlType, TableName, UnaryOp,
+    RelationalExpression, Row, ScalarExpression, SqlType, TableName, UnaryOp, VerificationSpec,
 };
-use sqlws_solver::{ClaimProblem, SolverError, verify_claims};
+use sqlws_solver::{SolverError, verify};
 
 use crate::support::dsl::{
     agg_item, bin, bound, catalog, int_lit, not_null_col, null_col, numeric_cell, numeric_col,
@@ -46,11 +46,14 @@ fn outcome(
     law: &Claim,
     max: usize,
 ) -> Outcome {
-    let problem =
-        ClaimProblem { catalog, axioms, laws: std::slice::from_ref(law), max_bound: bound(max) };
-    let results = verify_claims(plan, &problem).unwrap_or_else(|err| {
-        panic!("verify_claims must succeed for `{}`: {err:?}", law.label.text)
-    });
+    let spec = VerificationSpec {
+        catalog: catalog.clone(),
+        axioms: axioms.to_vec(),
+        laws: vec![law.clone()],
+        max_bound: bound(max),
+    };
+    let results = verify(plan, &spec)
+        .unwrap_or_else(|err| panic!("verify must succeed for `{}`: {err:?}", law.label.text));
     let [result]: [ClaimResult; 1] = results.try_into().unwrap_or_else(|results: Vec<_>| {
         panic!("expected one result for `{}`, got {}: {results:#?}", law.label.text, results.len())
     });
@@ -230,11 +233,13 @@ fn numeric_witness_is_read_after_decimal_refinement() {
 fn invalid_claims_are_rejected_before_solving() {
     let catalog = orders_catalog();
     let check = |axioms: &[Claim], law: Claim| {
-        let laws = [law];
-        verify_claims(
-            &orders(),
-            &ClaimProblem { catalog: &catalog, axioms, laws: &laws, max_bound: bound(2) },
-        )
+        let spec = VerificationSpec {
+            catalog: catalog.clone(),
+            axioms: axioms.to_vec(),
+            laws: vec![law],
+            max_bound: bound(2),
+        };
+        verify(&orders(), &spec)
     };
     let ghost_table =
         || Err(SolverError::Ir(IrError::UnknownTable(TableName::public("ghost").qualifier())));

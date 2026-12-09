@@ -2,13 +2,9 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::{Catalog, CellValue, ColumnName, Counterexample, SqlType, TableInstance, TableName};
 
-use super::{
-    LEFT_JOIN_SQL, oracle_spec, orders_only_catalog, orders_payments_catalog,
-    orders_preserves_sum_law,
-};
+use super::{LEFT_JOIN_SQL, oracle_spec, orders_only_catalog, orders_payments_catalog, select};
 use crate::oracle::{
-    DuckDbSession, OracleError, assert_bag_eq, evaluate_law, execute_in_duckdb,
-    verify_counterexample,
+    DuckDbSession, OracleError, assert_bag_eq, execute_in_duckdb, verify_counterexample,
 };
 use crate::support::dsl::{
     catalog, inputs, not_null_col, null_col, row, table_rows, table_schema, unique_law,
@@ -50,11 +46,7 @@ fn large_i128_hugeint_sum_round_trips_without_truncation() {
     let expected_output = table_rows(&["total"], vec![row([CellValue::Int(expected_sum)])]);
     let actual_output = execute_in_duckdb(sql, &orders_catalog, &input_tables);
 
-    assert_eq!(actual_output, Ok(expected_output.clone()));
-    assert_eq!(
-        evaluate_law(&input_tables, &expected_output, &orders_preserves_sum_law()),
-        Ok(true)
-    );
+    assert_eq!(actual_output, Ok(expected_output));
 }
 
 #[test]
@@ -98,7 +90,8 @@ fn quoted_identifiers_with_embedded_quotes_and_spaces_round_trip() {
     let law = unique_law(&[id_col], false);
     let verification_spec = oracle_spec(quoted_catalog, vec![], vec![law.clone()]);
     let cx = Counterexample { inputs: input_tables, output: rows };
-    assert_eq!(verify_counterexample(sql, &verification_spec, &law, &cx), Ok(()));
+    let plan = select(table_name, &[id_col, price_col, active_col, note_col]);
+    assert_eq!(verify_counterexample(sql, &plan, &verification_spec, &law, &cx), Ok(()));
 }
 
 #[test]
