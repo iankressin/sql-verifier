@@ -9,10 +9,14 @@ use sqlws::ExitStatus;
 
 const SCHEMA_PATH: &str = "tests/fixtures/schema.toml";
 const LEGACY_LAWS_SCHEMA_PATH: &str = "tests/fixtures/invalid_schema_legacy_laws.toml";
+const AXIOM_UNKNOWN_KIND_SCHEMA_PATH: &str = "tests/fixtures/schema_axiom_unknown_kind.toml";
+const AXIOM_UNKNOWN_FIELD_SCHEMA_PATH: &str = "tests/fixtures/schema_axiom_unknown_field.toml";
 const PASSING_QUERY_PATH: &str = "tests/fixtures/passing_order_totals.sql";
 const FAILING_QUERY_PATH: &str = "tests/fixtures/failing_left_join_fanout.sql";
 const BOUND_OVERRIDE_QUERY_PATH: &str = "tests/fixtures/bound_override.sql";
 const BAD_LAW_COLUMN_QUERY_PATH: &str = "tests/fixtures/bad_law_column.sql";
+const UNKNOWN_LAW_QUERY_PATH: &str = "tests/fixtures/unknown_law.sql";
+const LAW_WITHOUT_LAW_FORM_QUERY_PATH: &str = "tests/fixtures/law_without_law_form.sql";
 const NO_LAWS_QUERY_PATH: &str = "tests/fixtures/no_laws.sql";
 const UNSUPPORTED_CTE_QUERY_PATH: &str = "tests/fixtures/unsupported_cte.sql";
 const CTE_QUERY_PATH: &str = "tests/fixtures/cte_paid_orders.sql";
@@ -343,6 +347,18 @@ fn bad_law_column_reports_miette_span_on_line_3() {
 }
 
 #[test]
+fn unknown_law_reports_the_directive_laws() {
+    let stderr = check_error_stderr(SCHEMA_PATH, UNKNOWN_LAW_QUERY_PATH, "unknown law `uniq`");
+    insta::assert_snapshot!("unknown_law_stderr", stderr);
+}
+
+#[test]
+fn law_without_a_law_form_is_rejected() {
+    let stderr = check_error_stderr(SCHEMA_PATH, LAW_WITHOUT_LAW_FORM_QUERY_PATH, "`foreign_key`");
+    insta::assert_snapshot!("law_without_law_form_stderr", stderr);
+}
+
+#[test]
 fn legacy_laws_in_schema_reports_miette_error() {
     let run = run_cli(&["sqlws", "check", "--schema", LEGACY_LAWS_SCHEMA_PATH, PASSING_QUERY_PATH]);
 
@@ -352,6 +368,42 @@ fn legacy_laws_in_schema_reports_miette_error() {
     assert!(run.stderr.contains(LEGACY_LAWS_SCHEMA_PATH));
 
     insta::assert_snapshot!("invalid_schema_legacy_laws_stderr", run.stderr);
+}
+
+#[test]
+fn axiom_of_unknown_kind_is_rejected() {
+    let run = run_cli(&[
+        "sqlws",
+        "check",
+        "--schema",
+        AXIOM_UNKNOWN_KIND_SCHEMA_PATH,
+        PASSING_QUERY_PATH,
+    ]);
+
+    assert_eq!(run.status, ExitStatus::Error);
+    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
+    assert!(run.stderr.contains("unknown variant `uniq`"), "{}", run.stderr);
+    assert!(run.stderr.contains(AXIOM_UNKNOWN_KIND_SCHEMA_PATH));
+
+    insta::assert_snapshot!("axiom_unknown_kind_stderr", run.stderr);
+}
+
+#[test]
+fn axiom_with_unknown_field_is_rejected() {
+    let run = run_cli(&[
+        "sqlws",
+        "check",
+        "--schema",
+        AXIOM_UNKNOWN_FIELD_SCHEMA_PATH,
+        PASSING_QUERY_PATH,
+    ]);
+
+    assert_eq!(run.status, ExitStatus::Error);
+    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
+    assert!(run.stderr.contains("unknown field `extra_axiom_key`"), "{}", run.stderr);
+    assert!(run.stderr.contains(AXIOM_UNKNOWN_FIELD_SCHEMA_PATH));
+
+    insta::assert_snapshot!("axiom_unknown_field_stderr", run.stderr);
 }
 
 #[test]
