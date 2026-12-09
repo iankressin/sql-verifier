@@ -49,11 +49,6 @@ pub(crate) fn try_and(terms: impl IntoIterator<Item = Result<Bool>>) -> Result<B
 }
 
 #[cfg(test)]
-pub(crate) fn try_or(terms: impl IntoIterator<Item = Result<Bool>>) -> Result<Bool> {
-    Ok(z3_or(&terms.into_iter().collect::<Result<Vec<_>>>()?))
-}
-
-#[cfg(test)]
 mod tests {
     use z3::ast::{Bool, Int, Real};
     use z3::{Config, SatResult, Solver, with_z3_config};

@@ -1,10 +1,9 @@
 use std::fmt;
 
 use crate::expression::{AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp};
-use crate::law::Law;
-use crate::names::{ColumnName, ColumnRef, TableName, write_sql_ident};
+use crate::names::{ColumnRef, write_sql_ident};
 use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
-use crate::schema::{Axiom, SqlType};
+use crate::schema::SqlType;
 
 macro_rules! display_keywords {
     ($ty:ty { $($variant:ident => $keyword:literal),+ $(,)? }) => {
@@ -112,43 +111,6 @@ impl fmt::Display for RelationalExpression {
     }
 }
 
-impl fmt::Display for Law {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unique { columns, nulls_distinct } => {
-                f.write_str("unique(")?;
-                write_joined(columns, ", ", f)?;
-                write_nulls_distinct_suffix(!columns.is_empty(), *nulls_distinct, f)?;
-                f.write_str(")")
-            }
-            Self::NotNull { column } => write!(f, "not_null({column})"),
-            Self::PreservesSum { input_table, input_column, output_column } => {
-                write!(f, "preserves_sum({input_table}.{input_column} -> {output_column})")
-            }
-        }
-    }
-}
-
-impl fmt::Display for Axiom {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unique { table, columns, nulls_distinct } => {
-                f.write_str("unique(")?;
-                write_qualified_columns(table, columns, f)?;
-                write_nulls_distinct_suffix(!columns.is_empty(), *nulls_distinct, f)?;
-                f.write_str(")")
-            }
-            Self::NotNull { table, column } => write!(f, "not_null({table}.{column})"),
-            Self::ForeignKey { child_table, child_column, parent_table, parent_column } => {
-                write!(
-                    f,
-                    "foreign_key({child_table}.{child_column} -> {parent_table}.{parent_column})"
-                )
-            }
-        }
-    }
-}
-
 fn write_escaped_text(text: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str("'")?;
     for (index, segment) in text.split('\'').enumerate() {
@@ -158,20 +120,6 @@ fn write_escaped_text(text: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(segment)?;
     }
     f.write_str("'")
-}
-
-fn write_qualified_columns(
-    table: &TableName,
-    columns: &[ColumnName],
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    for (index, column) in columns.iter().enumerate() {
-        if index > 0 {
-            f.write_str(", ")?;
-        }
-        write!(f, "{table}.{column}")?;
-    }
-    Ok(())
 }
 
 fn write_operand(expr: &ScalarExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -191,20 +139,6 @@ fn write_joined<T: fmt::Display>(
             f.write_str(separator)?;
         }
         write!(f, "{item}")?;
-    }
-    Ok(())
-}
-
-fn write_nulls_distinct_suffix(
-    has_columns: bool,
-    nulls_distinct: bool,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    if nulls_distinct {
-        if has_columns {
-            f.write_str(", ")?;
-        }
-        f.write_str("nulls_distinct = true")?;
     }
     Ok(())
 }
@@ -280,10 +214,9 @@ mod tests {
     use crate::expression::{
         AggOp, AggregateExpression, BinaryOp, Literal, ScalarExpression, UnaryOp,
     };
-    use crate::law::Law;
     use crate::names::{ColumnName, ColumnRef, RelationName, TableName};
     use crate::relational::{JoinKind, ProjectionItem, RelationalExpression};
-    use crate::schema::{Axiom, SqlType};
+    use crate::schema::SqlType;
     use crate::temporal::{CivilDate, CivilTime, Date, Timestamp};
 
     fn uref(column: &str) -> ColumnRef {
@@ -541,68 +474,5 @@ mod tests {
 
         let eq_is_null = unary(UnaryOp::IsNull, binary(BinaryOp::Eq, col("a"), col("b")));
         assert_eq!(eq_is_null.to_string(), "(a = b) IS NULL");
-    }
-
-    #[test]
-    fn formats_all_law_variants() {
-        let unique_default = Law::Unique {
-            columns: vec![ColumnName::new("id"), ColumnName::new("tenant_id")],
-            nulls_distinct: false,
-        };
-        assert_eq!(unique_default.to_string(), "unique(id, tenant_id)");
-
-        let unique_nulls_distinct =
-            Law::Unique { columns: vec![ColumnName::new("email")], nulls_distinct: true };
-        assert_eq!(unique_nulls_distinct.to_string(), "unique(email, nulls_distinct = true)");
-
-        let empty_nulls_distinct = Law::Unique { columns: vec![], nulls_distinct: true };
-        assert_eq!(empty_nulls_distinct.to_string(), "unique(nulls_distinct = true)");
-
-        let not_null = Law::NotNull { column: ColumnName::new("total") };
-        assert_eq!(not_null.to_string(), "not_null(total)");
-
-        let preserves_sum = Law::PreservesSum {
-            input_table: TableName::qualified("analytics", "orders"),
-            input_column: ColumnName::new("amount"),
-            output_column: ColumnName::new("total_amount"),
-        };
-        assert_eq!(
-            preserves_sum.to_string(),
-            "preserves_sum(analytics.orders.amount -> total_amount)"
-        );
-    }
-
-    #[test]
-    fn formats_all_axiom_variants() {
-        let unique = Axiom::Unique {
-            table: TableName::public("users"),
-            columns: vec![ColumnName::new("tenant_id"), ColumnName::new("email")],
-            nulls_distinct: false,
-        };
-        assert_eq!(unique.to_string(), "unique(public.users.tenant_id, public.users.email)");
-
-        let unique_nulls_distinct = Axiom::Unique {
-            table: TableName::public("users"),
-            columns: vec![ColumnName::new("email")],
-            nulls_distinct: true,
-        };
-        assert_eq!(
-            unique_nulls_distinct.to_string(),
-            "unique(public.users.email, nulls_distinct = true)"
-        );
-
-        let not_null = Axiom::NotNull {
-            table: TableName::public("orders"),
-            column: ColumnName::new("amount"),
-        };
-        assert_eq!(not_null.to_string(), "not_null(public.orders.amount)");
-
-        let fk = Axiom::ForeignKey {
-            child_table: TableName::qualified("billing", "invoices"),
-            child_column: ColumnName::new("order_id"),
-            parent_table: TableName::public("orders"),
-            parent_column: ColumnName::new("id"),
-        };
-        assert_eq!(fk.to_string(), "foreign_key(billing.invoices.order_id -> public.orders.id)");
     }
 }

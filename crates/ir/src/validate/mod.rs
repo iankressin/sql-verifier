@@ -11,7 +11,7 @@ use crate::schema::{Catalog, SqlType, TableSchema};
 pub use crate::schema::{OutputColumn, OutputSchema};
 pub use claim::validate_claim;
 pub use plan::validate_plan;
-pub use spec::{validate_axiom, validate_catalog, validate_law, validate_spec};
+pub use spec::{validate_catalog, validate_spec};
 
 fn lookup_table<'a>(catalog: &'a Catalog, table: &TableName) -> Result<&'a TableSchema, IrError> {
     catalog.table(table).ok_or_else(|| IrError::UnknownTable(table.qualifier()))

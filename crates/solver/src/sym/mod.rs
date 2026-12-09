@@ -312,22 +312,6 @@ impl SymTable {
     pub(crate) fn resolve(&self, col_ref: &ColumnRef) -> Result<usize> {
         resolve_in_schema(&self.schema, &self.scopes, col_ref)
     }
-
-    #[cfg(test)]
-    pub(crate) fn resolve_column(&self, name: &ColumnName) -> Result<usize> {
-        self.resolve(&ColumnRef::unqualified(name.clone()))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn resolve_columns(&self, names: &[ColumnName]) -> Result<Vec<usize>> {
-        names.iter().map(|name| self.resolve_column(name)).collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn row_pairs(&self) -> impl Iterator<Item = (&SymRow, &SymRow)> {
-        let rows = &self.rows;
-        rows.iter().enumerate().flat_map(move |(i, a)| rows.iter().skip(i + 1).map(move |b| (a, b)))
-    }
 }
 
 pub(crate) fn visible_scopes(

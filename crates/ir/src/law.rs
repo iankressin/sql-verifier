@@ -3,8 +3,8 @@ use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 
-use crate::names::{ColumnName, TableName};
-use crate::schema::{Axiom, Catalog};
+use crate::claim::Claim;
+use crate::schema::Catalog;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -40,27 +40,10 @@ impl fmt::Display for VerificationBound {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-pub enum Law {
-    Unique {
-        columns: Vec<ColumnName>,
-        #[serde(default)]
-        nulls_distinct: bool,
-    },
-    NotNull {
-        column: ColumnName,
-    },
-    PreservesSum {
-        input_table: TableName,
-        input_column: ColumnName,
-        output_column: ColumnName,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct VerificationSpec {
     pub catalog: Catalog,
-    pub axioms: Vec<Axiom>,
-    pub laws: Vec<Law>,
+    pub axioms: Vec<Claim>,
+    pub laws: Vec<Claim>,
     pub max_bound: VerificationBound,
 }
 

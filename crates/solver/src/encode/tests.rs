@@ -2,21 +2,14 @@ use std::collections::BTreeMap;
 
 use sqlws_ir::numeric::MAX_INTEGER_DIGITS;
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, Date, Law, Literal, NumericTypmod, ProjectionItem,
-    RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, Timestamp,
+    Catalog, ColumnDef, ColumnName, Date, NumericTypmod, SqlType, TableName, TableSchema, Timestamp,
 };
 use z3::ast::{Bool, Int, Real};
 use z3::{Config, SatResult, Solver};
 
 use crate::domain::{DecimalRefinement, InputDomain};
-use crate::legacy::old_encoders::{encode_axioms, encode_law_violation, keys_collide};
-use crate::relational::encode_rel;
-use crate::sym::{NumericKind, SymInputs, SymNumericVal, SymTable, SymVal};
-use crate::test_support::{
-    assert_invariant_err, civil_timestamp, col_meta, int_val, numeric_sym, numeric_val, sym_row,
-    sym_table,
-};
-use crate::text_domain::TextDomain;
+use crate::sym::{NumericKind, SymNumericVal, SymVal};
+use crate::test_support::{civil_timestamp, numeric_sym};
 use crate::z3_ops::pow10_int;
 
 use super::{alloc_input_tables, decimal_refinement_constraints, unconstrained_numeric_cells};
@@ -43,20 +36,6 @@ fn sample_catalog() -> Catalog {
     Catalog { tables }
 }
 
-fn preserves_sum_law() -> Law {
-    Law::PreservesSum {
-        input_table: TableName::public("orders"),
-        input_column: ColumnName::new("amount"),
-        output_column: ColumnName::new("amount"),
-    }
-}
-
-fn is_sat(formula: &Bool) -> bool {
-    let solver = Solver::new();
-    solver.assert(formula);
-    solver.check() == SatResult::Sat
-}
-
 #[test]
 fn alloc_input_tables_enforces_prefix_packed_symmetry_and_not_null() {
     z3::with_z3_config(&Config::new(), || {
@@ -80,165 +59,6 @@ fn alloc_input_tables_enforces_prefix_packed_symmetry_and_not_null() {
         null_solver.assert(&parents.rows[0].present);
         null_solver.assert(parents.rows[0].vals[0].is_null());
         assert_eq!(null_solver.check(), SatResult::Unsat);
-    });
-}
-
-#[test]
-fn encode_axioms_handles_text_foreign_key_and_empty_parent_table() {
-    z3::with_z3_config(&Config::new(), || {
-        let catalog = sample_catalog();
-        let (mut inputs, _) = alloc_input_tables(&catalog, 1, InputDomain::POSTGRES);
-        let parent_schema = inputs[&TableName::public("parents")].schema.clone();
-        let parent_scopes = inputs[&TableName::public("parents")].scopes.clone();
-        inputs.insert(
-            TableName::public("parents"),
-            SymTable { schema: parent_schema, scopes: parent_scopes, rows: Vec::new() },
-        );
-        let fk = Axiom::ForeignKey {
-            child_table: TableName::public("children"),
-            child_column: ColumnName::new("code"),
-            parent_table: TableName::public("parents"),
-            parent_column: ColumnName::new("code"),
-        };
-        let fk_constraints = encode_axioms(&[fk], &inputs).expect("FK encoding must succeed");
-
-        let solver_non_null = Solver::new();
-        for constraint in &fk_constraints {
-            solver_non_null.assert(constraint);
-        }
-        let child_row = &inputs[&TableName::public("children")].rows[0];
-        solver_non_null.assert(&child_row.present);
-        solver_non_null.assert(child_row.vals[0].is_null().not());
-        assert_eq!(solver_non_null.check(), SatResult::Unsat);
-
-        let solver_null = Solver::new();
-        for constraint in &fk_constraints {
-            solver_null.assert(constraint);
-        }
-        solver_null.assert(&child_row.present);
-        solver_null.assert(child_row.vals[0].is_null());
-        assert_eq!(solver_null.check(), SatResult::Sat);
-    });
-}
-
-#[test]
-fn keys_collide_and_null_literal_projection_respect_nulls_distinct() {
-    z3::with_z3_config(&Config::new(), || {
-        let catalog = sample_catalog();
-        let (inputs, _) = alloc_input_tables(&catalog, 2, InputDomain::POSTGRES);
-        let plan = RelationalExpression::Project {
-            input: Box::new(RelationalExpression::Scan {
-                table: TableName::public("parents"),
-                alias: None,
-            }),
-            items: vec![ProjectionItem {
-                expr: ScalarExpression::Literal(Literal::Null),
-                alias: ColumnName::new("k"),
-            }],
-        };
-        let domain = TextDomain::from_plan(&plan);
-        let out = encode_rel(&plan, &inputs, &domain).expect("project must encode");
-        assert_eq!(out.schema[0].ty, SqlType::Text);
-
-        let not_distinct = keys_collide(&out.rows[0], &out.rows[1], &[0], false).expect("collide");
-        let s1 = Solver::new();
-        s1.assert(not_distinct.not());
-        assert_eq!(s1.check(), SatResult::Unsat);
-
-        let distinct = keys_collide(&out.rows[0], &out.rows[1], &[0], true).expect("collide");
-        let s2 = Solver::new();
-        s2.assert(&distinct);
-        assert_eq!(s2.check(), SatResult::Unsat);
-    });
-}
-
-#[test]
-fn empty_tables_satisfy_not_null_unique_and_preserves_sum() {
-    z3::with_z3_config(&Config::new(), || {
-        let empty = sym_table(
-            vec![col_meta(None, "id", SqlType::Int), col_meta(None, "amount", SqlType::Int)],
-            Vec::new(),
-        );
-        let mut inputs = BTreeMap::new();
-        inputs.insert(TableName::public("orders"), empty.clone());
-
-        let not_null =
-            encode_law_violation(&Law::NotNull { column: ColumnName::new("id") }, &inputs, &empty)
-                .expect("NotNull must encode");
-        assert!(!is_sat(&not_null));
-
-        let unique = encode_law_violation(
-            &Law::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: false },
-            &inputs,
-            &empty,
-        )
-        .expect("Unique must encode");
-        assert!(!is_sat(&unique));
-
-        let preserves_sum = encode_law_violation(&preserves_sum_law(), &inputs, &empty)
-            .expect("PreservesSum must encode");
-        assert!(!is_sat(&preserves_sum));
-    });
-}
-
-#[test]
-fn preserves_sum_handles_nulls_and_detects_mismatches() {
-    z3::with_z3_config(&Config::new(), || {
-        let schema = vec![col_meta(None, "amount", SqlType::Int)];
-        let inputs = BTreeMap::from([(
-            TableName::public("orders"),
-            sym_table(
-                schema.clone(),
-                vec![
-                    sym_row(true, vec![int_val(Some(10))]),
-                    sym_row(true, vec![int_val(None)]),
-                    sym_row(false, vec![int_val(Some(99))]),
-                ],
-            ),
-        )]);
-
-        let matching_output = sym_table(
-            schema.clone(),
-            vec![sym_row(true, vec![int_val(Some(4))]), sym_row(true, vec![int_val(Some(6))])],
-        );
-        let ok_violation = encode_law_violation(&preserves_sum_law(), &inputs, &matching_output)
-            .expect("matching PreservesSum must encode");
-        assert!(!is_sat(&ok_violation));
-
-        let all_null_input = BTreeMap::from([(
-            TableName::public("orders"),
-            sym_table(schema.clone(), vec![sym_row(true, vec![int_val(None)])]),
-        )]);
-        let empty_output = sym_table(schema.clone(), Vec::new());
-        let null_vs_empty =
-            encode_law_violation(&preserves_sum_law(), &all_null_input, &empty_output)
-                .expect("all-null vs empty PreservesSum must encode");
-        assert!(!is_sat(&null_vs_empty));
-
-        let mismatched_output = sym_table(schema, vec![sym_row(true, vec![int_val(Some(9))])]);
-        let bad_violation = encode_law_violation(&preserves_sum_law(), &inputs, &mismatched_output)
-            .expect("mismatched PreservesSum must encode");
-        assert!(is_sat(&bad_violation));
-    });
-}
-
-#[test]
-fn preserves_sum_rejects_unknown_table_and_non_int_column() {
-    z3::with_z3_config(&Config::new(), || {
-        let empty_inputs = BTreeMap::new();
-        let empty_out = sym_table(vec![col_meta(None, "amount", SqlType::Int)], Vec::new());
-        assert_invariant_err(&encode_law_violation(
-            &preserves_sum_law(),
-            &empty_inputs,
-            &empty_out,
-        ));
-
-        let text_table = sym_table(
-            vec![col_meta(None, "amount", SqlType::Text)],
-            vec![sym_row(true, vec![SymVal::null_of_type(SqlType::Text)])],
-        );
-        let inputs = BTreeMap::from([(TableName::public("orders"), text_table)]);
-        assert_invariant_err(&encode_law_violation(&preserves_sum_law(), &inputs, &empty_out));
     });
 }
 
@@ -547,59 +367,6 @@ fn bounded_numeric_domain_is_finite_and_caps_precision() {
         let wide: &[(&str, bool)] =
             &[("9999999999999999.99", true), ("10000000000000000", false), ("0.001", false)];
         assert_numeric_domain(domain, &[(0, free), (1, money), (4, wide)]);
-    });
-}
-
-fn numeric_sum_inputs(rows: &[(bool, Option<i64>)]) -> SymInputs {
-    let rows =
-        rows.iter().map(|&(present, value)| sym_row(present, vec![int_val(value)])).collect();
-    BTreeMap::from([(
-        TableName::public("orders"),
-        sym_table(vec![col_meta(None, "amount", SqlType::Int)], rows),
-    )])
-}
-
-fn numeric_output(values: &[Option<&str>]) -> SymTable {
-    let rows = values.iter().map(|&value| sym_row(true, vec![numeric_val(value)])).collect();
-    sym_table(vec![col_meta(None, "amount", SqlType::Numeric)], rows)
-}
-
-#[test]
-fn preserves_sum_compares_int_and_numeric_totals_exactly() {
-    z3::with_z3_config(&Config::new(), || {
-        let inputs = numeric_sum_inputs(&[(true, Some(10)), (true, None), (false, Some(99))]);
-        for (output, violated) in [
-            (numeric_output(&[Some("4.0"), Some("6"), None]), false),
-            (numeric_output(&[Some("10.5"), Some("-0.5")]), false),
-            (numeric_output(&[Some("10.01")]), true),
-            (numeric_output(&[Some("NaN")]), true),
-        ] {
-            let violation = encode_law_violation(&preserves_sum_law(), &inputs, &output)
-                .expect("mixed PreservesSum must encode");
-            assert_eq!(is_sat(&violation), violated);
-        }
-        let empty_inputs = numeric_sum_inputs(&[]);
-        let all_null_output = numeric_output(&[None, None]);
-        let violation = encode_law_violation(&preserves_sum_law(), &empty_inputs, &all_null_output)
-            .expect("empty PreservesSum must encode");
-        assert!(!is_sat(&violation));
-    });
-}
-
-#[test]
-fn preserves_sum_between_numeric_columns_treats_nan_totals_as_equal() {
-    z3::with_z3_config(&Config::new(), || {
-        let input = numeric_output(&[Some("Infinity"), Some("-Infinity")]);
-        let inputs = BTreeMap::from([(TableName::public("orders"), input)]);
-        for (output, violated) in [
-            (numeric_output(&[Some("NaN")]), false),
-            (numeric_output(&[Some("Infinity")]), true),
-            (numeric_output(&[Some("0")]), true),
-        ] {
-            let violation = encode_law_violation(&preserves_sum_law(), &inputs, &output)
-                .expect("numeric PreservesSum must encode");
-            assert_eq!(is_sat(&violation), violated);
-        }
     });
 }
 

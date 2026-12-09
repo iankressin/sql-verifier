@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::claim::ClaimLabel;
-use crate::law::{Law, VerificationBound};
+use crate::law::VerificationBound;
 use crate::names::{ColumnName, TableName};
 use crate::numeric::Numeric;
 use crate::schema::SqlType;
@@ -82,18 +82,6 @@ impl TableInstance {
 pub struct Counterexample {
     pub inputs: BTreeMap<TableName, TableInstance>,
     pub output: TableInstance,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-pub enum VerificationOutcome {
-    ProvenUpToBound { bound: VerificationBound },
-    Violated(Counterexample),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-pub struct LawResult {
-    pub law: Law,
-    pub outcome: VerificationOutcome,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]

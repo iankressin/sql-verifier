@@ -138,26 +138,6 @@ impl OutputSchema {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-pub enum Axiom {
-    Unique {
-        table: TableName,
-        columns: Vec<ColumnName>,
-        #[serde(default)]
-        nulls_distinct: bool,
-    },
-    NotNull {
-        table: TableName,
-        column: ColumnName,
-    },
-    ForeignKey {
-        child_table: TableName,
-        child_column: ColumnName,
-        parent_table: TableName,
-        parent_column: ColumnName,
-    },
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
