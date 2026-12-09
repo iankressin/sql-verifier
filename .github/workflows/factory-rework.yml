@@ -39,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: factory/issue-${{ inputs.issue }}
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -49,26 +49,27 @@ jobs:
           mkdir -p "$RUNNER_TEMP/factory/src"
           git archive origin/main .github/factory | tar -x -C "$RUNNER_TEMP/factory/src"
 
-      - name: Gather the inputs
-        id: inputs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo "before=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          python3 "$WORK/src/.github/factory/factory.py" latest-review --pr "$PR" --out "$WORK/review.md"
-          python3 "$WORK/src/.github/factory/factory.py" read-plan --issue "$ISSUE" --out "$WORK/plan.md"
-          python3 "$WORK/src/.github/factory/factory.py" history --pr "$PR" --out "$WORK/history.md"
-
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: just,cargo-nextest,cargo-deny,cargo-machete
 
-      - name: Warm the build
+      - name: Warm the build on main
         env:
           READ_ONLY_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: cargo nextest run --workspace --no-run
+
+      - name: Switch to the branch and gather the inputs
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git checkout -B "$BRANCH" "origin/$BRANCH"
+          echo "before=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 "$WORK/src/.github/factory/factory.py" latest-review --pr "$PR" --out "$WORK/review.md"
+          python3 "$WORK/src/.github/factory/factory.py" read-plan --issue "$ISSUE" --out "$WORK/plan.md"
+          python3 "$WORK/src/.github/factory/factory.py" history --pr "$PR" --out "$WORK/history.md"
 
       - name: Fix what the review names
         id: claude

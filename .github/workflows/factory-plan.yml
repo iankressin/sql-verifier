@@ -33,6 +33,17 @@ jobs:
       GH_REPO: ${{ github.repository }}
       ISSUE: ${{ github.event.issue.number }}
     steps:
+      - name: Check that the sender can write
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          permission="$(gh api "repos/$GH_REPO/collaborators/$SENDER/permission" --jq .permission)"
+          case "$permission" in
+            admin | maintain | write) ;;
+            *) echo "The sender has $permission access; the factory needs write." >&2; exit 1 ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
