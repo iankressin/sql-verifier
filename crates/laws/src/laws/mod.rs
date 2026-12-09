@@ -1,5 +1,6 @@
 mod foreign_key;
 mod not_null;
+mod preserves_count;
 mod preserves_sum;
 mod unique;
 
@@ -54,7 +55,8 @@ fn holds_of<L: Law>(
 pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<unique::Unique>(Forms::Both),
     LawDef::of::<not_null::NotNull>(Forms::Both),
-    LawDef::of::<preserves_sum::PreservesSum>(Forms::Law),
+    LawDef::of::<preserves_sum::PreservesSum>(Forms::Both),
+    LawDef::of::<preserves_count::PreservesCount>(Forms::Both),
     LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
 ];
 
@@ -183,7 +185,7 @@ mod tests {
     use crate::call::{Args, Call, Value};
     use crate::example::Example;
     use crate::host::{Host, HostError, TableRef};
-    use crate::law::{Law, LawDoc, LawError};
+    use crate::law::{FilterRefusal, Law, LawDoc, LawError};
     use crate::params::{Form, Forms, Param, Params, SubjectFields};
     use crate::relation::Relation;
     use crate::shared::logic::always;
@@ -535,8 +537,8 @@ mod tests {
     fn verdict_from_holds(law: &LawName, example: &Example) -> Result<bool, LawError> {
         let catalog = example.catalog();
         let host = PublicHost { catalog: &catalog };
-        let subject = host.relation(&TableRef::of(&example.subject)).unwrap();
-        let form = first_form(law);
+        let subject = example.site_subject(&catalog).unwrap();
+        let form = if example.query.is_some() { Form::Law } else { first_form(law) };
         let call = match form {
             Form::Law => example.call.clone(),
             Form::Axiom => as_axiom(&example.call, &example.subject).unwrap(),
@@ -846,11 +848,95 @@ mod tests {
     }
 
     #[test]
-    fn names_list_the_four_laws_in_registry_order() {
-        let expected = ["unique", "not_null", "preserves_sum", "foreign_key"].map(LawName::new);
+    fn names_list_the_laws_in_registry_order() {
+        let expected = ["unique", "not_null", "preserves_sum", "preserves_count", "foreign_key"]
+            .map(LawName::new);
         assert_eq!(names(), expected);
-        assert_eq!(forms(&LawName::new("preserves_sum")), Ok(Forms::Law));
+        assert_eq!(forms(&LawName::new("preserves_sum")), Ok(Forms::Both));
+        assert_eq!(forms(&LawName::new("preserves_count")), Ok(Forms::Both));
         assert_eq!(forms(&LawName::new("foreign_key")), Ok(Forms::Axiom));
+    }
+
+    fn counting() -> Call {
+        Call::new(LawName::new("preserves_count")).with("input_table", Value::table("transactions"))
+    }
+
+    fn chain() -> Catalog {
+        public_catalog(&[
+            ("transactions", &[("status", SqlType::Int)]),
+            ("blocks", &[("tx_count", SqlType::Int), ("label", SqlType::Text)]),
+        ])
+    }
+
+    fn blocks() -> TableName {
+        TableName::public("blocks")
+    }
+
+    #[test]
+    fn preserves_count_labels() {
+        let summing = counting().with("output_column", Value::column("tx_count"));
+        let filtered = counting().with("filtered", Value::Flag(true));
+        let law_cases = [
+            (&counting(), "preserves_count(public.transactions)"),
+            (&summing, "preserves_count(public.transactions -> tx_count)"),
+            (&filtered, "preserves_count(public.transactions, filtered = true)"),
+        ];
+        for (call, expected) in law_cases {
+            let label = claim_at(&chain(), &blocks(), Form::Law, call).label;
+            assert_eq!(label.text, expected);
+            assert_eq!(label.on, None);
+        }
+        let axiom_cases = [
+            (&counting(), "preserves_count(public.transactions)"),
+            (&summing, "preserves_count(public.transactions -> public.blocks.tx_count)"),
+        ];
+        for (call, expected) in axiom_cases {
+            let label = claim_at(&chain(), &blocks(), Form::Axiom, call).label;
+            assert_eq!(label.text, expected);
+            assert_eq!(label.law, LawName::new("preserves_count"));
+            assert_eq!(label.on, Some(blocks()));
+        }
+        let refused = bind_at(&chain(), &blocks(), Form::Axiom, &filtered);
+        assert!(matches!(refused, Err(LawError::FilteredRefused { .. })), "{refused:?}");
+    }
+
+    #[test]
+    fn preserves_count_rejects_a_text_output_column() {
+        let call = counting().with("output_column", Value::column("label"));
+        for form in [Form::Law, Form::Axiom] {
+            assert_eq!(
+                bind_at(&chain(), &blocks(), form, &call),
+                Err(LawError::NotSummable {
+                    law: LawName::new("preserves_count"),
+                    column: ColumnName::new("label"),
+                    actual: SqlType::Text,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_count_refuses_filtered_in_an_axiom() {
+        let call = counting().with("filtered", Value::Flag(true));
+        assert_eq!(
+            bind_at(&chain(), &blocks(), Form::Axiom, &call),
+            Err(LawError::FilteredRefused {
+                law: LawName::new("preserves_count"),
+                reason: FilterRefusal::InAxiom,
+            })
+        );
+    }
+
+    #[test]
+    fn preserves_sum_has_an_axiom_form() {
+        let call = preserves_sum_call("orders", "amount", "total");
+        let out = TableName::public("out");
+        let axiom = claim_at(&ledger(), &out, Form::Axiom, &call);
+        let law = claim_at(&ledger(), &out, Form::Law, &call);
+        assert_eq!(axiom.label.text, "preserves_sum(public.orders.amount -> public.out.total)");
+        assert_eq!(axiom.label.law, LawName::new("preserves_sum"));
+        assert_eq!(axiom.label.on, Some(out));
+        assert_eq!(axiom.probes, law.probes);
     }
 
     #[test]

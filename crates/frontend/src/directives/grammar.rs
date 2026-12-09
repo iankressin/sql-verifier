@@ -195,6 +195,12 @@ impl Reader<'_> {
                 self.cursor.token(Token::Arrow)?;
                 self.value(to)?;
             }
+            Param::OptionalArrow(from, to) => {
+                self.value(from)?;
+                if self.cursor.eat(Token::Arrow) {
+                    self.value(to)?;
+                }
+            }
         }
         Ok(())
     }
@@ -234,7 +240,10 @@ const fn option_name(param: &Param) -> Option<&'static str> {
         Param::Column(name) | Param::Columns(name) | Param::Flag(name) | Param::KeyMap(name) => {
             Some(name)
         }
-        Param::Table { .. } | Param::TableColumn { .. } | Param::Arrow(..) => None,
+        Param::Table { .. }
+        | Param::TableColumn { .. }
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
     }
 }
 
@@ -244,7 +253,7 @@ const fn first_field(param: &Param) -> &'static str {
         Param::Column(name) | Param::Columns(name) | Param::Flag(name) | Param::KeyMap(name) => {
             name
         }
-        Param::Arrow(from, _) => first_field(from),
+        Param::Arrow(from, _) | Param::OptionalArrow(from, _) => first_field(from),
     }
 }
 
@@ -419,6 +428,15 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
+    const COUNTED: Params = Params {
+        positional: &[Param::OptionalArrow(
+            &Param::Table { table: "t", schema: "s" },
+            &Param::Column("c"),
+        )],
+        options: &[Param::Flag("filtered")],
+        subject: SubjectFields::OUTPUT,
+    };
+
     fn law() -> LawName {
         LawName::new("law")
     }
@@ -468,6 +486,33 @@ mod tests {
             err.to_string(),
             "catalog-qualified table name is not supported; expected table or schema.table"
         );
+    }
+
+    #[test]
+    fn optional_arrow_reads_with_and_without_a_target() {
+        let bare = parse_args(&law(), &COUNTED, "(orders)").unwrap();
+        assert_eq!(bare, Call::new(law()).with("t", Value::table("orders")));
+
+        let target = parse_args(&law(), &COUNTED, "(billing.orders -> n)").unwrap();
+        let expected = Call::new(law())
+            .with("t", Value::table("orders"))
+            .with("s", Value::schema("billing"))
+            .with("c", Value::column("n"));
+        assert_eq!(target, expected);
+
+        let err = parse_args(&law(), &COUNTED, "(orders ->)").unwrap_err();
+        assert_eq!(err, GrammarError::ExpectedIdentifier);
+        assert_eq!(err.to_string(), "expected identifier");
+
+        let filtered = parse_args(&law(), &COUNTED, "(orders -> n, filtered = true)").unwrap();
+        let expected = Call::new(law())
+            .with("t", Value::table("orders"))
+            .with("c", Value::column("n"))
+            .with("filtered", Value::Flag(true));
+        assert_eq!(filtered, expected);
+
+        let err = parse_args(&law(), &COUNTED, "()").unwrap_err();
+        assert_eq!(err, GrammarError::MissingArgument { law: law(), field: "t" });
     }
 
     #[test]

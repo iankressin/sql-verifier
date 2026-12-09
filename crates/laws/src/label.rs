@@ -50,6 +50,14 @@ impl Printer<'_, '_> {
                 let right = self.part(right)?.unwrap_or_default();
                 Ok(Some(format!("{left} -> {right}")))
             }
+            Param::OptionalArrow(from, to) => {
+                let from = self.part(from)?.unwrap_or_default();
+                if !to.fields().iter().any(|field| self.call.get(field).is_some()) {
+                    return Ok(Some(from));
+                }
+                let to = self.part(to)?.unwrap_or_default();
+                Ok(Some(format!("{from} -> {to}")))
+            }
         }
     }
 
@@ -121,6 +129,15 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
+    const COUNTED: Params = Params {
+        positional: &[Param::OptionalArrow(
+            &Param::Table { table: "input_table", schema: "input_schema" },
+            &Param::Column("output_column"),
+        )],
+        options: &[Param::Flag("filtered")],
+        subject: SubjectFields::OUTPUT,
+    };
+
     fn pairs(names: &[(&str, &str)]) -> Value {
         Value::Pairs(names.iter().map(|&(a, b)| (ColumnName::new(a), ColumnName::new(b))).collect())
     }
@@ -135,11 +152,15 @@ mod tests {
         }
     }
 
-    fn text_at(form: Form, call: &Call) -> String {
+    fn counted() -> Call {
+        Call::new(LawName::new("law")).with("input_table", Value::table("t"))
+    }
+
+    fn text_at(params: &Params, form: Form, call: &Call) -> String {
         let catalog = public_catalog(&[("t", &[("a", SqlType::Int), ("b", SqlType::Int)])]);
         let host = PublicHost { catalog: &catalog };
         let subject = host.relation(&TableRef::of(&TableName::public("t"))).unwrap();
-        label(&MAPPED, call, &Site { subject: &subject, host: &host, form }).unwrap().text
+        label(params, call, &Site { subject: &subject, host: &host, form }).unwrap().text
     }
 
     #[test]
@@ -158,7 +179,7 @@ mod tests {
             ),
         ];
         for (call, expected) in &cases {
-            assert_eq!(text_at(Form::Law, call), *expected);
+            assert_eq!(text_at(&MAPPED, Form::Law, call), *expected);
         }
     }
 
@@ -166,8 +187,23 @@ mod tests {
     fn axiom_labels_qualify_columns_but_not_keys() {
         let call = mapped(Some(pairs(&[("a", "x")]))).with("flag", Value::Flag(true));
         assert_eq!(
-            text_at(Form::Axiom, &call),
+            text_at(&MAPPED, Form::Axiom, &call),
             "mapped(public.t.a -> public.t.b, flag = true, by = (a -> x))"
         );
+    }
+
+    #[test]
+    fn label_prints_an_optional_arrow_with_and_without_its_target() {
+        let target = counted().with("output_column", Value::column("b"));
+        let cases = [
+            (counted(), "law(public.t)"),
+            (target.clone(), "law(public.t -> b)"),
+            (counted().with("filtered", Value::Flag(true)), "law(public.t, filtered = true)"),
+        ];
+        for (call, expected) in &cases {
+            assert_eq!(text_at(&COUNTED, Form::Law, call), *expected);
+        }
+        assert_eq!(text_at(&COUNTED, Form::Axiom, &target), "law(public.t -> public.t.b)");
+        assert_eq!(text_at(&COUNTED, Form::Axiom, &counted()), "law(public.t)");
     }
 }

@@ -67,6 +67,7 @@ fn example(name: &'static str, rows: Vec<Vec<CellValue>>, holds: bool) -> Exampl
         name,
         subject: table.name.clone(),
         tables: vec![table],
+        query: None,
         call: call().with("column", Value::column("a")),
         holds,
     }

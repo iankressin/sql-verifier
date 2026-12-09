@@ -2,19 +2,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
 use sqlws_ir::{
-    AggOp, Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName, LawName, Message,
-    Outcome, Probe, RelationalExpression, SchemaName, TableInstance, TableName, VerificationSpec,
+    AggOp, BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName, LawName,
+    Message, Outcome, Probe, RelationalExpression, ScalarExpression, SchemaName, SqlType,
+    TableInstance, TableName, VerificationSpec,
 };
 use sqlws_laws::{
-    Call, Example, ExampleTable, Form, Forms, Param, Params, Relation, Site, Value, World,
-    as_axiom, bind, examples, forms, holds, names, params,
+    Call, Example, ExampleTable, Form, Forms, Param, Params, Site, Value, World, as_axiom, bind,
+    examples, forms, holds, names, params,
 };
 use sqlws_solver::verify;
 
 use super::duck::probe_row_counts;
 use super::pin::{largest_table, pin_dataset};
-use crate::oracle::{DuckDbSession, assert_bag_eq};
-use crate::support::dsl::agg_item;
+use crate::fuzz::sql_render::render_sql;
+use crate::oracle::{DuckDbSession, OracleError, OutputTypeHints, assert_bag_eq};
+use crate::support::dsl::{agg_item, bin, int_lit, not_null_law, proj_item, scan, ucol};
 use crate::support::host::CatalogHost;
 
 type Dataset = BTreeMap<TableName, TableInstance>;
@@ -49,6 +51,12 @@ fn every_example_agrees_in_holds_duckdb_and_solver() {
 fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Example) {
     let catalog = example.catalog();
     let dataset = example.dataset();
+    if let Err(err) = subject_is_the_query_output(session, &catalog, &dataset, example) {
+        panic!(
+            "{}: the subject must hold the rows DuckDB returns for the query: {err}",
+            example.name
+        );
+    }
     let claim = claim_in_every_form(&catalog, &dataset, entry_forms, example);
     let counts = probe_row_counts(session, &catalog, &claim, slice::from_ref(&dataset));
     let [counts] = counts.as_slice() else {
@@ -64,6 +72,26 @@ fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Exam
     check_solver(&catalog, &dataset, &claim, example);
 }
 
+fn subject_is_the_query_output(
+    session: &mut DuckDbSession,
+    catalog: &Catalog,
+    dataset: &Dataset,
+    example: &Example,
+) -> Result<(), OracleError> {
+    let Some(plan) = &example.query else {
+        return Ok(());
+    };
+    let subject = example.site_subject(catalog).unwrap_or_else(|err| {
+        panic!("{}: the query must validate over the catalog: {err:?}", example.name)
+    });
+    let hints = OutputTypeHints::from_schema(subject.columns());
+    let output = session.execute_one_with_hints(&render_sql(plan), catalog, dataset, &hints)?;
+    let Some(subject_rows) = dataset.get(&example.subject) else {
+        panic!("{}: the dataset lacks the subject {}", example.name, example.subject);
+    };
+    assert_bag_eq(subject_rows, &output)
+}
+
 fn claim_in_every_form(
     catalog: &Catalog,
     dataset: &Dataset,
@@ -71,11 +99,12 @@ fn claim_in_every_form(
     example: &Example,
 ) -> Claim {
     let host = CatalogHost { catalog };
-    let subject = Relation::from_table(catalog, &example.subject).unwrap_or_else(|err| {
-        panic!("{}: the subject must be in the catalog: {err:?}", example.name)
+    let subject = example.site_subject(catalog).unwrap_or_else(|err| {
+        panic!("{}: the subject must validate over the catalog: {err:?}", example.name)
     });
     let world = World::new(&dataset[&example.subject], dataset);
-    let claims: Vec<Claim> = forms_of(entry_forms)
+    let claims: Vec<Claim> = example
+        .forms(entry_forms)
         .into_iter()
         .map(|form| {
             let site = Site { subject: &subject, host: &host, form };
@@ -117,7 +146,10 @@ fn bound_claim(call: &Call, site: &Site<'_>, example: &Example) -> Claim {
 fn check_solver(catalog: &Catalog, dataset: &Dataset, claim: &Claim, example: &Example) {
     let axioms = pin_dataset(catalog, dataset);
     let max_bound = largest_table(dataset);
-    let plan = RelationalExpression::Scan { table: example.subject.clone(), alias: None };
+    let plan = example.query.clone().unwrap_or_else(|| RelationalExpression::Scan {
+        table: example.subject.clone(),
+        alias: None,
+    });
     let solve = |law: &Claim| {
         let spec = VerificationSpec {
             catalog: catalog.clone(),
@@ -224,7 +256,7 @@ fn read_columns(param: &Param, example: &Example) -> Vec<(TableName, ColumnName)
         Param::TableColumn { table, schema, column } => {
             table_column(call, table, schema, column).into_iter().collect()
         }
-        Param::Arrow(left, right) => {
+        Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
             [*left, *right].iter().flat_map(|side| read_columns(side, example)).collect()
         }
         Param::Table { .. } | Param::Flag(_) | Param::KeyMap(_) => Vec::new(),
@@ -301,6 +333,87 @@ fn sets(call: &Call, param: &Param) -> bool {
         Param::TableColumn { table, column, .. } => {
             call.get(table).is_some() && call.get(column).is_some()
         }
-        Param::Arrow(left, right) => sets(call, left) && sets(call, right),
+        Param::Arrow(left, right) | Param::OptionalArrow(left, right) => {
+            sets(call, left) && sets(call, right)
+        }
     }
+}
+
+pub(super) fn query_example(
+    t_rows: Vec<Vec<CellValue>>,
+    condition: ScalarExpression,
+    out_rows: Vec<Vec<CellValue>>,
+    holds: bool,
+) -> Example {
+    let t = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Int)], t_rows);
+    let out = ExampleTable::public("out", &[("a", SqlType::Int)], out_rows);
+    let query = RelationalExpression::Project {
+        input: Box::new(RelationalExpression::Filter {
+            input: Box::new(scan("t", Some("t"))),
+            predicate: condition,
+        }),
+        items: vec![proj_item(ucol("a"), "a")],
+    };
+    Example {
+        name: "query_example",
+        subject: out.name.clone(),
+        tables: vec![t, out],
+        query: Some(query),
+        call: not_null_law("a"),
+        holds,
+    }
+}
+
+fn int_row(a: Option<i128>, b: Option<i128>) -> Vec<CellValue> {
+    [a, b].into_iter().map(|cell| cell.map_or(CellValue::Null, CellValue::Int)).collect()
+}
+
+fn a_row(a: i128) -> Vec<CellValue> {
+    vec![CellValue::Int(a)]
+}
+
+#[test]
+fn query_rows_must_match_duckdb() {
+    let mut session = DuckDbSession::open().expect("DuckDB must open in memory");
+    let a_is_one = || bin(BinaryOp::Eq, ucol("a"), int_lit(1));
+    let t_rows = || {
+        vec![
+            int_row(Some(1), Some(0)),
+            int_row(Some(1), Some(0)),
+            int_row(None, Some(0)),
+            int_row(Some(2), None),
+        ]
+    };
+    let cases = [
+        (t_rows(), vec![a_row(1), a_row(1)], true),
+        (t_rows(), vec![a_row(1), a_row(1), a_row(1)], false),
+        (t_rows(), vec![a_row(1)], false),
+        (Vec::new(), Vec::new(), true),
+        (Vec::new(), vec![a_row(1)], false),
+    ];
+    for (t, out, matches) in cases {
+        let example = query_example(t, a_is_one(), out, true);
+        let (catalog, dataset) = (example.catalog(), example.dataset());
+        let checked = subject_is_the_query_output(&mut session, &catalog, &dataset, &example);
+        let as_expected = if matches {
+            checked.is_ok()
+        } else {
+            matches!(checked, Err(OracleError::OutputBagMismatch { .. }))
+        };
+        assert!(as_expected, "{dataset:?}: {checked:?}");
+        if matches {
+            check_example(&mut session, Forms::Both, &example);
+        }
+    }
+}
+
+#[test]
+fn query_example_that_fails_gives_its_dataset() {
+    let mut session = DuckDbSession::open().expect("DuckDB must open in memory");
+    let t = vec![int_row(Some(1), Some(1)), int_row(None, Some(1)), int_row(Some(2), Some(0))];
+    let out = vec![a_row(1), vec![CellValue::Null]];
+    let b_is_one = bin(BinaryOp::Eq, ucol("b"), int_lit(1));
+    let example = query_example(t, b_is_one, out, false);
+    assert_eq!(example.forms(Forms::Both), [Form::Law]);
+    check_example(&mut session, Forms::Both, &example);
 }

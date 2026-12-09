@@ -245,6 +245,7 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 | `-- @law unique(columns[, nulls_distinct = true])` | No two output rows collide on `columns`. Defaults to `nulls_distinct = false`, meaning `NULL`s collide (`IS NOT DISTINCT FROM`), the opposite of PostgreSQL's default `UNIQUE`. |
 | `-- @law not_null(column)` | Output column `column` is never `NULL`. |
 | `-- @law preserves_sum([input_schema.]input_table.input_column -> output_column)` | `COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one. |
+| `-- @law preserves_count([input_schema.]input_table[ -> output_column][, filtered = true])` | The output has as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` equals that row count instead; the column must be `int` or `numeric`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 <!-- laws:end -->
 
 `-- @bound N` overrides `max_bound` from `schema.toml` for this file (`N >= 1`).
@@ -258,6 +259,8 @@ Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (
 | `unique` | `table`, `columns` | `schema` (default `"public"`), `nulls_distinct` (default `false`). Forbids duplicate keys across rows of the table. |
 | `not_null` | `table`, `column` | `schema` (default `"public"`). Forbids `NULL` in the column (equivalent to `nullable = false`). |
 | `foreign_key` | `child_table`, `child_column`, `parent_table`, `parent_column` | `child_schema`, `parent_schema` (both default `"public"`). Non-null child values must match a non-null parent value of the same type. `NULL` child values satisfy the key; parent uniqueness is not implied. |
+| `preserves_sum` | `input_table`, `input_column`, `output_table`, `output_column` | `input_schema`, `output_schema` (both default `"public"`). `COALESCE(SUM(output_column), 0)` over `output_table` equals `COALESCE(SUM(input_column), 0)` over `input_table`. |
+| `preserves_count` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`. `output_table` has as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` equals that row count. `filtered = true` is rejected. |
 
 ### Supported SQL Subset
 
@@ -314,7 +317,7 @@ search_path = ["public"]   # default
 | :--- | :--- | :--- | :--- |
 | `time_zone` | `"UTC"` | `UTC` and its aliases (`GMT`, `Z`, `Zulu`, `Etc/UTC`, `Universal`, ...), an ISO 8601 offset such as `"+05:30"` or `"-08"` (positive is east of UTC), a bare number of hours east (`"5.5"`), an IANA zone name (`"America/Sao_Paulo"`), or a POSIX zone spec (`"UTC+05"`, `"EST5EDT"`; positive is *west* of UTC, as in PostgreSQL) | `timestamptz` literals without an explicit zone, and implicit conversions between `timestamptz` and `date`/`timestamp` |
 | `date_order` | `"MDY"` | `"MDY"`, `"DMY"`, `"YMD"` | Field order of ambiguous numeric dates such as `03/02/2026` |
-| `search_path` | `["public"]` | List of concrete schema names; `[]` is allowed (requiring every base table reference to be schema-qualified); `"$user"`, empty strings, and NUL bytes are rejected (exit `2`) | Unqualified table lookups in `FROM`/`JOIN` (after in-scope CTEs) and `-- @law preserves_sum`; never changes which schema a `[[tables]]` or `[[axioms]]` entry belongs to |
+| `search_path` | `["public"]` | List of concrete schema names; `[]` is allowed (requiring every base table reference to be schema-qualified); `"$user"`, empty strings, and NUL bytes are rejected (exit `2`) | Unqualified table lookups in `FROM`/`JOIN` (after in-scope CTEs) and the input table of `-- @law preserves_sum` and `preserves_count`; never changes which schema a `[[tables]]` or `[[axioms]]` entry belongs to |
 
 Offsets with a leading sign use the ISO 8601 sign. PostgreSQL reads `SET TimeZone = '+05:30'` as a POSIX zone 5:30 *west* of UTC; write that session as `time_zone = "-05:30"`. Session-dependent literals and unqualified table names are resolved statically, so a proof holds for the configured session only.
 
@@ -499,7 +502,7 @@ Aggregate functions over a member mask `m_i`:
 **Axioms and laws as probes.** Each law and each axiom is a list of probes: relational plans
 whose rows are violations. `not_null(col)` filters to `col IS NULL`; `unique(cols)` groups by
 `cols` and keeps groups with `COUNT(*) > 1`; `foreign_key` keeps child keys with no parent row;
-`preserves_sum` keeps the one row whose two totals differ. The solver encodes an axiom's probes
+`preserves_sum` and `preserves_count` keep the one row whose two totals differ. The solver encodes an axiom's probes
 over the base table slots and asserts that none of their rows is present. It encodes a law's
 probes over the query and asserts that some row is present. A model is a counterexample, and the
 first present probe row is its witness.

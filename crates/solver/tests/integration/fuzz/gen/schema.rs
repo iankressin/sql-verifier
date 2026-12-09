@@ -7,8 +7,8 @@ use sqlws_ir::{
     TableName, TableSchema,
 };
 use sqlws_laws::{
-    Call, Form, Forms, Param, Relation, Site, Value, as_axiom, bind, candidates, forms, names,
-    params,
+    Call, Form, Forms, LawError, Param, Relation, Site, Value, as_axiom, bind, candidates, forms,
+    names, params,
 };
 
 use super::dedup_ordered;
@@ -160,14 +160,23 @@ fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> 
     for law in names().into_iter().filter(|law| law_forms(law).has(site.form)) {
         let offered = candidates(&law, site)
             .unwrap_or_else(|err| panic!("`{law}` offers candidates: {err:?}"));
-        let flagged: Vec<Call> = offered.iter().flat_map(|call| flag_copies(&law, call)).collect();
-        calls.extend(offered.iter().chain(&flagged).map(&place));
+        let flagged: Vec<Call> = offered
+            .iter()
+            .flat_map(|call| flag_copies(&law, call))
+            .map(|call| place(&call))
+            .filter(|call| !refuses_its_filter(site, call))
+            .collect();
+        calls.extend(offered.iter().map(&place).chain(flagged));
     }
     let calls = dedup_ordered(calls);
     for call in &calls {
         assert_binds(catalog, site, call);
     }
     calls
+}
+
+fn refuses_its_filter(site: &Site<'_>, call: &Call) -> bool {
+    matches!(bind(call, site), Err(LawError::FilteredRefused { .. }))
 }
 
 fn assert_binds(catalog: &Catalog, site: &Site<'_>, call: &Call) {
@@ -202,6 +211,7 @@ const fn flag_field(param: &Param) -> Option<&'static str> {
         | Param::Column(_)
         | Param::Columns(_)
         | Param::KeyMap(_)
-        | Param::Arrow(..) => None,
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
     }
 }

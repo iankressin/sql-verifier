@@ -7,9 +7,10 @@ use sqlws_frontend::{
     parse_schema_toml,
 };
 use sqlws_ir::{
-    Catalog, ColumnDef, ColumnName, ColumnRef, IrError, NumericTypmod, SchemaName, SqlType,
-    TableName, TableSchema,
+    Catalog, ColumnDef, ColumnName, ColumnRef, IrError, LawName, NumericTypmod, SchemaName,
+    SqlType, TableName, TableSchema,
 };
+use sqlws_laws::{FilterRefusal, LawError};
 
 fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable, numeric_typmod: None }
@@ -1075,11 +1076,11 @@ const AXIOM_MESSAGES: &[(&str, &str)] = &[
     ("kind = 1\ntable = \"users\"", "invalid type for `kind`: expected a string"),
     (
         "kind = \"uniq\"\ntable = \"users\"",
-        "unknown variant `uniq`, expected one of `unique`, `not_null`, `foreign_key`",
+        "unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`",
     ),
     (
         "kind = \"preserves_sum\"\ntable = \"users\"",
-        "unknown variant `preserves_sum`, expected one of `unique`, `not_null`, `foreign_key`",
+        "unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `output_table`, `output_schema`",
     ),
     (
         "kind = \"unique\"\ntable = \"users\"\ncolumns = [\"id\"]\nsorted = true",
@@ -1115,4 +1116,87 @@ fn axiom_messages() {
         assert!(span.is_some(), "expected a span for `{entry}`");
         assert_eq!(span_text(&input, &err), "[[axioms]]", "span of `{entry}`");
     }
+}
+
+const TOTALS_TABLES_TOML: &str = r#"
+[[tables]]
+name = "orders"
+columns = [{ name = "amount", type = "int" }]
+
+[[tables]]
+name = "out"
+columns = [{ name = "total", type = "int" }]
+
+[[tables]]
+name = "transactions"
+columns = [{ name = "status", type = "int" }]
+
+[[tables]]
+name = "blocks"
+columns = [{ name = "tx_count", type = "int" }]
+"#;
+
+const TOTALS_AXIOMS_TOML: &str = r#"
+[[axioms]]
+kind = "preserves_sum"
+input_table = "orders"
+input_column = "amount"
+output_table = "out"
+output_column = "total"
+
+[[axioms]]
+kind = "preserves_count"
+input_table = "transactions"
+output_table = "blocks"
+
+[[axioms]]
+kind = "preserves_count"
+input_table = "transactions"
+output_table = "blocks"
+output_column = "tx_count"
+"#;
+
+#[test]
+fn totals_axioms_bind() {
+    let input = format!("{TOTALS_TABLES_TOML}{TOTALS_AXIOMS_TOML}");
+    let spec = parse_schema_toml(&input).expect("totals axioms should load and bind");
+    assert_eq!(
+        axiom_labels(&spec),
+        vec![
+            (
+                "preserves_sum(public.orders.amount -> public.out.total)",
+                Some(TableName::public("out")),
+            ),
+            ("preserves_count(public.transactions)", Some(TableName::public("blocks"))),
+            (
+                "preserves_count(public.transactions -> public.blocks.tx_count)",
+                Some(TableName::public("blocks")),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn filtered_axiom_is_refused() {
+    let input = format!(
+        "{TOTALS_TABLES_TOML}\n\
+         [[axioms]]\n\
+         kind = \"preserves_count\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         filtered = true\n"
+    );
+    let err = parse_schema_toml(&input).expect_err("filtered cannot be used in an axiom");
+    assert_eq!(err.to_string(), "`preserves_count`: `filtered = true` cannot be used in an axiom");
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        LawError::FilteredRefused {
+            law: LawName::new("preserves_count"),
+            reason: FilterRefusal::InAxiom,
+        }
+    );
+    assert_eq!(span, None);
 }

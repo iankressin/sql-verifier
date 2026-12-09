@@ -146,6 +146,7 @@ fn example(
         name,
         subject: child.name.clone(),
         tables: vec![child, parent],
+        query: None,
         call: call()
             .with("child_column", Value::column("parent_id"))
             .with("parent_table", Value::table("parent"))

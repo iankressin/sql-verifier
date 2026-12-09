@@ -44,6 +44,7 @@ pub enum Param {
     Flag(&'static str),
     KeyMap(&'static str),
     Arrow(&'static Param, &'static Param),
+    OptionalArrow(&'static Param, &'static Param),
 }
 
 impl Param {
@@ -55,7 +56,14 @@ impl Param {
             Self::Flag(name) => format!("{name} = true"),
             Self::KeyMap(name) => format!("{name} = (a -> b)"),
             Self::Arrow(from, to) => format!("{} -> {}", from.syntax(), to.syntax()),
+            Self::OptionalArrow(from, to) => format!("{}[ -> {}]", from.syntax(), to.syntax()),
         }
+    }
+
+    pub(crate) fn fields(&self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        self.push_fields(&mut fields);
+        fields
     }
 
     fn push_fields(&self, fields: &mut Vec<&'static str>) {
@@ -65,7 +73,7 @@ impl Param {
             Self::Column(name) | Self::Columns(name) | Self::Flag(name) | Self::KeyMap(name) => {
                 fields.push(name);
             }
-            Self::Arrow(from, to) => {
+            Self::Arrow(from, to) | Self::OptionalArrow(from, to) => {
                 from.push_fields(fields);
                 to.push_fields(fields);
             }
@@ -168,6 +176,17 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
+    const TABLE_TO_COLUMN: Param = Param::OptionalArrow(
+        &Param::Table { table: "input_table", schema: "input_schema" },
+        &Param::Column("output_column"),
+    );
+
+    const OPTIONAL_ARROW: Params = Params {
+        positional: &[TABLE_TO_COLUMN],
+        options: &[Param::Flag("filtered")],
+        subject: SubjectFields::TABLE,
+    };
+
     #[test]
     fn syntax_prints_each_kind() {
         assert_eq!(UNIQUE.syntax("unique"), "unique(columns[, nulls_distinct = true])");
@@ -183,6 +202,14 @@ mod tests {
         assert_eq!(
             TABLE_AND_KEY_MAP.syntax("law"),
             "law([other_schema.]other_table[, by = (a -> b)][, filtered = true])"
+        );
+        assert_eq!(
+            OPTIONAL_ARROW.syntax("law"),
+            "law([input_schema.]input_table[ -> output_column][, filtered = true])"
+        );
+        assert_eq!(
+            OPTIONAL_ARROW.fields(Form::Axiom),
+            ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
         );
     }
 
@@ -209,6 +236,7 @@ mod tests {
             TABLE_AND_KEY_MAP.fields(Form::Law),
             ["other_table", "other_schema", "by", "filtered"]
         );
+        assert_eq!(TABLE_TO_COLUMN.fields(), ["input_table", "input_schema", "output_column"]);
     }
 
     #[test]
