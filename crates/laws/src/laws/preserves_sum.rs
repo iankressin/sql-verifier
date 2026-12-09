@@ -152,6 +152,7 @@ fn example(
             .with("input_table", Value::table("orders"))
             .with("input_column", Value::column("amount"))
             .with("output_column", Value::column("total")),
+        query: None,
         holds,
     }
 }

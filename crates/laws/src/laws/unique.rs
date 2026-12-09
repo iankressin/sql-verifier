@@ -122,7 +122,7 @@ fn call(columns: Value) -> Call {
 
 fn example(name: &'static str, rows: Vec<Vec<CellValue>>, call: Call, holds: bool) -> Example {
     let table = ExampleTable::public("t", &[("a", SqlType::Int), ("b", SqlType::Text)], rows);
-    Example { name, subject: table.name.clone(), tables: vec![table], call, holds }
+    Example { name, subject: table.name.clone(), tables: vec![table], query: None, call, holds }
 }
 
 fn row(a: CellValue, b: &str) -> Vec<CellValue> {

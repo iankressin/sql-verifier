@@ -535,8 +535,8 @@ mod tests {
     fn verdict_from_holds(law: &LawName, example: &Example) -> Result<bool, LawError> {
         let catalog = example.catalog();
         let host = PublicHost { catalog: &catalog };
-        let subject = host.relation(&TableRef::of(&example.subject)).unwrap();
-        let form = first_form(law);
+        let subject = example.site_subject(&catalog).unwrap();
+        let form = if example.query.is_some() { Form::Law } else { first_form(law) };
         let call = match form {
             Form::Law => example.call.clone(),
             Form::Axiom => as_axiom(&example.call, &example.subject).unwrap(),
