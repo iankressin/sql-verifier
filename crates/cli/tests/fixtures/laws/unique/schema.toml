@@ -1,0 +1,24 @@
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = true },
+  { name = "customer_id", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "payments"
+columns = [
+  { name = "payment_id", type = "int", nullable = false },
+  { name = "order_id", type = "int", nullable = true },
+]
+
+[[axioms]]
+kind = "unique"
+table = "orders"
+columns = ["order_id"]
+
+[[axioms]]
+kind = "unique"
+table = "payments"
+columns = ["order_id"]
+nulls_distinct = true

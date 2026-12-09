@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName,
-    ColumnRef, Date, Law, Literal, Numeric, NumericTypmod, ProjectionItem, RelationName,
-    RelationalExpression, Row, ScalarExpression, SqlType, TableInstance, TableName, TableSchema,
-    Timestamp, UnaryOp, VerificationBound, VerificationSpec,
+    AggOp, AggregateExpression, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef,
+    Date, LawName, Literal, Numeric, NumericTypmod, ProjectionItem, RelationName,
+    RelationalExpression, Row, ScalarExpression, SchemaName, SqlType, TableInstance, TableName,
+    TableSchema, Timestamp, UnaryOp, VerificationBound,
 };
+use sqlws_laws::{Call, Value, as_axiom};
+
+use crate::support::case::CallSpec;
 
 pub(crate) fn not_null_col(name: &str, ty: SqlType) -> ColumnDef {
     ColumnDef { name: ColumnName::new(name), ty, nullable: false, numeric_typmod: None }
@@ -124,16 +127,12 @@ pub(crate) fn agg_item(op: AggOp, alias: &str) -> AggregateExpression {
     AggregateExpression { op, alias: ColumnName::new(alias) }
 }
 
-pub(crate) fn unique_axiom(table: &str, columns: &[&str], nulls_distinct: bool) -> Axiom {
-    Axiom::Unique {
-        table: TableName::public(table),
-        columns: columns.iter().copied().map(ColumnName::new).collect(),
-        nulls_distinct,
-    }
+pub(crate) fn unique_axiom(table: &str, columns: &[&str], nulls_distinct: bool) -> Call {
+    on_public_table(&unique_law(columns, nulls_distinct), table)
 }
 
-pub(crate) fn not_null_axiom(table: &str, column: &str) -> Axiom {
-    Axiom::NotNull { table: TableName::public(table), column: ColumnName::new(column) }
+pub(crate) fn not_null_axiom(table: &str, column: &str) -> Call {
+    on_public_table(&not_null_law(column), table)
 }
 
 pub(crate) fn fk_axiom(
@@ -141,38 +140,48 @@ pub(crate) fn fk_axiom(
     child_column: &str,
     parent_table: &str,
     parent_column: &str,
-) -> Axiom {
-    Axiom::ForeignKey {
-        child_table: TableName::public(child_table),
-        child_column: ColumnName::new(child_column),
-        parent_table: TableName::public(parent_table),
-        parent_column: ColumnName::new(parent_column),
-    }
+) -> Call {
+    let call = Call::new(LawName::new("foreign_key"))
+        .with("child_column", Value::column(child_column))
+        .with("parent_table", Value::table(parent_table))
+        .with("parent_schema", Value::Schema(SchemaName::public()))
+        .with("parent_column", Value::column(parent_column));
+    on_public_table(&call, child_table)
 }
 
-pub(crate) fn unique_law(columns: &[&str], nulls_distinct: bool) -> Law {
-    Law::Unique { columns: columns.iter().copied().map(ColumnName::new).collect(), nulls_distinct }
+fn on_public_table(call: &Call, table: &str) -> Call {
+    as_axiom(call, &TableName::public(table))
+        .unwrap_or_else(|err| panic!("{call:?} must have an axiom subject: {err:?}"))
 }
 
-pub(crate) fn not_null_law(column: &str) -> Law {
-    Law::NotNull { column: ColumnName::new(column) }
+pub(crate) fn unique_law(columns: &[&str], nulls_distinct: bool) -> Call {
+    let call = Call::new(LawName::new("unique")).with("columns", Value::columns(columns));
+    if nulls_distinct { call.with("nulls_distinct", Value::Flag(true)) } else { call }
 }
 
-pub(crate) fn preserves_sum_law(input_table: &str, input_column: &str, output_column: &str) -> Law {
-    Law::PreservesSum {
-        input_table: TableName::public(input_table),
-        input_column: ColumnName::new(input_column),
-        output_column: ColumnName::new(output_column),
-    }
+pub(crate) fn not_null_law(column: &str) -> Call {
+    Call::new(LawName::new("not_null")).with("column", Value::column(column))
+}
+
+pub(crate) fn preserves_sum_law(
+    input_table: &str,
+    input_column: &str,
+    output_column: &str,
+) -> Call {
+    Call::new(LawName::new("preserves_sum"))
+        .with("input_table", Value::table(input_table))
+        .with("input_schema", Value::Schema(SchemaName::public()))
+        .with("input_column", Value::column(input_column))
+        .with("output_column", Value::column(output_column))
 }
 
 pub(crate) fn spec(
     catalog: Catalog,
-    axioms: Vec<Axiom>,
-    laws: Vec<Law>,
+    axioms: Vec<Call>,
+    laws: Vec<Call>,
     max_bound: usize,
-) -> VerificationSpec {
-    VerificationSpec { catalog, axioms, laws, max_bound: bound(max_bound) }
+) -> CallSpec {
+    CallSpec { catalog, axioms, laws, max_bound: bound(max_bound) }
 }
 
 pub(crate) fn row<const N: usize>(cells: [CellValue; N]) -> Row {

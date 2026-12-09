@@ -171,9 +171,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sqlws_ir::{
-        Axiom, Catalog, CellValue, Claim, ClaimLabel, ColumnName, IrError, JoinKind, LawName,
-        Message, Numeric, Piece, Probe, RelationName, Row, SchemaName, SqlType, TableInstance,
-        TableName, TypeContext, validate_plan,
+        Catalog, CellValue, Claim, ClaimLabel, ColumnName, IrError, JoinKind, LawName, Message,
+        Numeric, Piece, Probe, RelationName, Row, SchemaName, SqlType, TableInstance, TableName,
+        TypeContext, validate_plan,
     };
 
     use super::{
@@ -254,10 +254,6 @@ mod tests {
         call.with("nulls_distinct", Value::Flag(true))
     }
 
-    fn column_names(names: &[&str]) -> Vec<ColumnName> {
-        names.iter().copied().map(ColumnName::new).collect()
-    }
-
     #[test]
     fn labels_equal_todays_display() {
         let flag_false = unique(&["a"]).with("nulls_distinct", Value::Flag(false));
@@ -278,26 +274,6 @@ mod tests {
         for (call, expected) in &axiom_cases {
             assert_eq!(label_text(Form::Axiom, call), *expected);
         }
-    }
-
-    #[test]
-    fn labels_print_as_the_ir_display_does() {
-        let law =
-            sqlws_ir::Law::Unique { columns: column_names(&["a", "b"]), nulls_distinct: true };
-        let axiom =
-            Axiom::Unique { table: t(), columns: column_names(&["a"]), nulls_distinct: true };
-        let not_null_axiom = Axiom::NotNull { table: t(), column: ColumnName::new("a") };
-        let not_null_law = sqlws_ir::Law::NotNull { column: ColumnName::new("a") };
-        assert_eq!(
-            label_text(Form::Law, &with_nulls_distinct(unique(&["a", "b"]))),
-            law.to_string()
-        );
-        assert_eq!(
-            label_text(Form::Axiom, &with_nulls_distinct(unique(&["a"]))),
-            axiom.to_string()
-        );
-        assert_eq!(label_text(Form::Law, &not_null("a")), not_null_law.to_string());
-        assert_eq!(label_text(Form::Axiom, &not_null("a")), not_null_axiom.to_string());
     }
 
     #[test]

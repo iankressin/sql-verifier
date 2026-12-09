@@ -1,11 +1,14 @@
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, ColumnName, ColumnRef, IrError, JoinKind, Literal,
+    AggOp, BinaryOp, Catalog, CellValue, ColumnName, IrError, JoinKind, Literal, Outcome,
     RelationalExpression, ScalarExpression, SqlType, TableName, TableSchema, UnaryOp,
-    VerificationBound, VerificationOutcome,
+    VerificationBound, VerificationSpec,
 };
-use sqlws_solver::{SolverError, dump_smt2, verify};
+use sqlws_solver::{SolverError, dump_smt2};
 
-use crate::support::assert::{assert_proven, assert_smt2_snapshot, expect_violated_oracle_ok};
+use crate::support::assert::{
+    assert_proven, assert_smt2_snapshot, expect_violated_oracle_ok, law_smt2,
+};
+use crate::support::case::verified;
 use crate::support::dsl::{
     agg_item, bin, bound, catalog, cell, fk_axiom, int_lit, not_null_axiom, not_null_col,
     not_null_law, null_col, preserves_sum_law, proj_item, qcol, rename, scan, spec, table_schema,
@@ -401,11 +404,15 @@ fn preserves_sum_and_not_null_prove_together_on_projection() {
     let preserves_sum = preserves_sum_law("orders", "amount", "amount");
     let mixed_spec =
         spec(orders_cat, Vec::new(), vec![not_null_law("id"), preserves_sum.clone()], 2);
-    let mixed = verify(&base_project, &mixed_spec).expect("mixed laws must succeed");
+    let mixed = verified(&base_project, &mixed_spec);
     assert_eq!(mixed.len(), 2);
-    assert_eq!(mixed[0].outcome, VerificationOutcome::ProvenUpToBound { bound: bound(2) });
-    assert_eq!(mixed[1].law, preserves_sum);
-    assert_eq!(mixed[1].outcome, VerificationOutcome::ProvenUpToBound { bound: bound(2) });
+    assert!(
+        matches!(mixed[0].1.outcome, Outcome::Proven { bound: proven, .. } if proven == bound(2))
+    );
+    assert_eq!(mixed[1].0, preserves_sum);
+    assert!(
+        matches!(mixed[1].1.outcome, Outcome::Proven { bound: proven, .. } if proven == bound(2))
+    );
 }
 
 #[test]
@@ -466,23 +473,20 @@ fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
     assert_eq!(VerificationBound::new(0), None);
 
     let plan = orders_payments_join_plan(JoinKind::Left);
-    let valid_law = unique_law(&["order_id"], false);
     let valid_spec = spec(
         orders_payments_catalog(),
         vec![unique_axiom("orders", &["order_id"], false)],
-        vec![valid_law.clone()],
+        vec![unique_law(&["order_id"], false)],
         2,
-    );
-
-    let missing_law = not_null_law("missing_col");
-    assert_eq!(
-        dump_smt2(&plan, &valid_spec, &missing_law, bound(2)),
-        Err(SolverError::Ir(IrError::UnknownColumn(uref("missing_col")))),
-    );
+    )
+    .bind(&plan)
+    .expect("the valid law must bind at the valid plan")
+    .spec;
+    let valid_claim = &valid_spec.laws[0];
 
     let bad_plan = scan("nonexistent", None);
     assert_eq!(
-        dump_smt2(&bad_plan, &valid_spec, &valid_law, bound(2)),
+        dump_smt2(&bad_plan, &valid_spec, valid_claim, bound(2)),
         Err(SolverError::Ir(IrError::UnknownTable(TableName::public("nonexistent").qualifier()))),
     );
 
@@ -493,20 +497,15 @@ fn dump_smt2_rejects_invalid_ir_inputs_and_zero_bound_is_unrepresentable() {
             columns: vec![not_null_col("x", SqlType::Int), not_null_col("x", SqlType::Int)],
         },
     );
-    let dup_col_spec = spec(dup_catalog, Vec::new(), Vec::new(), 2);
+    let dup_col_spec = VerificationSpec {
+        catalog: dup_catalog,
+        axioms: Vec::new(),
+        laws: Vec::new(),
+        max_bound: bound(2),
+    };
     assert_eq!(
-        dump_smt2(&plan, &dup_col_spec, &valid_law, bound(2)),
+        dump_smt2(&plan, &dup_col_spec, valid_claim, bound(2)),
         Err(SolverError::Ir(IrError::DuplicateColumnName(ColumnName::new("x")))),
-    );
-
-    let bad_axiom_spec =
-        spec(orders_payments_catalog(), vec![not_null_axiom("orders", "ghost")], Vec::new(), 2);
-    assert_eq!(
-        dump_smt2(&plan, &bad_axiom_spec, &valid_law, bound(2)),
-        Err(SolverError::Ir(IrError::UnknownColumn(ColumnRef::qualified(
-            TableName::public("orders"),
-            ColumnName::new("ghost"),
-        )))),
     );
 }
 
@@ -521,9 +520,8 @@ fn dump_smt2_left_join_unique_is_deterministic_and_matches_snapshot() {
         2,
     );
 
-    let first = dump_smt2(&plan, &test_spec, &law, bound(2)).expect("dump_smt2 must succeed");
-    let second =
-        dump_smt2(&plan, &test_spec, &law, bound(2)).expect("second dump_smt2 must succeed");
+    let first = law_smt2(&plan, &test_spec, &law, 2).expect("dump_smt2 must succeed");
+    let second = law_smt2(&plan, &test_spec, &law, 2).expect("second dump_smt2 must succeed");
     assert_eq!(first, second);
     assert_smt2_snapshot("core_solver__left_join_unique_bound2", &first);
 }
@@ -562,8 +560,8 @@ fn rename_keeps_duplicate_rows_and_adds_no_smt_constraints() {
         2,
     );
     assert_eq!(
-        dump_smt2(&rename(join_plan.clone(), "renamed"), &join_spec, &join_law, bound(2)),
-        dump_smt2(&join_plan, &join_spec, &join_law, bound(2)),
+        law_smt2(&rename(join_plan.clone(), "renamed"), &join_spec, &join_law, 2),
+        law_smt2(&join_plan, &join_spec, &join_law, 2),
     );
 }
 

@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
 
 use sqlws_ir::{
-    AggOp, Axiom, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef, JoinKind, Law,
+    AggOp, BinaryOp, Catalog, CellValue, ColumnDef, ColumnName, ColumnRef, JoinKind,
     RelationalExpression, ScalarExpression, SchemaName, SqlType, TableName, TableSchema, UnaryOp,
 };
-use sqlws_solver::dump_smt2;
+use sqlws_laws::{Value, as_axiom};
 
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, assert_bag_eq, execute_in_duckdb};
-use crate::support::assert::{assert_proven, expect_violated_oracle_ok};
+use crate::support::assert::{assert_proven, expect_violated_oracle_ok, law_smt2};
 use crate::support::dsl::{
-    agg_item, bin, bound, catalog, cell, not_null_col, not_null_law, null_col, proj_item, row,
-    spec, table_rows, unary, unique_law,
+    agg_item, bin, catalog, cell, fk_axiom, not_null_col, not_null_law, null_col,
+    preserves_sum_law, proj_item, row, spec, table_rows, unary, unique_law,
 };
 
 fn qtable(schema: &str, name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
@@ -208,12 +208,8 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
     let (_, _, non_null_cat) = cross_schema_fk_catalog(false);
     let plan = invoices_orders_left_join_plan(&invoices, &orders);
     let sql = render_sql(&plan);
-    let fk = Axiom::ForeignKey {
-        child_table: invoices.clone(),
-        child_column: ColumnName::new("order_id"),
-        parent_table: orders,
-        parent_column: ColumnName::new("order_id"),
-    };
+    let fk = as_axiom(&fk_axiom("invoices", "order_id", "orders", "order_id"), &invoices)
+        .expect("foreign_key must have an axiom subject");
     let law = not_null_law("customer");
 
     assert_proven(&plan, &spec(non_null_cat, vec![fk.clone()], vec![law.clone()], 3), &law, 3);
@@ -224,7 +220,8 @@ fn cross_schema_foreign_key_proves_when_non_null_and_allows_null_child() {
     assert_eq!(cell(&cx.inputs[&invoices], 0, "order_id"), &CellValue::Null);
     assert_eq!(cell(&cx.output, 0, "customer"), &CellValue::Null);
 
-    let not_null_child = Axiom::NotNull { table: invoices, column: ColumnName::new("order_id") };
+    let not_null_child = as_axiom(&not_null_law("order_id"), &invoices)
+        .expect("not_null must have an axiom subject");
     assert_proven(
         &plan,
         &spec(nullable_cat, vec![fk, not_null_child], vec![law.clone()], 3),
@@ -241,11 +238,8 @@ fn preserves_sum_on_non_public_schema_table_proves_and_violates_with_oracle() {
         "orders",
         vec![null_col("region", SqlType::Text), null_col("amount", SqlType::Int)],
     )]);
-    let law = Law::PreservesSum {
-        input_table: orders.clone(),
-        input_column: ColumnName::new("amount"),
-        output_column: ColumnName::new("total"),
-    };
+    let law = preserves_sum_law("orders", "amount", "total")
+        .with("input_schema", Value::Schema(orders.schema().clone()));
 
     let grouped_plan = RelationalExpression::Aggregate {
         input: Box::new(qscan(&orders)),
@@ -294,7 +288,7 @@ fn pathological_dotted_schema_and_table_names_keep_z3_symbols_independent() {
     };
     let law = unique_law(&["left_v"], false);
     let test_spec = spec(cat.clone(), Vec::new(), vec![law.clone()], 2);
-    let smt2 = dump_smt2(&plan, &test_spec, &law, bound(2)).expect("dump_smt2 must succeed");
+    let smt2 = law_smt2(&plan, &test_spec, &law, 2).expect("dump_smt2 must succeed");
     assert!(smt2.contains("t0_a.\"b.c\""), "expected indexed t0 symbol in:\n{smt2}");
     assert!(smt2.contains("t1_\"a.b\".c"), "expected indexed t1 symbol in:\n{smt2}");
 

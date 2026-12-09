@@ -1,14 +1,45 @@
+#![cfg(test)]
+
 use sqlws_frontend::{
-    FrontendError, ParsedLaw, QueryDirectives, SchemaSpec, SpannedLaw, TextSpan, parse_schema_toml,
-    parse_sql_directives, prepare_query,
+    FrontendError, PreparedQuery, QueryDirectives, SchemaSpec, SpannedLaw, TextSpan,
+    directive_laws, parse_schema_toml, parse_sql_directives, prepare_query,
 };
 use sqlws_ir::{
-    ColumnName, ColumnRef, IrError, Law, RelationName, SchemaName, SqlType, TableName,
-    TableQualifier, TypeContext, VerificationBound,
+    ColumnName, ColumnRef, IrError, LawName, RelationName, SchemaName, SqlType, TableQualifier,
+    TypeContext, VerificationBound,
 };
+use sqlws_laws::{Call, Form, LawError, Value};
 
 fn span_slice(source: &str, offset: usize, len: usize) -> Option<&str> {
     source.get(offset..(offset + len))
+}
+
+fn unique(columns: &[&str], nulls_distinct: Option<bool>) -> Call {
+    let call = Call::new(LawName::new("unique")).with("columns", Value::columns(columns));
+    match nulls_distinct {
+        Some(flag) => call.with("nulls_distinct", Value::Flag(flag)),
+        None => call,
+    }
+}
+
+fn not_null(column: &str) -> Call {
+    Call::new(LawName::new("not_null")).with("column", Value::column(column))
+}
+
+fn preserves_sum(input: (Option<&str>, &str, &str), output_column: &str) -> Call {
+    let (schema, table, column) = input;
+    let call = Call::new(LawName::new("preserves_sum"))
+        .with("input_table", Value::table(table))
+        .with("input_column", Value::column(column))
+        .with("output_column", Value::column(output_column));
+    match schema {
+        Some(schema) => call.with("input_schema", Value::schema(schema)),
+        None => call,
+    }
+}
+
+fn calls(directives: QueryDirectives) -> Vec<Call> {
+    directives.laws.into_iter().map(|entry| entry.call).collect()
 }
 
 fn orders_schema_toml(max_bound: Option<usize>) -> String {
@@ -45,35 +76,19 @@ fn parses_all_three_laws_nulls_distinct_options_and_bound() {
     assert_eq!(span_slice(sql, bound_span.offset, bound_span.len), Some("@bound 4"));
 
     let expected = [
+        (unique(&["id"], None), "@law unique(id)"),
+        (unique(&["id", "amount"], Some(true)), "@law unique(id, amount, nulls_distinct = true)"),
+        (unique(&["id"], Some(false)), "@law unique(id, nulls_distinct = false)"),
+        (not_null("id"), "@law not_null(id)"),
         (
-            ParsedLaw::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: false },
-            "@law unique(id)",
-        ),
-        (
-            ParsedLaw::Unique {
-                columns: vec![ColumnName::new("id"), ColumnName::new("amount")],
-                nulls_distinct: true,
-            },
-            "@law unique(id, amount, nulls_distinct = true)",
-        ),
-        (
-            ParsedLaw::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: false },
-            "@law unique(id, nulls_distinct = false)",
-        ),
-        (ParsedLaw::NotNull { column: ColumnName::new("id") }, "@law not_null(id)"),
-        (
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::unqualified(RelationName::new("orders")),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total_amount"),
-            },
+            preserves_sum((None, "orders", "amount"), "total_amount"),
             "@law preserves_sum(orders.amount -> total_amount)",
         ),
     ];
     assert_eq!(directives.laws.len(), expected.len());
-    for (actual, (expected_law, expected_slice)) in directives.laws.iter().zip(expected) {
+    for (actual, (expected_call, expected_slice)) in directives.laws.iter().zip(expected) {
         let spanned: &SpannedLaw = actual;
-        assert_eq!(spanned.law, expected_law);
+        assert_eq!(spanned.call, expected_call);
         assert_eq!(span_slice(sql, spanned.span.offset, spanned.span.len), Some(expected_slice));
     }
 }
@@ -119,7 +134,7 @@ fn handles_crlf_line_endings_and_trims_trailing_horizontal_whitespace() {
     let [law] = directives.laws.as_slice() else {
         panic!("expected one law");
     };
-    assert_eq!(law.law, ParsedLaw::NotNull { column: ColumnName::new("id") });
+    assert_eq!(law.call, not_null("id"));
     assert_eq!(span_slice(sql, law.span.offset, law.span.len), Some("@law not_null(id)"));
 }
 
@@ -150,20 +165,12 @@ fn folds_unquoted_identifiers_and_unescapes_quoted_identifiers() {
                SELECT 1\n";
 
     let directives = parse_sql_directives(sql).expect("identifier folding and quoting");
-    let laws: Vec<ParsedLaw> = directives.laws.into_iter().map(|entry| entry.law).collect();
     assert_eq!(
-        laws,
+        calls(directives),
         vec![
-            ParsedLaw::Unique {
-                columns: vec![ColumnName::new("order_id"), ColumnName::new("Order\"ID")],
-                nulls_distinct: false,
-            },
-            ParsedLaw::NotNull { column: ColumnName::new("customer_name") },
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::unqualified(RelationName::new("orders")),
-                input_column: ColumnName::new("Line\"Amt"),
-                output_column: ColumnName::new("Total\"Amt"),
-            },
+            unique(&["order_id", "Order\"ID"], None),
+            not_null("customer_name"),
+            preserves_sum((None, "orders", "Line\"Amt"), "Total\"Amt"),
         ]
     );
 }
@@ -176,22 +183,12 @@ fn treats_nulls_distinct_as_column_unless_unquoted_option() {
                SELECT nulls_distinct FROM t\n";
 
     let directives = parse_sql_directives(sql).expect("nulls_distinct column names");
-    let laws: Vec<ParsedLaw> = directives.laws.into_iter().map(|entry| entry.law).collect();
     assert_eq!(
-        laws,
+        calls(directives),
         vec![
-            ParsedLaw::Unique {
-                columns: vec![ColumnName::new("nulls_distinct")],
-                nulls_distinct: false,
-            },
-            ParsedLaw::Unique {
-                columns: vec![ColumnName::new("nulls_distinct")],
-                nulls_distinct: true,
-            },
-            ParsedLaw::Unique {
-                columns: vec![ColumnName::new("nulls_distinct")],
-                nulls_distinct: true,
-            },
+            unique(&["nulls_distinct"], None),
+            unique(&["nulls_distinct"], Some(true)),
+            unique(&["nulls_distinct"], Some(true)),
         ]
     );
 }
@@ -216,10 +213,7 @@ fn ignores_directive_like_text_in_sql_string_literals_and_plain_body_comments() 
     let [law] = directives.laws.as_slice() else {
         panic!("expected only the header law");
     };
-    assert_eq!(
-        law.law,
-        ParsedLaw::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: false }
-    );
+    assert_eq!(law.call, unique(&["id"], None));
 }
 
 #[test]
@@ -286,17 +280,9 @@ fn parses_quoted_identifiers_containing_delimiters_in_laws() {
                SELECT 1\n";
 
     let directives = parse_sql_directives(sql).expect("quoted identifiers with delimiters");
-    let laws: Vec<ParsedLaw> = directives.laws.into_iter().map(|entry| entry.law).collect();
     assert_eq!(
-        laws,
-        vec![
-            ParsedLaw::NotNull { column: ColumnName::new("a.b->c") },
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::unqualified(RelationName::new("my.tbl")),
-                input_column: ColumnName::new("a->b"),
-                output_column: ColumnName::new("out.col"),
-            },
-        ]
+        calls(directives),
+        vec![not_null("a.b->c"), preserves_sum((None, "my.tbl", "a->b"), "out.col")]
     );
 }
 
@@ -312,52 +298,15 @@ fn parses_preserves_sum_unqualified_schema_qualified_and_quoted_segments() {
         SELECT 1\n";
 
     let directives = parse_sql_directives(sql).expect("preserves_sum forms should parse");
-    let laws: Vec<ParsedLaw> = directives.laws.into_iter().map(|entry| entry.law).collect();
     assert_eq!(
-        laws,
+        calls(directives),
         vec![
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::unqualified(RelationName::new("orders")),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total"),
-            },
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::qualified(
-                    SchemaName::new("analytics"),
-                    RelationName::new("orders"),
-                ),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total"),
-            },
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::qualified(
-                    SchemaName::new("analytics"),
-                    RelationName::new("orders"),
-                ),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total"),
-            },
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::qualified(
-                    SchemaName::new("MySchema"),
-                    RelationName::new("Orders"),
-                ),
-                input_column: ColumnName::new("Amount"),
-                output_column: ColumnName::new("Total"),
-            },
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::qualified(
-                    SchemaName::new("public"),
-                    RelationName::new("a.b"),
-                ),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total"),
-            },
-            ParsedLaw::PreservesSum {
-                input_table: TableQualifier::unqualified(RelationName::new("a.b")),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total"),
-            },
+            preserves_sum((None, "orders", "amount"), "total"),
+            preserves_sum((Some("analytics"), "orders", "amount"), "total"),
+            preserves_sum((Some("analytics"), "orders", "amount"), "total"),
+            preserves_sum((Some("MySchema"), "Orders", "Amount"), "Total"),
+            preserves_sum((Some("public"), "a.b", "amount"), "total"),
+            preserves_sum((None, "a.b", "amount"), "total"),
         ]
     );
 }
@@ -658,27 +607,22 @@ fn prepare_query_resolves_preserves_sum_table_via_catalog_and_search_path() {
                          SELECT id, amount AS total FROM orders\n";
     let prepared =
         prepare_query(qualified_sql, &schema, None).expect("public.orders should resolve");
-    assert_eq!(
-        prepared.spec.laws,
-        vec![Law::PreservesSum {
-            input_table: TableName::public("orders"),
-            input_column: ColumnName::new("amount"),
-            output_column: ColumnName::new("total"),
-        }]
-    );
+    assert_one_label(&prepared, "preserves_sum", "preserves_sum(public.orders.amount -> total)");
 
     let unqualified_sql = "-- @law preserves_sum(orders.amount -> total)\n\
                            SELECT id, amount AS total FROM orders\n";
     let prepared =
         prepare_query(unqualified_sql, &schema, None).expect("orders should resolve via public");
-    assert_eq!(
-        prepared.spec.laws,
-        vec![Law::PreservesSum {
-            input_table: TableName::public("orders"),
-            input_column: ColumnName::new("amount"),
-            output_column: ColumnName::new("total"),
-        }]
-    );
+    assert_one_label(&prepared, "preserves_sum", "preserves_sum(public.orders.amount -> total)");
+}
+
+fn assert_one_label(prepared: &PreparedQuery, law: &str, text: &str) {
+    let [claim] = prepared.spec.laws.as_slice() else {
+        panic!("expected one law claim, got {:?}", prepared.spec.laws);
+    };
+    assert_eq!(claim.label.law, LawName::new(law));
+    assert_eq!(claim.label.text, text);
+    assert_eq!(claim.label.on, None);
 }
 
 #[test]
@@ -736,4 +680,157 @@ fn prepare_query_rejects_unknown_schema_and_ignores_aliases_and_ctes_in_preserve
         span_slice(cte_sql, span.offset, span.len),
         Some("@law preserves_sum(staging.amount -> total)")
     );
+}
+
+const DIRECTIVE_ERRORS: &[(&str, &str)] = &[
+    ("uniq(a)", "unknown law `uniq`; expected `unique`, `not_null`, or `preserves_sum`"),
+    ("(a)", "expected law kind (`unique`, `not_null`, or `preserves_sum`)"),
+    ("unique(id,)", "expected identifier"),
+    ("unique(\"\")", "quoted identifier cannot be empty"),
+    ("unique(\"x", "unterminated quoted identifier"),
+    ("unique(id", "expected `)`"),
+    ("unique(\"nulls_distinct\" = true)", "expected `)`"),
+    (
+        "unique(id, nulls_distinct = maybe)",
+        "invalid `nulls_distinct` value `maybe`; expected `true` or `false`",
+    ),
+    ("unique(id, nulls_distinct =)", "expected `true` or `false` for `nulls_distinct`"),
+    ("unique()", "`unique` needs `columns`"),
+    ("unique(nulls_distinct = true)", "`unique` needs `columns`"),
+    ("not_null(a, b)", "too many arguments for `not_null`"),
+    ("unique(id, nulls_distinct = true, amount)", "positional argument after an option"),
+    ("unique(id, nulls_distinct = true,)", "expected identifier"),
+    (
+        "unique(id, nulls_distinct = true, nulls_distinct = false)",
+        "`nulls_distinct` is given twice",
+    ),
+    ("unique(id, sorted = true)", "`unique` takes no option `sorted`"),
+    ("preserves_sum(amount -> total)", "expected `.`"),
+    ("preserves_sum(orders.amount total)", "expected `->`"),
+    (
+        "preserves_sum(db.s.t.c -> total)",
+        "catalog-qualified table name is not supported; expected table.column or schema.table.column",
+    ),
+    ("unique(id) extra", "unexpected trailing token `extra`"),
+];
+
+#[test]
+fn directive_errors_have_their_texts() {
+    for (law, expected_message) in DIRECTIVE_ERRORS {
+        let sql = format!("-- header\n-- @law {law}\nSELECT 1\n");
+        let err = parse_sql_directives(&sql).expect_err("malformed directive should fail");
+        let FrontendError::InvalidDirectiveSyntax { message, span } = err else {
+            panic!("expected InvalidDirectiveSyntax for `{law}`, got {err:?}");
+        };
+        assert_eq!(message, *expected_message, "for `{law}`");
+        let directive = format!("@law {law}");
+        assert_eq!(span_slice(&sql, span.offset, span.len), Some(directive.as_str()));
+    }
+}
+
+#[test]
+fn directive_laws_are_the_law_forms() {
+    let expected: Vec<LawName> =
+        ["unique", "not_null", "preserves_sum"].into_iter().map(LawName::new).collect();
+    assert_eq!(directive_laws(), expected);
+}
+
+fn search_path_schema(search_path: &str) -> SchemaSpec {
+    let toml = format!(
+        "[session]\n\
+         search_path = {search_path}\n\
+         [[tables]]\n\
+         schema = \"billing\"\n\
+         name = \"orders\"\n\
+         columns = [{{ name = \"amount\", type = \"int\" }}]\n\
+         [[tables]]\n\
+         name = \"orders\"\n\
+         columns = [{{ name = \"amount\", type = \"int\" }}]\n"
+    );
+    parse_schema_toml(&toml).expect("valid search_path schema")
+}
+
+#[test]
+fn directive_table_resolves_through_search_path() {
+    let sql = "-- @law preserves_sum(orders.amount -> amount)\nSELECT amount FROM public.orders\n";
+
+    let billing = prepare_query(sql, &search_path_schema("[\"billing\", \"public\"]"), None)
+        .expect("billing.orders comes first on the search_path");
+    assert_one_label(&billing, "preserves_sum", "preserves_sum(billing.orders.amount -> amount)");
+
+    let public = prepare_query(sql, &search_path_schema("[\"nope\", \"public\"]"), None)
+        .expect("a missing schema on the search_path is skipped");
+    assert_one_label(&public, "preserves_sum", "preserves_sum(public.orders.amount -> amount)");
+
+    let err = prepare_query(sql, &search_path_schema("[\"nope\"]"), None)
+        .expect_err("no search_path schema holds orders");
+    let FrontendError::Ir { source, span } = err else {
+        panic!("expected Ir, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        IrError::UnknownTable(TableQualifier::unqualified(RelationName::new("orders")))
+    );
+    let span = span.expect("expected directive span");
+    assert_eq!(
+        span_slice(sql, span.offset, span.len),
+        Some("@law preserves_sum(orders.amount -> amount)")
+    );
+}
+
+#[test]
+fn law_without_a_law_form_fails_to_bind() {
+    let schema: SchemaSpec = parse_schema_toml(&orders_schema_toml(None)).expect("valid schema");
+    let sql = "-- @law foreign_key(a -> t.b)\nSELECT id FROM orders\n";
+    let directives = parse_sql_directives(sql).expect("foreign_key is a registry law");
+    assert_eq!(directives.laws.len(), 1);
+
+    let err = prepare_query(sql, &schema, None).expect_err("foreign_key has no law form");
+    assert_eq!(err.to_string(), "`foreign_key` has no law form");
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(source, LawError::FormNotOpen { law: LawName::new("foreign_key"), form: Form::Law });
+    let span = span.expect("expected directive span");
+    assert_eq!(span_slice(sql, span.offset, span.len), Some("@law foreign_key(a -> t.b)"));
+}
+
+#[test]
+fn bad_law_column_keeps_its_error() {
+    let schema: SchemaSpec = parse_schema_toml(&orders_schema_toml(None)).expect("valid schema");
+    let sql = "-- @law not_null(ordr_id)\nSELECT id FROM orders\n";
+    let err = prepare_query(sql, &schema, None).expect_err("misspelled column should fail");
+    let FrontendError::Ir { source, span } = err else {
+        panic!("expected Ir, got {err:?}");
+    };
+    assert_eq!(source, IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("ordr_id"))));
+    let span = span.expect("expected directive span");
+    assert_eq!(span_slice(sql, span.offset, span.len), Some("@law not_null(ordr_id)"));
+}
+
+#[test]
+fn prepare_query_binds_one_claim_per_directive_in_order() {
+    let schema: SchemaSpec = parse_schema_toml(&orders_schema_toml(None)).expect("valid schema");
+    let sql = "-- @law unique(id, nulls_distinct = false)\n\
+               -- @law unique(id, amount, nulls_distinct = true)\n\
+               -- @law not_null(amount)\n\
+               -- @law unique(id)\n\
+               SELECT id, amount FROM orders\n";
+    let prepared = prepare_query(sql, &schema, None).expect("all laws bind");
+    let labels: Vec<(&str, &str)> = prepared
+        .spec
+        .laws
+        .iter()
+        .map(|claim| (claim.label.law.as_str(), claim.label.text.as_str()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("unique", "unique(id)"),
+            ("unique", "unique(id, amount, nulls_distinct = true)"),
+            ("not_null", "not_null(amount)"),
+            ("unique", "unique(id)"),
+        ]
+    );
+    assert!(prepared.spec.laws.iter().all(|claim| claim.label.on.is_none()));
 }

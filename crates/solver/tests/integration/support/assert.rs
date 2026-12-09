@@ -1,49 +1,74 @@
-use sqlws_ir::{Counterexample, Law, RelationalExpression, VerificationOutcome, VerificationSpec};
-use sqlws_solver::{verify, verify_in_domain};
+use sqlws_ir::{ClaimResult, Counterexample, Outcome, RelationalExpression};
+use sqlws_laws::Call;
+use sqlws_solver::{InputDomain, SolverError, dump_smt2};
 
 use crate::oracle::{duckdb_input_domain, verify_counterexample};
+use crate::support::case::{CallSpec, verified_in_domain};
 use crate::support::dsl::bound;
 
 pub(crate) fn assert_proven(
     plan: &RelationalExpression,
-    spec: &VerificationSpec,
-    expected_law: &Law,
+    spec: &CallSpec,
+    expected_law: &Call,
     expected_bound: usize,
 ) {
-    let results = verify(plan, spec).expect("verification must succeed");
-    assert_eq!(results.len(), 1);
-    let result = results.into_iter().next().expect("single law result must exist");
-    assert_eq!(&result.law, expected_law);
+    let result = result_for(plan, spec, expected_law, InputDomain::POSTGRES);
     match result.outcome {
-        VerificationOutcome::ProvenUpToBound { bound: actual } => {
+        Outcome::Proven { bound: actual, uses: _ } => {
             assert_eq!(actual, bound(expected_bound));
         }
-        VerificationOutcome::Violated(cx) => {
-            panic!("expected ProvenUpToBound {{ bound: {expected_bound} }}, got Violated({cx:?})")
-        }
+        Outcome::Violated { counterexample, witness } => panic!(
+            "expected Proven {{ bound: {expected_bound} }}, got Violated({counterexample:?}, {witness:?})"
+        ),
     }
 }
 
 pub(crate) fn expect_violated_oracle_ok(
     plan: &RelationalExpression,
-    spec: &VerificationSpec,
-    expected_law: &Law,
+    spec: &CallSpec,
+    expected_law: &Call,
     sql: &str,
 ) -> Counterexample {
-    let results =
-        verify_in_domain(plan, spec, duckdb_input_domain()).expect("verification must succeed");
-    assert_eq!(results.len(), 1);
-    let result = results.into_iter().next().expect("single law result must exist");
-    assert_eq!(&result.law, expected_law);
+    let result = result_for(plan, spec, expected_law, duckdb_input_domain());
     let cx = match result.outcome {
-        VerificationOutcome::Violated(cx) => cx,
-        VerificationOutcome::ProvenUpToBound { bound } => {
-            panic!("expected Violated, got ProvenUpToBound {{ bound: {bound} }}")
+        Outcome::Violated { counterexample, witness: _ } => counterexample,
+        Outcome::Proven { bound, uses: _ } => {
+            panic!("expected Violated, got Proven {{ bound: {bound} }}")
         }
     };
-    verify_counterexample(sql, spec, expected_law, &cx)
+    verify_counterexample(sql, plan, spec, expected_law, &cx)
         .unwrap_or_else(|err| panic!("DuckDB oracle rejected counterexample for `{sql}`: {err:?}"));
     cx
+}
+
+fn result_for(
+    plan: &RelationalExpression,
+    spec: &CallSpec,
+    expected_law: &Call,
+    domain: InputDomain,
+) -> ClaimResult {
+    let pairs = verified_in_domain(plan, spec, domain);
+    let mut matching = pairs.into_iter().filter(|(call, _)| call == expected_law);
+    let (Some((_, result)), None) = (matching.next(), matching.next()) else {
+        panic!("expected exactly one result for {expected_law:?}, laws: {:#?}", spec.laws);
+    };
+    result
+}
+
+pub(crate) fn law_smt2(
+    plan: &RelationalExpression,
+    spec: &CallSpec,
+    law: &Call,
+    max_bound: usize,
+) -> Result<String, SolverError> {
+    let bound_spec = spec.bind(plan).unwrap_or_else(|err| panic!("the spec must bind: {err:?}"));
+    let claim = bound_spec
+        .law_calls
+        .iter()
+        .zip(&bound_spec.spec.laws)
+        .find_map(|(call, claim)| (call == law).then_some(claim))
+        .unwrap_or_else(|| panic!("{law:?} must be one of the spec's laws"));
+    dump_smt2(plan, &bound_spec.spec, claim, bound(max_bound))
 }
 
 pub(crate) fn assert_smt2_snapshot(name: &str, smt2: &str) {

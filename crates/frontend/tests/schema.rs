@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 
 use sqlws_frontend::{
-    DateOrder, FrontendError, SessionSettings, SessionTimeZone, UtcOffset, parse_schema_toml,
+    DateOrder, FrontendError, SchemaSpec, SessionSettings, SessionTimeZone, UtcOffset,
+    parse_schema_toml,
 };
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, ColumnRef, IrError, NumericTypmod, SchemaName, SqlType,
+    Catalog, ColumnDef, ColumnName, ColumnRef, IrError, NumericTypmod, SchemaName, SqlType,
     TableName, TableSchema,
 };
 
@@ -16,6 +17,10 @@ fn col(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
 
 fn table(name: &str, columns: Vec<ColumnDef>) -> (TableName, TableSchema) {
     (TableName::public(name), TableSchema { columns })
+}
+
+fn axiom_labels(spec: &SchemaSpec) -> Vec<(&str, Option<TableName>)> {
+    spec.axioms().iter().map(|claim| (claim.label.text.as_str(), claim.label.on.clone())).collect()
 }
 
 fn assert_toml_parse_error_with_span(input: &str, expected_fragment: &str) {
@@ -98,22 +103,16 @@ fn parses_valid_multi_table_schema_with_all_types_and_axioms() {
         ]),
     };
     let expected_axioms = vec![
-        Axiom::Unique {
-            table: TableName::public("users"),
-            columns: vec![ColumnName::new("email")],
-            nulls_distinct: true,
-        },
-        Axiom::NotNull { table: TableName::public("users"), column: ColumnName::new("id") },
-        Axiom::ForeignKey {
-            child_table: TableName::public("orders"),
-            child_column: ColumnName::new("user_id"),
-            parent_table: TableName::public("users"),
-            parent_column: ColumnName::new("id"),
-        },
+        ("unique(public.users.email, nulls_distinct = true)", Some(TableName::public("users"))),
+        ("not_null(public.users.id)", Some(TableName::public("users"))),
+        (
+            "foreign_key(public.orders.user_id -> public.users.id)",
+            Some(TableName::public("orders")),
+        ),
     ];
 
     assert_eq!(actual.catalog(), &expected_catalog);
-    assert_eq!(actual.axioms(), expected_axioms.as_slice());
+    assert_eq!(axiom_labels(&actual), expected_axioms);
     assert_eq!(actual.default_max_bound().get(), 5);
 }
 
@@ -305,12 +304,8 @@ columns = ["id"]
 "#;
     let unique_spec = parse_schema_toml(with_unique).expect("unique axiom default should parse");
     assert_eq!(
-        unique_spec.axioms(),
-        &[Axiom::Unique {
-            table: TableName::public("items"),
-            columns: vec![ColumnName::new("id")],
-            nulls_distinct: false,
-        }]
+        axiom_labels(&unique_spec),
+        [("unique(public.items.id)", Some(TableName::public("items")))]
     );
 }
 
@@ -693,24 +688,18 @@ fn parses_explicit_schemas_and_cross_schema_axioms() {
     );
     assert!(spec.catalog().table(&TableName::public("orders")).is_some());
     assert!(spec.catalog().table(&TableName::qualified("billing", "invoices")).is_some());
+    let prices = TableName::qualified("analytics", "int_binance_token_prices");
+    let invoices = TableName::qualified("billing", "invoices");
     assert_eq!(
-        spec.axioms(),
-        &[
-            Axiom::Unique {
-                table: TableName::qualified("analytics", "int_binance_token_prices"),
-                columns: vec![ColumnName::new("token"), ColumnName::new("open_time")],
-                nulls_distinct: false,
-            },
-            Axiom::NotNull {
-                table: TableName::qualified("billing", "invoices"),
-                column: ColumnName::new("id"),
-            },
-            Axiom::ForeignKey {
-                child_table: TableName::qualified("billing", "invoices"),
-                child_column: ColumnName::new("order_id"),
-                parent_table: TableName::public("orders"),
-                parent_column: ColumnName::new("order_id"),
-            },
+        axiom_labels(&spec),
+        [
+            (
+                "unique(analytics.int_binance_token_prices.token, \
+                 analytics.int_binance_token_prices.open_time)",
+                Some(prices),
+            ),
+            ("not_null(billing.invoices.id)", Some(invoices.clone())),
+            ("foreign_key(billing.invoices.order_id -> public.orders.order_id)", Some(invoices)),
         ]
     );
 }
@@ -737,13 +726,11 @@ parent_column = "order_id"
 "#;
     let spec = parse_schema_toml(input).expect("omitted parent_schema defaults to public");
     assert_eq!(
-        spec.axioms(),
-        &[Axiom::ForeignKey {
-            child_table: TableName::qualified("billing", "invoices"),
-            child_column: ColumnName::new("order_id"),
-            parent_table: TableName::public("orders"),
-            parent_column: ColumnName::new("order_id"),
-        }]
+        axiom_labels(&spec),
+        [(
+            "foreign_key(billing.invoices.order_id -> public.orders.order_id)",
+            Some(TableName::qualified("billing", "invoices")),
+        )]
     );
 }
 
@@ -910,20 +897,14 @@ parent_column = "id"
     assert!(spec.catalog().table(&TableName::public("users")).is_some());
     assert!(spec.catalog().table(&TableName::qualified("analytics", "users")).is_none());
     assert_eq!(
-        spec.axioms(),
-        &[
-            Axiom::Unique {
-                table: TableName::public("users"),
-                columns: vec![ColumnName::new("id")],
-                nulls_distinct: false,
-            },
-            Axiom::NotNull { table: TableName::public("users"), column: ColumnName::new("id") },
-            Axiom::ForeignKey {
-                child_table: TableName::public("orders"),
-                child_column: ColumnName::new("user_id"),
-                parent_table: TableName::public("users"),
-                parent_column: ColumnName::new("id"),
-            },
+        axiom_labels(&spec),
+        [
+            ("unique(public.users.id)", Some(TableName::public("users"))),
+            ("not_null(public.users.id)", Some(TableName::public("users"))),
+            (
+                "foreign_key(public.orders.user_id -> public.users.id)",
+                Some(TableName::public("orders"))
+            ),
         ]
     );
 }
@@ -1087,4 +1068,51 @@ fn rejects_invalid_search_path_entries_with_spans() {
     let err = parse_schema_toml(&non_string).expect_err("non-string search_path entry");
     assert!(matches!(err, FrontendError::TomlParse { .. }), "{err:?}");
     assert_eq!(span_text(&non_string, &err), "1");
+}
+
+const AXIOM_MESSAGES: &[(&str, &str)] = &[
+    ("table = \"users\"\ncolumns = [\"id\"]", "missing field `kind`"),
+    ("kind = 1\ntable = \"users\"", "invalid type for `kind`: expected a string"),
+    (
+        "kind = \"uniq\"\ntable = \"users\"",
+        "unknown variant `uniq`, expected one of `unique`, `not_null`, `foreign_key`",
+    ),
+    (
+        "kind = \"preserves_sum\"\ntable = \"users\"",
+        "unknown variant `preserves_sum`, expected one of `unique`, `not_null`, `foreign_key`",
+    ),
+    (
+        "kind = \"unique\"\ntable = \"users\"\ncolumns = [\"id\"]\nsorted = true",
+        "unknown field `sorted`, expected one of `columns`, `nulls_distinct`, `table`, `schema`",
+    ),
+    ("kind = \"unique\"\ntable = \"users\"", "missing field `columns`"),
+    ("kind = \"not_null\"\ncolumn = \"id\"", "missing field `table`"),
+    (
+        "kind = \"not_null\"\ntable = 1\ncolumn = \"id\"",
+        "invalid type for `table`: expected a string",
+    ),
+    (
+        "kind = \"unique\"\ntable = \"users\"\ncolumns = \"id\"",
+        "invalid type for `columns`: expected an array of strings",
+    ),
+    (
+        "kind = \"unique\"\ntable = \"users\"\ncolumns = [\"id\"]\nnulls_distinct = 1",
+        "invalid type for `nulls_distinct`: expected a boolean",
+    ),
+    ("kind = \"not_null\"\ntable = \"users\"\ncolumn = \"\"", "column name cannot be empty"),
+];
+
+#[test]
+fn axiom_messages() {
+    let base = "[[tables]]\nname = \"users\"\ncolumns = [{ name = \"id\", type = \"int\" }]\n";
+    for (entry, expected_message) in AXIOM_MESSAGES {
+        let input = format!("{base}[[axioms]]\n{entry}\n");
+        let err = parse_schema_toml(&input).expect_err("malformed axiom should fail");
+        let FrontendError::TomlParse { message, span } = &err else {
+            panic!("expected TomlParse for `{entry}`, got {err:?}");
+        };
+        assert_eq!(message, expected_message, "for `{entry}`");
+        assert!(span.is_some(), "expected a span for `{entry}`");
+        assert_eq!(span_text(&input, &err), "[[axioms]]", "span of `{entry}`");
+    }
 }

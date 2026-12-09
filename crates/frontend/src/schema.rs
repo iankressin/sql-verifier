@@ -4,10 +4,12 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, NumericTypmod, RelationName, SchemaName, SqlType,
-    TableName, TableSchema, VerificationBound, validate_axiom, validate_catalog,
+    Catalog, Claim, ColumnDef, ColumnName, NumericTypmod, RelationName, SchemaName, SqlType,
+    TableName, TableSchema, VerificationBound, validate_catalog,
 };
+use sqlws_laws::Call;
 
+use crate::axioms::{axiom_call, bind_axioms};
 use crate::error::FrontendError;
 use crate::span::from_byte_range;
 use crate::temporal::{DateOrder, SessionSettings, SessionTimeZone, TZDB_RELEASE};
@@ -20,7 +22,7 @@ const COLUMN_TYPE_NAMES: &[&str] =
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchemaSpec {
     catalog: Catalog,
-    axioms: Vec<Axiom>,
+    axioms: Vec<Claim>,
     default_max_bound: VerificationBound,
     session: SessionSettings,
 }
@@ -32,7 +34,7 @@ impl SchemaSpec {
     }
 
     #[must_use]
-    pub fn axioms(&self) -> &[Axiom] {
+    pub fn axioms(&self) -> &[Claim] {
         &self.axioms
     }
 
@@ -191,7 +193,7 @@ fn default_search_path() -> Vec<SchemaName> {
 }
 
 // PostgreSQL rejects zero-length and NUL-containing catalog identifiers.
-fn validate_identifier<E: de::Error>(kind: &str, value: &str) -> Result<(), E> {
+pub(crate) fn validate_identifier<E: de::Error>(kind: &str, value: &str) -> Result<(), E> {
     if value.is_empty() {
         return Err(E::custom(format!("{kind} cannot be empty")));
     }
@@ -226,19 +228,6 @@ where
     let name = String::deserialize(deserializer)?;
     validate_identifier("column name", &name)?;
     Ok(ColumnName::new(name))
-}
-
-fn deserialize_column_names<'de, D>(deserializer: D) -> Result<Vec<ColumnName>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw_columns = Vec::<String>::deserialize(deserializer)?;
-    let mut columns = Vec::with_capacity(raw_columns.len());
-    for name in raw_columns {
-        validate_identifier("column name", &name)?;
-        columns.push(ColumnName::new(name));
-    }
-    Ok(columns)
 }
 
 fn deserialize_search_path<'de, D>(deserializer: D) -> Result<Vec<SchemaName>, D::Error>
@@ -293,70 +282,7 @@ where
 }
 
 #[derive(Debug)]
-struct RawAxiom(Axiom);
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum RawAxiomSpec {
-    Unique {
-        #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
-        schema: SchemaName,
-        #[serde(deserialize_with = "deserialize_relation_name")]
-        table: RelationName,
-        #[serde(deserialize_with = "deserialize_column_names")]
-        columns: Vec<ColumnName>,
-        #[serde(default)]
-        nulls_distinct: bool,
-    },
-    NotNull {
-        #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
-        schema: SchemaName,
-        #[serde(deserialize_with = "deserialize_relation_name")]
-        table: RelationName,
-        #[serde(deserialize_with = "deserialize_column_name")]
-        column: ColumnName,
-    },
-    ForeignKey {
-        #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
-        child_schema: SchemaName,
-        #[serde(deserialize_with = "deserialize_relation_name")]
-        child_table: RelationName,
-        #[serde(deserialize_with = "deserialize_column_name")]
-        child_column: ColumnName,
-        #[serde(default = "SchemaName::public", deserialize_with = "deserialize_schema_name")]
-        parent_schema: SchemaName,
-        #[serde(deserialize_with = "deserialize_relation_name")]
-        parent_table: RelationName,
-        #[serde(deserialize_with = "deserialize_column_name")]
-        parent_column: ColumnName,
-    },
-}
-
-impl From<RawAxiomSpec> for Axiom {
-    fn from(spec: RawAxiomSpec) -> Self {
-        match spec {
-            RawAxiomSpec::Unique { schema, table, columns, nulls_distinct } => {
-                Self::Unique { table: TableName::new(schema, table), columns, nulls_distinct }
-            }
-            RawAxiomSpec::NotNull { schema, table, column } => {
-                Self::NotNull { table: TableName::new(schema, table), column }
-            }
-            RawAxiomSpec::ForeignKey {
-                child_schema,
-                child_table,
-                child_column,
-                parent_schema,
-                parent_table,
-                parent_column,
-            } => Self::ForeignKey {
-                child_table: TableName::new(child_schema, child_table),
-                child_column,
-                parent_table: TableName::new(parent_schema, parent_table),
-                parent_column,
-            },
-        }
-    }
-}
+struct RawAxiom(Call);
 
 struct AxiomTableVisitor;
 
@@ -385,10 +311,7 @@ impl<'de> Deserialize<'de> for RawAxiom {
         D: Deserializer<'de>,
     {
         let table = deserializer.deserialize_map(AxiomTableVisitor)?;
-        let spec: RawAxiomSpec = toml::Value::Table(table)
-            .try_into()
-            .map_err(|err: toml::de::Error| de::Error::custom(err.message()))?;
-        Ok(Self(spec.into()))
+        axiom_call(table).map(Self)
     }
 }
 
@@ -401,8 +324,8 @@ fn default_nullable() -> bool {
 ///
 /// # Errors
 /// Returns [`FrontendError`] if TOML parsing fails (including an invalid `[session]` setting),
-/// `max_bound` is `0`, no tables are declared, duplicate table names appear, or catalog and axiom
-/// IR validation fails.
+/// `max_bound` is `0`, no tables are declared, duplicate table names appear, catalog IR validation
+/// fails, or an axiom does not bind at its table through the law registry.
 pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
     let raw: RawSchema = toml::from_str(input).map_err(|err| FrontendError::TomlParse {
         message: err.message().to_owned(),
@@ -415,13 +338,11 @@ pub fn parse_schema_toml(input: &str) -> Result<SchemaSpec, FrontendError> {
         return Err(FrontendError::EmptyCatalog);
     }
     let catalog = build_catalog(raw.tables)?;
-    let axioms: Vec<Axiom> = raw.axioms.into_iter().map(|RawAxiom(axiom)| axiom).collect();
     validate_catalog(&catalog).map_err(|source| FrontendError::Ir { source, span: None })?;
-    for axiom in &axioms {
-        validate_axiom(&catalog, axiom)
-            .map_err(|source| FrontendError::Ir { source, span: None })?;
-    }
-    Ok(SchemaSpec { catalog, axioms, default_max_bound, session: raw.session.into() })
+    let session = raw.session.into();
+    let calls: Vec<Call> = raw.axioms.into_iter().map(|RawAxiom(call)| call).collect();
+    let axioms = bind_axioms(&calls, &catalog, &session)?;
+    Ok(SchemaSpec { catalog, axioms, default_max_bound, session })
 }
 
 fn build_catalog(raw_tables: Vec<RawTable>) -> Result<Catalog, FrontendError> {

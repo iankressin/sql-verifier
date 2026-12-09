@@ -6,8 +6,8 @@ use sqlws_ir::{LawName, SqlType, TableName};
 use sqlws_laws::{Relation, Site, bind, candidates, forms, names, readme_table};
 
 use super::examples::{call_in, forms_of};
-use super::host::CatalogHost;
 use crate::support::dsl::{catalog, null_col, table_schema};
+use crate::support::host::CatalogHost;
 
 const LAW_FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../laws/src/laws");
 const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");

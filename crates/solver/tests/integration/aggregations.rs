@@ -2,12 +2,13 @@ use sqlws_ir::{
     AggOp, BinaryOp, Catalog, CellValue, JoinKind, Literal, RelationalExpression, ScalarExpression,
     SqlType, TableName,
 };
-use sqlws_solver::dump_smt2;
 
 use crate::oracle::{assert_bag_eq, execute_in_duckdb};
-use crate::support::assert::{assert_proven, assert_smt2_snapshot, expect_violated_oracle_ok};
+use crate::support::assert::{
+    assert_proven, assert_smt2_snapshot, expect_violated_oracle_ok, law_smt2,
+};
 use crate::support::dsl::{
-    agg_item, bin, bound, catalog, cell, fk_axiom, inputs, int_lit, not_null_axiom, not_null_col,
+    agg_item, bin, catalog, cell, fk_axiom, inputs, int_lit, not_null_axiom, not_null_col,
     not_null_law, null_col, preserves_sum_law, proj_item, qcol, qref, row, scan, spec, table_rows,
     table_schema, ucol, unique_axiom, unique_law, uref,
 };
@@ -597,9 +598,8 @@ fn dump_smt2_grouped_sum_preserves_sum_is_deterministic_and_matches_snapshot() {
     let test_spec =
         spec(orders_nullable_key_and_amount_catalog(), Vec::new(), vec![law.clone()], 2);
 
-    let first = dump_smt2(&plan, &test_spec, &law, bound(2)).expect("dump_smt2 must succeed");
-    let second =
-        dump_smt2(&plan, &test_spec, &law, bound(2)).expect("second dump_smt2 must succeed");
+    let first = law_smt2(&plan, &test_spec, &law, 2).expect("dump_smt2 must succeed");
+    let second = law_smt2(&plan, &test_spec, &law, 2).expect("second dump_smt2 must succeed");
     assert_eq!(first, second);
     assert_smt2_snapshot("aggregations__grouped_sum_preserves_sum_bound2", &first);
 }

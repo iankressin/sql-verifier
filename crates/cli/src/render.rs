@@ -6,17 +6,25 @@ use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, So
 use serde::{Deserialize, Serialize};
 use sqlws_frontend::FrontendError;
 use sqlws_ir::{
-    CellValue, ColumnName, LawResult, Row, TableInstance, VerificationBound, VerificationOutcome,
+    CellValue, ClaimLabel, ColumnName, Counterexample, Outcome, Row, TableInstance,
+    VerificationBound,
 };
 
 use crate::runner::{CliError, SourceFile};
 use crate::{ExitStatus, OutputFormat};
 
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReportedResult {
+    pub(crate) label: ClaimLabel,
+    pub(crate) outcome: Outcome,
+    pub(crate) violation: Option<String>,
+}
+
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FileReport {
     pub(crate) query: String,
     pub(crate) bound: VerificationBound,
-    pub(crate) results: Vec<LawResult>,
+    pub(crate) results: Vec<ReportedResult>,
 }
 
 #[derive(Debug, Serialize)]
@@ -31,8 +39,8 @@ impl Report {
             .iter()
             .flat_map(|file| &file.results)
             .map(|result| match result.outcome {
-                VerificationOutcome::ProvenUpToBound { .. } => ExitStatus::Pass,
-                VerificationOutcome::Violated(_) => ExitStatus::Violated,
+                Outcome::Proven { .. } => ExitStatus::Pass,
+                Outcome::Violated { .. } => ExitStatus::Violated,
             })
             .max()
             .unwrap_or(ExitStatus::Pass)
@@ -57,6 +65,9 @@ pub(crate) fn write_error(err: &CliError, err_out: &mut dyn Write) {
         CliError::Frontend { error, source } => write_frontend_error(error, source, err_out),
         CliError::Solver { query, source } => {
             let _ = writeln!(err_out, "solver error for `{query}`: {source}");
+        }
+        CliError::Violation { query, source } => {
+            let _ = writeln!(err_out, "{query}: cannot describe the violation: {source}");
         }
         CliError::WriteOutput(source) => {
             let _ = writeln!(err_out, "failed to write output: {source}");
@@ -110,33 +121,38 @@ fn write_text_report(files: &[FileReport], out: &mut dyn Write) -> io::Result<()
     for (index, file) in files.iter().enumerate() {
         let separator = if index == 0 { "" } else { "\n" };
         writeln!(out, "{separator}==> {} (bound: {})", file.query, file.bound)?;
-        file.results.iter().try_for_each(|result| write_law_result(result, out))?;
+        file.results.iter().try_for_each(|result| write_result(result, out))?;
     }
     Ok(())
 }
 
-fn write_law_result(result: &LawResult, out: &mut dyn Write) -> io::Result<()> {
+fn write_result(result: &ReportedResult, out: &mut dyn Write) -> io::Result<()> {
+    let label = &result.label.text;
     match &result.outcome {
-        VerificationOutcome::ProvenUpToBound { bound } => writeln!(
-            out,
-            "PASS  {}  [proven up to {bound} {}/table]",
-            result.law,
-            row_word(bound.get())
-        ),
-        VerificationOutcome::Violated(counterexample) => {
-            let rows: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
-            writeln!(
-                out,
-                "FAIL  {}  [counterexample found: {rows} input {}]",
-                result.law,
-                row_word(rows)
-            )?;
-            for (table_name, instance) in &counterexample.inputs {
-                write_table(&format!("Input table: {table_name}"), instance, out)?;
-            }
-            write_table("Query output", &counterexample.output, out)
+        Outcome::Proven { bound, .. } => {
+            writeln!(out, "PASS  {label}  [proven up to {bound} {}/table]", row_word(bound.get()))
+        }
+        Outcome::Violated { counterexample, .. } => {
+            write_violated(label, result.violation.as_deref(), counterexample, out)
         }
     }
+}
+
+fn write_violated(
+    label: &str,
+    violation: Option<&str>,
+    counterexample: &Counterexample,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let rows: usize = counterexample.inputs.values().map(|table| table.rows.len()).sum();
+    writeln!(out, "FAIL  {label}  [counterexample found: {rows} input {}]", row_word(rows))?;
+    if let Some(violation) = violation {
+        writeln!(out, "  Violation: {violation}")?;
+    }
+    for (table_name, instance) in &counterexample.inputs {
+        write_table(&format!("Input table: {table_name}"), instance, out)?;
+    }
+    write_table("Query output", &counterexample.output, out)
 }
 
 fn write_table(title: &str, instance: &TableInstance, out: &mut dyn Write) -> io::Result<()> {
@@ -158,7 +174,7 @@ fn row_cells(row: &Row, column_count: usize) -> Vec<String> {
         .collect()
 }
 
-fn format_cell(value: &CellValue) -> String {
+pub(crate) fn format_cell(value: &CellValue) -> String {
     match value {
         CellValue::Null => String::from("<NULL>"),
         CellValue::Int(v) => v.to_string(),
@@ -184,15 +200,18 @@ mod tests {
     use miette::Diagnostic;
     use sqlws_frontend::{FrontendError, TextSpan};
     use sqlws_ir::{
-        CellValue, CivilDate, CivilTime, ColumnName, Counterexample, Date, Decimal, Law, LawResult,
-        Numeric, Row, TableInstance, TableName, Timestamp, VerificationBound, VerificationOutcome,
+        CellValue, CivilDate, CivilTime, ClaimLabel, ColumnName, Counterexample, Date, Decimal,
+        LawName, Numeric, Outcome, Row, TableInstance, TableName, Timestamp, VerificationBound,
+        Witness,
     };
     use sqlws_solver::SolverError;
 
     use super::{
-        FileReport, Report, format_cell, frontend_diagnostic, write_error, write_text_report,
+        FileReport, Report, ReportedResult, format_cell, frontend_diagnostic, write_error,
+        write_text_report,
     };
     use crate::runner::{CliError, SourceFile, SourceKind};
+    use crate::violation::ViolationError;
     use crate::{ExitStatus, OutputFormat};
 
     fn bound(value: usize) -> VerificationBound {
@@ -224,13 +243,23 @@ mod tests {
         CellValue::Numeric(Numeric::Finite(decimal))
     }
 
-    fn sample_law() -> Law {
-        Law::NotNull { column: ColumnName::new("id") }
+    fn label(text: &str) -> ClaimLabel {
+        let law = text.split_once('(').map_or(text, |(law, _)| law);
+        ClaimLabel { law: LawName::new(law), text: String::from(text), part_of: None, on: None }
     }
 
-    fn report_with_outcomes(outcomes: Vec<VerificationOutcome>) -> FileReport {
-        let results =
-            outcomes.into_iter().map(|outcome| LawResult { law: sample_law(), outcome }).collect();
+    fn proven(text: &str, value: usize) -> ReportedResult {
+        let outcome = Outcome::Proven { bound: bound(value), uses: Vec::new() };
+        ReportedResult { label: label(text), outcome, violation: None }
+    }
+
+    fn violated(text: &str, counterexample: Counterexample, violation: &str) -> ReportedResult {
+        let witness = Witness { probe: 0, row: make_row(vec![CellValue::Null]) };
+        let outcome = Outcome::Violated { counterexample, witness };
+        ReportedResult { label: label(text), outcome, violation: Some(String::from(violation)) }
+    }
+
+    fn report_with_results(results: Vec<ReportedResult>) -> FileReport {
         FileReport { query: String::from("queries/sample.sql"), bound: bound(2), results }
     }
 
@@ -394,25 +423,9 @@ mod tests {
             query: String::from("queries/a.sql"),
             bound: bound(1),
             results: vec![
-                LawResult {
-                    law: Law::NotNull { column: ColumnName::new("id") },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(1) },
-                },
-                LawResult {
-                    law: Law::Unique {
-                        columns: vec![ColumnName::new("id")],
-                        nulls_distinct: false,
-                    },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(4) },
-                },
-                LawResult {
-                    law: Law::PreservesSum {
-                        input_table: TableName::public("items"),
-                        input_column: ColumnName::new("price"),
-                        output_column: ColumnName::new("sum_price"),
-                    },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(2) },
-                },
+                proven("not_null(id)", 1),
+                proven("unique(id)", 4),
+                proven("preserves_sum(public.items.price -> sum_price)", 2),
             ],
         }];
 
@@ -459,16 +472,18 @@ PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table
         let report = FileReport {
             query: String::from("queries/orders.sql"),
             bound: bound(3),
-            results: vec![LawResult {
-                law: Law::NotNull { column: ColumnName::new("id") },
-                outcome: VerificationOutcome::Violated(Counterexample { inputs, output }),
-            }],
+            results: vec![violated(
+                "not_null(id)",
+                Counterexample { inputs, output },
+                "id is NULL",
+            )],
         };
 
         let rendered = render_to_string(&[report]);
         assert!(rendered.starts_with(
             "==> queries/orders.sql (bound: 3)\n\
              FAIL  not_null(id)  [counterexample found: 2 input rows]\n\
+             \x20\x20Violation: id is NULL\n\
              \x20\x20Input table: public.orders (2 rows)\n\
              \x20\x20┌"
         ));
@@ -496,23 +511,18 @@ PASS  preserves_sum(public.items.price -> sum_price)  [proven up to 2 rows/table
         let report = FileReport {
             query: String::from("queries/zero.sql"),
             bound: bound(2),
-            results: vec![LawResult {
-                law: Law::PreservesSum {
-                    input_table: TableName::public("empty_tbl"),
-                    input_column: ColumnName::new("id"),
-                    output_column: ColumnName::new("id"),
-                },
-                outcome: VerificationOutcome::Violated(Counterexample {
-                    inputs,
-                    output: make_table(&["id"], Vec::new()),
-                }),
-            }],
+            results: vec![violated(
+                "preserves_sum(public.empty_tbl.id -> id)",
+                Counterexample { inputs, output: make_table(&["id"], Vec::new()) },
+                "SUM(id) = 1, SUM(public.empty_tbl.id) = NULL",
+            )],
         };
 
         let rendered = render_to_string(&[report]);
         let expected = "\
 ==> queries/zero.sql (bound: 2)
 FAIL  preserves_sum(public.empty_tbl.id -> id)  [counterexample found: 0 input rows]
+  Violation: SUM(id) = 1, SUM(public.empty_tbl.id) = NULL
   Input table: public.empty_tbl (0 rows)
   Query output (0 rows)
 ";
@@ -533,10 +543,11 @@ FAIL  preserves_sum(public.empty_tbl.id -> id)  [counterexample found: 0 input r
         let report = FileReport {
             query: String::from("queries/empty.sql"),
             bound: bound(2),
-            results: vec![LawResult {
-                law: Law::Unique { columns: vec![ColumnName::new("id")], nulls_distinct: true },
-                outcome: VerificationOutcome::Violated(Counterexample { inputs, output }),
-            }],
+            results: vec![violated(
+                "unique(id, nulls_distinct = true)",
+                Counterexample { inputs, output },
+                "id = 7: 2 rows",
+            )],
         };
 
         let rendered = render_to_string(&[report]);
@@ -555,18 +566,12 @@ FAIL  preserves_sum(public.empty_tbl.id -> id)  [counterexample found: 0 input r
             FileReport {
                 query: String::from("first.sql"),
                 bound: bound(2),
-                results: vec![LawResult {
-                    law: Law::NotNull { column: ColumnName::new("a") },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(2) },
-                }],
+                results: vec![proven("not_null(a)", 2)],
             },
             FileReport {
                 query: String::from("second.sql"),
                 bound: bound(3),
-                results: vec![LawResult {
-                    law: Law::NotNull { column: ColumnName::new("b") },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(3) },
-                }],
+                results: vec![proven("not_null(b)", 3)],
             },
         ];
 
@@ -579,6 +584,23 @@ PASS  not_null(a)  [proven up to 2 rows/table]
 PASS  not_null(b)  [proven up to 3 rows/table]
 ";
         assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn text_fail_line_is_followed_by_the_violation() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(TableName::public("t"), make_table(&["a"], Vec::new()));
+        let counterexample = Counterexample { inputs, output: TableInstance::default() };
+        let violated = violated("not_null(a)", counterexample, "a is NULL");
+        let report = report_with_results(vec![violated, proven("unique(a)", 2)]);
+
+        let rendered = render_to_string(&[report]);
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines[1], "FAIL  not_null(a)  [counterexample found: 0 input rows]");
+        assert_eq!(lines[2], "  Violation: a is NULL");
+        assert_eq!(lines[3], "  Input table: public.t (0 rows)");
+        assert_eq!(lines[5], "PASS  unique(a)  [proven up to 2 rows/table]");
+        assert_eq!(lines.len(), 6, "a proven result prints one line:\n{rendered}");
     }
 
     #[test]
@@ -621,36 +643,20 @@ PASS  not_null(b)  [proven up to 3 rows/table]
     }
 
     #[test]
-    fn renders_all_outcomes_and_law_variants_in_pretty_json() {
+    fn renders_files_in_pretty_json_with_query_bound_and_results() {
         let files = vec![
             FileReport {
                 query: String::from("q1.sql"),
                 bound: bound(3),
                 results: vec![
-                    LawResult {
-                        law: Law::Unique {
-                            columns: vec![ColumnName::new("id")],
-                            nulls_distinct: true,
-                        },
-                        outcome: VerificationOutcome::ProvenUpToBound { bound: bound(3) },
-                    },
-                    LawResult {
-                        law: Law::NotNull { column: ColumnName::new("id") },
-                        outcome: VerificationOutcome::Violated(sample_counterexample()),
-                    },
+                    proven("unique(id, nulls_distinct = true)", 3),
+                    violated("not_null(id)", sample_counterexample(), "id is NULL"),
                 ],
             },
             FileReport {
                 query: String::from("q2.sql"),
                 bound: bound(2),
-                results: vec![LawResult {
-                    law: Law::PreservesSum {
-                        input_table: TableName::public("orders"),
-                        input_column: ColumnName::new("amount"),
-                        output_column: ColumnName::new("total"),
-                    },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(2) },
-                }],
+                results: vec![proven("preserves_sum(public.orders.amount -> total)", 2)],
             },
         ];
 
@@ -663,12 +669,69 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         assert_eq!(parsed["files"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["files"][0]["query"], "q1.sql");
         assert_eq!(parsed["files"][0]["bound"], 3);
-        assert_eq!(parsed["files"][0]["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 3);
-        assert_eq!(parsed["files"][1]["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 2);
+        assert_eq!(parsed["files"][0]["results"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["files"][1]["query"], "q2.sql");
+        assert_eq!(parsed["files"][1]["results"][0]["outcome"]["Proven"]["bound"], 2);
         assert_eq!(
-            parsed["files"][1]["results"][0]["law"]["PreservesSum"]["input_table"],
-            "public.orders"
+            parsed["files"][1]["results"][0]["label"]["text"],
+            "preserves_sum(public.orders.amount -> total)"
         );
+    }
+
+    fn first_json_result(result: ReportedResult) -> serde_json::Value {
+        let output = render_json("schema.toml", vec![report_with_results(vec![result])]);
+        let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+        parsed["files"][0]["results"][0].clone()
+    }
+
+    #[test]
+    fn json_proven_result_has_label_outcome_and_null_violation() {
+        let result = first_json_result(proven("unique(id)", 3));
+        let expected = serde_json::json!({
+            "label": { "law": "unique", "text": "unique(id)", "part_of": null, "on": null },
+            "outcome": { "Proven": { "bound": 3, "uses": [] } },
+            "violation": null
+        });
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn json_violated_result_has_counterexample_witness_and_violation() {
+        let minus_one = || CellValue::Int(-1);
+        let mut inputs = BTreeMap::new();
+        let order = make_row(vec![minus_one(), minus_one()]);
+        inputs
+            .insert(TableName::public("orders"), make_table(&["order_id", "amount"], vec![order]));
+        let output = make_table(
+            &["order_id", "total_amount"],
+            vec![make_row(vec![minus_one(), minus_one()])],
+        );
+        let witness = Witness { probe: 0, row: make_row(vec![minus_one(), CellValue::Int(-2)]) };
+        let text = "preserves_sum(public.orders.amount -> total_amount)";
+        let sentence = "SUM(total_amount) = -2, SUM(public.orders.amount) = -1";
+        let outcome =
+            Outcome::Violated { counterexample: Counterexample { inputs, output }, witness };
+        let reported =
+            ReportedResult { label: label(text), outcome, violation: Some(String::from(sentence)) };
+
+        let expected = serde_json::json!({
+            "label": { "law": "preserves_sum", "text": text, "part_of": null, "on": null },
+            "outcome": { "Violated": {
+                "counterexample": {
+                    "inputs": { "public.orders": {
+                        "columns": ["order_id", "amount"],
+                        "rows": [{ "cells": [{ "Int": -1 }, { "Int": -1 }] }]
+                    } },
+                    "output": {
+                        "columns": ["order_id", "total_amount"],
+                        "rows": [{ "cells": [{ "Int": -1 }, { "Int": -1 }] }]
+                    }
+                },
+                "witness": { "probe": 0, "row": { "cells": [{ "Int": -1 }, { "Int": -2 }] } }
+            } },
+            "violation": sentence
+        });
+        assert_eq!(first_json_result(reported), expected);
     }
 
     #[test]
@@ -677,26 +740,18 @@ PASS  not_null(b)  [proven up to 3 rows/table]
             query: String::from("q1.sql"),
             bound: bound(3),
             results: vec![
-                LawResult {
-                    law: Law::Unique {
-                        columns: vec![ColumnName::new("id")],
-                        nulls_distinct: false,
-                    },
-                    outcome: VerificationOutcome::ProvenUpToBound { bound: bound(3) },
-                },
-                LawResult {
-                    law: Law::NotNull { column: ColumnName::new("id") },
-                    outcome: VerificationOutcome::Violated(sample_counterexample()),
-                },
+                proven("unique(id)", 3),
+                violated("not_null(id)", sample_counterexample(), "id is NULL"),
             ],
         };
 
         let json = serde_json::to_string(&report).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["bound"], 3);
-        assert_eq!(value["results"][0]["outcome"]["ProvenUpToBound"]["bound"], 3);
+        assert_eq!(value["results"][0]["outcome"]["Proven"]["bound"], 3);
+        let counterexample = &value["results"][1]["outcome"]["Violated"]["counterexample"];
         assert_eq!(
-            value["results"][1]["outcome"]["Violated"]["inputs"]["public.orders"]["rows"][0]["cells"],
+            counterexample["inputs"]["public.orders"]["rows"][0]["cells"],
             serde_json::json!([{"Int": 1}, {"Bool": true}, {"Text": "x"}, "Null"])
         );
 
@@ -710,34 +765,30 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         let empty = Report { schema: String::from("schema.toml"), files: Vec::new() };
         assert_eq!(empty.exit_status(), ExitStatus::Pass);
 
-        let proven = Report {
+        let all_proven = Report {
             schema: String::from("schema.toml"),
-            files: vec![report_with_outcomes(vec![
-                VerificationOutcome::ProvenUpToBound { bound: bound(2) },
-                VerificationOutcome::ProvenUpToBound { bound: bound(3) },
+            files: vec![report_with_results(vec![
+                proven("not_null(id)", 2),
+                proven("not_null(id)", 3),
             ])],
         };
-        assert_eq!(proven.exit_status(), ExitStatus::Pass);
+        assert_eq!(all_proven.exit_status(), ExitStatus::Pass);
     }
 
     #[test]
     fn exit_status_for_violated_returns_violated() {
-        let violated = Report {
+        let null_id = || violated("not_null(id)", sample_counterexample(), "id is NULL");
+        let one_violated = Report {
             schema: String::from("schema.toml"),
-            files: vec![report_with_outcomes(vec![
-                VerificationOutcome::ProvenUpToBound { bound: bound(2) },
-                VerificationOutcome::Violated(sample_counterexample()),
-            ])],
+            files: vec![report_with_results(vec![proven("not_null(id)", 2), null_id()])],
         };
-        assert_eq!(violated.exit_status(), ExitStatus::Violated);
+        assert_eq!(one_violated.exit_status(), ExitStatus::Violated);
 
         let multi_file = Report {
             schema: String::from("schema.toml"),
             files: vec![
-                report_with_outcomes(vec![VerificationOutcome::Violated(sample_counterexample())]),
-                report_with_outcomes(vec![VerificationOutcome::ProvenUpToBound {
-                    bound: bound(2),
-                }]),
+                report_with_results(vec![null_id()]),
+                report_with_results(vec![proven("not_null(id)", 2)]),
             ],
         };
         assert_eq!(multi_file.exit_status(), ExitStatus::Violated);
@@ -747,9 +798,7 @@ PASS  not_null(b)  [proven up to 3 rows/table]
     fn report_write_failure_is_reported_via_write_error_without_io_or_solver() {
         let report = Report {
             schema: String::from("schema.toml"),
-            files: vec![report_with_outcomes(vec![VerificationOutcome::ProvenUpToBound {
-                bound: bound(2),
-            }])],
+            files: vec![report_with_results(vec![proven("not_null(id)", 2)])],
         };
         let mut out = FailingWriter;
         let write_err = report.write(OutputFormat::Text, &mut out).unwrap_err();
@@ -782,6 +831,21 @@ PASS  not_null(b)  [proven up to 3 rows/table]
         let solver_text = String::from_utf8(solver_buf).unwrap();
         assert!(solver_text.starts_with("solver error for `queries/a.sql`: "));
         assert!(solver_text.ends_with('\n'));
+    }
+
+    #[test]
+    fn write_error_formats_violation_errors() {
+        let violation_err = CliError::Violation {
+            query: String::from("queries/a.sql"),
+            source: ViolationError::MissingProbe { probe: 3 },
+        };
+        let mut buf = Vec::new();
+        write_error(&violation_err, &mut buf);
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "queries/a.sql: cannot describe the violation: the witness names probe 3, which the \
+             claim lacks\n"
+        );
     }
 
     #[test]

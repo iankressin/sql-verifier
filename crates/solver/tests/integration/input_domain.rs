@@ -1,10 +1,11 @@
 use sqlws_ir::{
-    BinaryOp, Catalog, CellValue, CivilDate, CivilTime, ColumnName, Counterexample, Date, Law,
-    LawResult, Literal, RelationalExpression, ScalarExpression, SqlType, TableName, Timestamp,
-    VerificationOutcome, VerificationSpec,
+    BinaryOp, Catalog, CellValue, CivilDate, CivilTime, ClaimResult, ColumnName, Counterexample,
+    Date, Literal, Outcome, RelationalExpression, ScalarExpression, SqlType, TableName, Timestamp,
 };
+use sqlws_laws::Call;
 use sqlws_solver::{InputDomain, InputDomainError, verify, verify_in_domain};
 
+use crate::support::case::{CallSpec, verified, verified_in_domain};
 use crate::support::dsl::{
     bin, bound, catalog, date_lit, not_null_col, not_null_law, null_col, proj_item, scan, spec,
     table_schema, timestamp_lit, timestamptz_lit, ucol,
@@ -56,19 +57,24 @@ fn and(left: ScalarExpression, right: ScalarExpression) -> ScalarExpression {
     bin(BinaryOp::And, left, right)
 }
 
-fn single_outcome(results: Vec<LawResult>, law: &Law) -> VerificationOutcome {
-    let [result] = <[LawResult; 1]>::try_from(results).expect("one law, one result");
-    assert_eq!(&result.law, law);
+fn single_outcome(pairs: Vec<(Call, ClaimResult)>, law: &Call) -> Outcome {
+    let [(call, result)] =
+        <[(Call, ClaimResult); 1]>::try_from(pairs).expect("one law, one result");
+    assert_eq!(&call, law);
     result.outcome
 }
 
-fn violated(outcome: VerificationOutcome) -> Counterexample {
+fn violated(outcome: Outcome) -> Counterexample {
     match outcome {
-        VerificationOutcome::Violated(cx) => cx,
-        VerificationOutcome::ProvenUpToBound { bound } => {
+        Outcome::Violated { counterexample, witness: _ } => counterexample,
+        Outcome::Proven { bound, uses: _ } => {
             panic!("expected a violation, got a proof up to {bound:?}")
         }
     }
+}
+
+fn is_proven_up_to(outcome: &Outcome, expected: usize) -> bool {
+    matches!(outcome, Outcome::Proven { bound: proven, .. } if *proven == bound(expected))
 }
 
 fn event_instants(cx: &Counterexample) -> Vec<Timestamp> {
@@ -92,12 +98,12 @@ fn event_instants(cx: &Counterexample) -> Vec<Timestamp> {
 
 fn outcomes(
     plan: &RelationalExpression,
-    verification: &VerificationSpec,
-    law: &Law,
+    verification: &CallSpec,
+    law: &Call,
     domain: InputDomain,
-) -> (VerificationOutcome, VerificationOutcome) {
-    let full = verify(plan, verification).expect("verify");
-    let narrowed = verify_in_domain(plan, verification, domain).expect("verify_in_domain");
+) -> (Outcome, Outcome) {
+    let full = verified(plan, verification);
+    let narrowed = verified_in_domain(plan, verification, domain);
     (single_outcome(full, law), single_outcome(narrowed, law))
 }
 
@@ -114,7 +120,7 @@ fn a_law_broken_only_above_the_narrowed_max_is_proven_there_and_violated_by_defa
         let plan = notes_where(finite_after_max);
         let verification = spec(events_catalog(ty), Vec::new(), vec![law.clone()], 2);
         let (full, narrowed) = outcomes(&plan, &verification, &law, domain);
-        assert_eq!(narrowed, VerificationOutcome::ProvenUpToBound { bound: bound(2) }, "{ty}");
+        assert!(is_proven_up_to(&narrowed, 2), "{ty}: {narrowed:?}");
         let cx = violated(full);
         let witness = event_instants(&cx).into_iter().find(|at| max < *at && at.is_finite());
         assert!(witness.is_some(), "{ty}: the witness lies above the narrowed max: {cx:?}");
@@ -134,7 +140,7 @@ fn a_law_broken_only_below_the_narrowed_min_is_proven_there_and_violated_by_defa
         let plan = notes_where(finite_before_min);
         let verification = spec(events_catalog(ty), Vec::new(), vec![law.clone()], 2);
         let (full, narrowed) = outcomes(&plan, &verification, &law, domain);
-        assert_eq!(narrowed, VerificationOutcome::ProvenUpToBound { bound: bound(2) }, "{ty}");
+        assert!(is_proven_up_to(&narrowed, 2), "{ty}: {narrowed:?}");
         let cx = violated(full);
         let witness = event_instants(&cx).into_iter().find(|at| *at < min && at.is_finite());
         assert!(witness.is_some(), "{ty}: the witness lies below the narrowed min: {cx:?}");
@@ -177,8 +183,8 @@ fn narrowing_timestamps_leaves_dates_on_postgresql_full_range() {
     let plan = notes_where(finite_after);
     let verification = spec(cat, Vec::new(), vec![law.clone()], 2);
     let (full, narrowed) = outcomes(&plan, &verification, &law, domain);
-    assert!(matches!(full, VerificationOutcome::Violated(_)));
-    assert!(matches!(narrowed, VerificationOutcome::Violated(_)));
+    assert!(matches!(full, Outcome::Violated { .. }));
+    assert!(matches!(narrowed, Outcome::Violated { .. }));
 }
 
 #[test]
@@ -186,7 +192,10 @@ fn postgres_domain_is_the_default_and_matches_verify() {
     assert_eq!(InputDomain::default(), InputDomain::POSTGRES);
     let law = not_null_law("note");
     let plan = notes_where(bin(BinaryOp::Gt, ucol("at"), timestamp_lit(Timestamp::MAX)));
-    let verification = spec(events_catalog(SqlType::Timestamp), Vec::new(), vec![law], 2);
+    let verification = spec(events_catalog(SqlType::Timestamp), Vec::new(), vec![law], 2)
+        .bind(&plan)
+        .expect("the spec must bind")
+        .spec;
     assert_eq!(
         verify_in_domain(&plan, &verification, InputDomain::POSTGRES),
         verify(&plan, &verification)

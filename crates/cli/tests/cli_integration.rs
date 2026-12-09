@@ -9,10 +9,14 @@ use sqlws::ExitStatus;
 
 const SCHEMA_PATH: &str = "tests/fixtures/schema.toml";
 const LEGACY_LAWS_SCHEMA_PATH: &str = "tests/fixtures/invalid_schema_legacy_laws.toml";
+const AXIOM_UNKNOWN_KIND_SCHEMA_PATH: &str = "tests/fixtures/schema_axiom_unknown_kind.toml";
+const AXIOM_UNKNOWN_FIELD_SCHEMA_PATH: &str = "tests/fixtures/schema_axiom_unknown_field.toml";
 const PASSING_QUERY_PATH: &str = "tests/fixtures/passing_order_totals.sql";
 const FAILING_QUERY_PATH: &str = "tests/fixtures/failing_left_join_fanout.sql";
 const BOUND_OVERRIDE_QUERY_PATH: &str = "tests/fixtures/bound_override.sql";
 const BAD_LAW_COLUMN_QUERY_PATH: &str = "tests/fixtures/bad_law_column.sql";
+const UNKNOWN_LAW_QUERY_PATH: &str = "tests/fixtures/unknown_law.sql";
+const LAW_WITHOUT_LAW_FORM_QUERY_PATH: &str = "tests/fixtures/law_without_law_form.sql";
 const NO_LAWS_QUERY_PATH: &str = "tests/fixtures/no_laws.sql";
 const UNSUPPORTED_CTE_QUERY_PATH: &str = "tests/fixtures/unsupported_cte.sql";
 const CTE_QUERY_PATH: &str = "tests/fixtures/cte_paid_orders.sql";
@@ -93,6 +97,11 @@ fn assert_all_outcomes_have_variant(file: &serde_json::Value, variant: &str) {
         results.iter().all(|entry| entry["outcome"].get(variant).is_some()),
         "expected every result to have outcome `{variant}`, got: {results:?}",
     );
+    let described = variant == "Violated";
+    assert!(
+        results.iter().all(|entry| entry["violation"].is_string() == described),
+        "expected a violation sentence exactly on violated results, got: {results:?}",
+    );
 }
 
 fn run_check(schema: &str, format: &str, query: &str) -> CliRun {
@@ -121,7 +130,7 @@ fn outcome_names(report: &serde_json::Value) -> Vec<&str> {
 }
 
 fn violated_output_columns(result: &serde_json::Value) -> Vec<&str> {
-    result["outcome"]["Violated"]["output"]["columns"]
+    result["outcome"]["Violated"]["counterexample"]["output"]["columns"]
         .as_array()
         .expect("output columns should be a JSON array")
         .iter()
@@ -133,7 +142,7 @@ fn violated_output_cells<'a>(
     result: &'a serde_json::Value,
     column: &str,
 ) -> Vec<&'a serde_json::Value> {
-    let output = &result["outcome"]["Violated"]["output"];
+    let output = &result["outcome"]["Violated"]["counterexample"]["output"];
     let columns = output["columns"].as_array().expect("output columns should be a JSON array");
     let index = columns
         .iter()
@@ -149,7 +158,11 @@ fn violated_output_column(
     column: &str,
     cell_type: &str,
 ) -> Vec<String> {
-    typed_column_values(&result["outcome"]["Violated"]["output"], column, cell_type)
+    typed_column_values(
+        &result["outcome"]["Violated"]["counterexample"]["output"],
+        column,
+        cell_type,
+    )
 }
 
 fn violated_input_column(
@@ -158,7 +171,11 @@ fn violated_input_column(
     column: &str,
     cell_type: &str,
 ) -> Vec<String> {
-    typed_column_values(&result["outcome"]["Violated"]["inputs"][table], column, cell_type)
+    typed_column_values(
+        &result["outcome"]["Violated"]["counterexample"]["inputs"][table],
+        column,
+        cell_type,
+    )
 }
 
 fn typed_column_values(instance: &serde_json::Value, column: &str, cell_type: &str) -> Vec<String> {
@@ -309,7 +326,7 @@ fn multi_file_json_output() {
 
     assert_eq!(files[0]["query"], PASSING_QUERY_PATH);
     assert_eq!(files[0]["bound"], 3);
-    assert_all_outcomes_have_variant(&files[0], "ProvenUpToBound");
+    assert_all_outcomes_have_variant(&files[0], "Proven");
 
     assert_eq!(files[1]["query"], FAILING_QUERY_PATH);
     assert_eq!(files[1]["bound"], 3);
@@ -326,7 +343,7 @@ fn cte_joined_on_shared_column_name_verifies_each_law() {
     let report: serde_json::Value =
         serde_json::from_slice(run.stdout.as_bytes()).expect("stdout should be valid JSON");
     let results = &report["files"][0]["results"];
-    assert!(results[0]["outcome"].get("ProvenUpToBound").is_some(), "unique: {results}");
+    assert!(results[0]["outcome"].get("Proven").is_some(), "unique: {results}");
     assert!(results[1]["outcome"].get("Violated").is_some(), "preserves_sum: {results}");
 }
 
@@ -343,6 +360,18 @@ fn bad_law_column_reports_miette_span_on_line_3() {
 }
 
 #[test]
+fn unknown_law_reports_the_directive_laws() {
+    let stderr = check_error_stderr(SCHEMA_PATH, UNKNOWN_LAW_QUERY_PATH, "unknown law `uniq`");
+    insta::assert_snapshot!("unknown_law_stderr", stderr);
+}
+
+#[test]
+fn law_without_a_law_form_is_rejected() {
+    let stderr = check_error_stderr(SCHEMA_PATH, LAW_WITHOUT_LAW_FORM_QUERY_PATH, "`foreign_key`");
+    insta::assert_snapshot!("law_without_law_form_stderr", stderr);
+}
+
+#[test]
 fn legacy_laws_in_schema_reports_miette_error() {
     let run = run_cli(&["sqlws", "check", "--schema", LEGACY_LAWS_SCHEMA_PATH, PASSING_QUERY_PATH]);
 
@@ -352,6 +381,42 @@ fn legacy_laws_in_schema_reports_miette_error() {
     assert!(run.stderr.contains(LEGACY_LAWS_SCHEMA_PATH));
 
     insta::assert_snapshot!("invalid_schema_legacy_laws_stderr", run.stderr);
+}
+
+#[test]
+fn axiom_of_unknown_kind_is_rejected() {
+    let run = run_cli(&[
+        "sqlws",
+        "check",
+        "--schema",
+        AXIOM_UNKNOWN_KIND_SCHEMA_PATH,
+        PASSING_QUERY_PATH,
+    ]);
+
+    assert_eq!(run.status, ExitStatus::Error);
+    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
+    assert!(run.stderr.contains("unknown variant `uniq`"), "{}", run.stderr);
+    assert!(run.stderr.contains(AXIOM_UNKNOWN_KIND_SCHEMA_PATH));
+
+    insta::assert_snapshot!("axiom_unknown_kind_stderr", run.stderr);
+}
+
+#[test]
+fn axiom_with_unknown_field_is_rejected() {
+    let run = run_cli(&[
+        "sqlws",
+        "check",
+        "--schema",
+        AXIOM_UNKNOWN_FIELD_SCHEMA_PATH,
+        PASSING_QUERY_PATH,
+    ]);
+
+    assert_eq!(run.status, ExitStatus::Error);
+    assert!(run.stdout.is_empty(), "expected empty stdout, got: {}", run.stdout);
+    assert!(run.stderr.contains("unknown field `extra_axiom_key`"), "{}", run.stderr);
+    assert!(run.stderr.contains(AXIOM_UNKNOWN_FIELD_SCHEMA_PATH));
+
+    insta::assert_snapshot!("axiom_unknown_field_stderr", run.stderr);
 }
 
 #[test]
@@ -485,7 +550,7 @@ fn btc_week_query_without_key_json_counterexample_lies_in_filter_range() {
     assert!(run.stderr.is_empty(), "expected empty stderr, got: {}", run.stderr);
     let report: serde_json::Value =
         serde_json::from_str(&run.stdout).expect("stdout should be valid JSON");
-    assert_eq!(outcome_names(&report), ["Violated", "ProvenUpToBound"]);
+    assert_eq!(outcome_names(&report), ["Violated", "Proven"]);
     let [unique_open_time, _] = law_results(&report) else {
         panic!("expected two law results, got: {report}");
     };
@@ -522,7 +587,7 @@ fn date_and_timestamp_columns_with_between_casts_and_range_literal() {
 
     let (status, report) = run_check_json(EVENTS_SCHEMA_PATH, EVENTS_WEEK_QUERY_PATH);
     assert_eq!(status, ExitStatus::Violated);
-    assert_eq!(outcome_names(&report), ["Violated", "ProvenUpToBound"]);
+    assert_eq!(outcome_names(&report), ["Violated", "Proven"]);
     let [unique_event_day, _] = law_results(&report) else {
         panic!("expected two law results, got: {report}");
     };
@@ -540,7 +605,7 @@ fn session_date_order_decides_numeric_date_literals() {
     let (default_status, default_report) =
         run_check_json(EVENTS_SCHEMA_PATH, SESSION_DATE_ORDER_QUERY_PATH);
     assert_eq!(default_status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&default_report), ["ProvenUpToBound"]);
+    assert_eq!(outcome_names(&default_report), ["Proven"]);
 
     let (dmy_status, dmy_report) =
         run_check_json(EVENTS_DMY_SCHEMA_PATH, SESSION_DATE_ORDER_QUERY_PATH);
@@ -557,7 +622,7 @@ fn session_date_order_decides_numeric_date_literals() {
 fn session_time_zone_shifts_date_to_timestamptz_coercion() {
     let (utc_status, utc_report) = run_check_json(EVENTS_SCHEMA_PATH, SESSION_TIME_ZONE_QUERY_PATH);
     assert_eq!(utc_status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&utc_report), ["ProvenUpToBound"]);
+    assert_eq!(outcome_names(&utc_report), ["Proven"]);
 
     let (kolkata_status, kolkata_report) =
         run_check_json(EVENTS_KOLKATA_SCHEMA_PATH, SESSION_TIME_ZONE_QUERY_PATH);
@@ -580,7 +645,7 @@ fn session_named_time_zone_resolves_through_the_bundled_tzdb() {
     let (zone_status, zone_report) =
         run_check_json(EVENTS_SAO_PAULO_SCHEMA_PATH, SESSION_TIME_ZONE_QUERY_PATH);
     assert_eq!(zone_status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&zone_report), ["ProvenUpToBound"]);
+    assert_eq!(outcome_names(&zone_report), ["Proven"]);
 }
 
 #[test]
@@ -641,7 +706,7 @@ fn inverted_tstzrange_bounds_report_span_on_range() {
 fn named_time_zone_literal_resolves_through_the_bundled_tzdb() {
     let (status, report) = run_check_json(TEMPORAL_SCHEMA_PATH, NAMED_ZONE_LITERAL_QUERY_PATH);
     assert_eq!(status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&report), ["ProvenUpToBound"]);
+    assert_eq!(outcome_names(&report), ["Proven"]);
 }
 
 #[test]
@@ -685,13 +750,14 @@ fn join_using_passing_proves_grouped_laws() {
 
     let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_PASSING_QUERY_PATH);
     assert_eq!(status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound"]);
+    assert_eq!(outcome_names(&report), ["Proven", "Proven"]);
 }
 
 fn assert_has_duplicate_payment_rows(law_result: &serde_json::Value) {
-    let bag_payment_rows = law_result["outcome"]["Violated"]["inputs"]["public.payments"]["rows"]
-        .as_array()
-        .expect("payments input rows should be a JSON array");
+    let bag_payment_rows =
+        law_result["outcome"]["Violated"]["counterexample"]["inputs"]["public.payments"]["rows"]
+            .as_array()
+            .expect("payments input rows should be a JSON array");
     let distinct_payment_rows: BTreeSet<String> =
         bag_payment_rows.iter().map(serde_json::Value::to_string).collect();
     assert!(
@@ -764,7 +830,7 @@ fn assert_anti_join_counterexample(law_result: &serde_json::Value) {
 fn join_using_anti_join_keeps_left_key_non_null_when_right_is_null() {
     let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_ANTI_JOIN_QUERY_PATH);
     assert_eq!(status, ExitStatus::Violated);
-    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound", "Violated"]);
+    assert_eq!(outcome_names(&report), ["Proven", "Proven", "Violated"]);
     let [_, _, not_null_right] = law_results(&report) else {
         panic!("expected three law results, got: {report}");
     };
@@ -776,10 +842,7 @@ fn join_using_anti_join_keeps_left_key_non_null_when_right_is_null() {
 fn join_using_alias_exposes_merged_columns_via_qualified_wildcard_and_ref() {
     let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_ALIAS_QUERY_PATH);
     assert_eq!(status, ExitStatus::Violated);
-    assert_eq!(
-        outcome_names(&report),
-        ["ProvenUpToBound", "ProvenUpToBound", "ProvenUpToBound", "Violated"],
-    );
+    assert_eq!(outcome_names(&report), ["Proven", "Proven", "Proven", "Violated"]);
     let [_, _, _, not_null_right] = law_results(&report) else {
         panic!("expected four law results, got: {report}");
     };
@@ -798,7 +861,7 @@ fn join_using_nullable_key_contrasts_left_and_inner_join_with_select_star() {
     let (left_status, left_report) =
         run_check_json(JOIN_USING_SCHEMA_PATH, JOIN_USING_NULLABLE_KEY_QUERY_PATH);
     assert_eq!(left_status, ExitStatus::Violated);
-    assert_eq!(outcome_names(&left_report), ["ProvenUpToBound", "ProvenUpToBound", "Violated"]);
+    assert_eq!(outcome_names(&left_report), ["Proven", "Proven", "Violated"]);
     let [_, _, not_null_tracking] = law_results(&left_report) else {
         panic!("expected three law results, got: {left_report}");
     };
@@ -825,10 +888,7 @@ fn join_using_nullable_key_contrasts_left_and_inner_join_with_select_star() {
     let (inner_status, inner_report) =
         run_check_json(JOIN_USING_SCHEMA_PATH, JOIN_USING_NULLABLE_INNER_QUERY_PATH);
     assert_eq!(inner_status, ExitStatus::Pass);
-    assert_eq!(
-        outcome_names(&inner_report),
-        ["ProvenUpToBound", "ProvenUpToBound", "ProvenUpToBound"],
-    );
+    assert_eq!(outcome_names(&inner_report), ["Proven", "Proven", "Proven"]);
 }
 
 #[test]
@@ -937,7 +997,7 @@ fn numeric_sum_over_empty_orders_is_null_despite_not_null_amount() {
     let [not_null_total] = law_results(&report) else {
         panic!("expected one law result, got: {report}");
     };
-    let counterexample = &not_null_total["outcome"]["Violated"];
+    let counterexample = &not_null_total["outcome"]["Violated"]["counterexample"];
     assert_eq!(counterexample["inputs"]["public.orders"]["rows"], serde_json::json!([]));
     assert_eq!(counterexample["output"]["rows"], serde_json::json!([{"cells": ["Null"]}]));
 }
@@ -946,7 +1006,7 @@ fn numeric_sum_over_empty_orders_is_null_despite_not_null_amount() {
 fn numeric_nan_quantity_breaks_a_filter_that_holds_for_int() {
     let (int_status, int_report) = run_check_json(INT_STOCK_SCHEMA_PATH, NAN_QUANTITY_QUERY_PATH);
     assert_eq!(int_status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&int_report), ["ProvenUpToBound"]);
+    assert_eq!(outcome_names(&int_report), ["Proven"]);
 
     // PostgreSQL: NaN + 1 is NaN and NaN > NaN is false, so the filter drops a NaN quantity.
     let (status, report) = run_check_json(NUMERIC_STOCK_SCHEMA_PATH, NAN_QUANTITY_QUERY_PATH);
@@ -967,7 +1027,7 @@ fn numeric_value_equality_and_int_promotion_verify_cleanly() {
     let (status, report) = run_check_json(NUMERIC_SCHEMA_PATH, EXACT_EQUALITY_QUERY_PATH);
 
     assert_eq!(status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "ProvenUpToBound"]);
+    assert_eq!(outcome_names(&report), ["Proven", "Proven"]);
 }
 
 #[test]
@@ -976,7 +1036,7 @@ fn unconstrained_numeric_rejects_non_decimal_models() {
     let (third_status, third_report) =
         run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, ONE_THIRD_QUERY_PATH);
     assert_eq!(third_status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&third_report), ["ProvenUpToBound"]);
+    assert_eq!(outcome_names(&third_report), ["Proven"]);
 
     let (half_status, half_report) =
         run_check_json(UNCONSTRAINED_NUMERIC_SCHEMA_PATH, ONE_HALF_QUERY_PATH);

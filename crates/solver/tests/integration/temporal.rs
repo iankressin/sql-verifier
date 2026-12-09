@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 
 use sqlws_ir::{
-    AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, Counterexample, Date, Law,
+    AggOp, BinaryOp, Catalog, CellValue, CivilDate, CivilTime, Counterexample, Date,
     RelationalExpression, ScalarExpression, SqlType, TableInstance, TableName, Timestamp,
 };
+use sqlws_laws::Call;
 
 use crate::support::assert::{assert_proven, expect_violated_oracle_ok};
 use crate::support::dsl::{
@@ -134,7 +135,7 @@ fn days_catalog() -> Catalog {
     )])
 }
 
-fn sum_law() -> Law {
+fn sum_law() -> Call {
     preserves_sum_law("days", "id", "id")
 }
 

@@ -1,16 +1,22 @@
-use proptest::collection::vec;
 use proptest::option::of;
 use proptest::prelude::{BoxedStrategy, Just, Strategy, any};
 use proptest::prop_oneof;
-use proptest::sample::select;
+use proptest::sample::subsequence;
 use sqlws_ir::{
-    Axiom, Catalog, ColumnDef, ColumnName, Law, NumericTypmod, OutputSchema, SqlType, TableName,
-    TableSchema,
+    Catalog, ColumnDef, ColumnName, LawName, NumericTypmod, RelationalExpression, SqlType,
+    TableName, TableSchema,
+};
+use sqlws_laws::{
+    Call, Form, Forms, Param, Relation, Site, Value, as_axiom, bind, candidates, forms, names,
+    params,
 };
 
-use super::{dedup_ordered, single_and_pair_subsets, weighted_union};
+use super::dedup_ordered;
+use crate::support::host::CatalogHost;
 
 const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;
+const MAX_DRAWN_LAWS: usize = 2;
+const MAX_DRAWN_AXIOMS: usize = 3;
 
 #[derive(Clone, Debug)]
 pub(super) struct JoinSetup {
@@ -107,143 +113,95 @@ pub(super) fn join_setup_strategy() -> BoxedStrategy<JoinSetup> {
     prop_oneof![3 => two_table, 1 => self_join].boxed()
 }
 
-pub(super) fn axioms_strategy(catalog: &Catalog) -> BoxedStrategy<Vec<Axiom>> {
-    let not_nulls = not_null_axiom_candidates(catalog);
-    let (unique_singles, unique_pairs) = unique_axiom_candidates(catalog);
-    let fks = foreign_key_axiom_candidates(catalog);
-    let mut arms = vec![
-        (2, select(not_nulls).boxed()),
-        (2, select(unique_singles).boxed()),
-        (2, select(unique_pairs).boxed()),
-    ];
-    if !fks.is_empty() {
-        arms.push((2, select(fks).boxed()));
+pub(super) fn axiom_draw_strategy(catalog: &Catalog) -> BoxedStrategy<Vec<Call>> {
+    let offered = axiom_candidates(catalog);
+    let most = offered.len().min(MAX_DRAWN_AXIOMS);
+    subsequence(offered, 0..=most).boxed()
+}
+
+pub(super) fn law_draw_strategy(
+    catalog: &Catalog,
+    plan: &RelationalExpression,
+) -> BoxedStrategy<Vec<Call>> {
+    let offered = law_candidates(catalog, plan);
+    let most = offered.len().min(MAX_DRAWN_LAWS);
+    subsequence(offered, 1..=most).boxed()
+}
+
+pub(crate) fn law_candidates(catalog: &Catalog, plan: &RelationalExpression) -> Vec<Call> {
+    let host = CatalogHost { catalog };
+    let query = Relation::from_plan(catalog, plan.clone()).unwrap_or_else(|err| {
+        panic!("the fuzz plan must lower to a relation: {err:?}\nplan: {plan:#?}\ncatalog: {catalog:#?}")
+    });
+    let site = Site { subject: &query, host: &host, form: Form::Law };
+    site_candidates(catalog, &site, Call::clone)
+}
+
+pub(crate) fn axiom_candidates(catalog: &Catalog) -> Vec<Call> {
+    let host = CatalogHost { catalog };
+    let mut calls = Vec::new();
+    for table in catalog.tables.keys() {
+        let subject = Relation::from_table(catalog, table).unwrap_or_else(|err| {
+            panic!("`{table}` must be a relation: {err:?}\ncatalog: {catalog:#?}")
+        });
+        let site = Site { subject: &subject, host: &host, form: Form::Axiom };
+        calls.extend(site_candidates(catalog, &site, |call| on_table(call, table)));
     }
-    vec(weighted_union(arms), 0..=3).prop_map(dedup_ordered).boxed()
+    calls
 }
 
-fn not_null_axiom_candidates(catalog: &Catalog) -> Vec<Axiom> {
-    let mut out = Vec::new();
-    for (table_name, table) in &catalog.tables {
-        for col in &table.columns {
-            out.push(Axiom::NotNull { table: table_name.clone(), column: col.name.clone() });
-        }
+fn on_table(call: &Call, table: &TableName) -> Call {
+    as_axiom(call, table)
+        .unwrap_or_else(|err| panic!("{call:?} must turn into an axiom on {table}: {err:?}"))
+}
+
+fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> Call) -> Vec<Call> {
+    let mut calls = Vec::new();
+    for law in names().into_iter().filter(|law| law_forms(law).has(site.form)) {
+        let offered = candidates(&law, site)
+            .unwrap_or_else(|err| panic!("`{law}` offers candidates: {err:?}"));
+        let flagged: Vec<Call> = offered.iter().flat_map(|call| flag_copies(&law, call)).collect();
+        calls.extend(offered.iter().chain(&flagged).map(&place));
     }
-    out
-}
-
-fn unique_axiom_candidates(catalog: &Catalog) -> (Vec<Axiom>, Vec<Axiom>) {
-    let mut singles = Vec::new();
-    let mut pairs = Vec::new();
-    for (table_name, table) in &catalog.tables {
-        let col_names: Vec<ColumnName> = table.columns.iter().map(|col| col.name.clone()).collect();
-        let (single_cols, pair_cols) = single_and_pair_subsets(&col_names, |_, _| true);
-        push_unique_axioms(table_name, single_cols, &mut singles);
-        push_unique_axioms(table_name, pair_cols, &mut pairs);
+    let calls = dedup_ordered(calls);
+    for call in &calls {
+        assert_binds(catalog, site, call);
     }
-    (singles, pairs)
+    calls
 }
 
-fn push_unique_axioms(table_name: &TableName, subsets: Vec<Vec<ColumnName>>, out: &mut Vec<Axiom>) {
-    for columns in subsets {
-        for nulls_distinct in [false, true] {
-            out.push(Axiom::Unique {
-                table: table_name.clone(),
-                columns: columns.clone(),
-                nulls_distinct,
-            });
-        }
-    }
-}
-
-fn foreign_key_axiom_candidates(catalog: &Catalog) -> Vec<Axiom> {
-    let t0_name = TableName::public("t0");
-    let t1_name = TableName::public("t1");
-    let (Some(parent), Some(child)) = (catalog.table(&t0_name), catalog.table(&t1_name)) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for child_col in &child.columns {
-        for parent_col in &parent.columns {
-            if child_col.ty == parent_col.ty {
-                out.push(Axiom::ForeignKey {
-                    child_table: t1_name.clone(),
-                    child_column: child_col.name.clone(),
-                    parent_table: t0_name.clone(),
-                    parent_column: parent_col.name.clone(),
-                });
-            }
-        }
-    }
-    out
-}
-
-pub(super) fn laws_strategy(catalog: &Catalog, output: &OutputSchema) -> BoxedStrategy<Vec<Law>> {
-    let preserves_sums = preserves_sum_law_candidates(catalog, output);
-    let mut arms = vec![(2, unique_law_strategy(output)), (2, not_null_law_strategy(output))];
-    if !preserves_sums.is_empty() {
-        arms.push((2, select(preserves_sums).boxed()));
-    }
-    vec(weighted_union(arms), 1..=2).prop_map(dedup_ordered).boxed()
-}
-
-fn unique_law_strategy(output: &OutputSchema) -> BoxedStrategy<Law> {
-    let col_names: Vec<ColumnName> = output.columns.iter().map(|col| col.name.clone()).collect();
-    let (single_cols, pair_cols) = single_and_pair_subsets(&col_names, |_, _| true);
-    let singles = expand_unique_laws(single_cols);
-    let pairs = expand_unique_laws(pair_cols);
-    let mut arms = vec![(1, select(singles).boxed())];
-    if !pairs.is_empty() {
-        arms.push((1, select(pairs).boxed()));
-    }
-    weighted_union(arms)
-}
-
-fn expand_unique_laws(subsets: Vec<Vec<ColumnName>>) -> Vec<Law> {
-    let mut out = Vec::with_capacity(subsets.len() * 2);
-    for columns in subsets {
-        for nulls_distinct in [false, true] {
-            out.push(Law::Unique { columns: columns.clone(), nulls_distinct });
-        }
-    }
-    out
-}
-
-fn not_null_law_strategy(output: &OutputSchema) -> BoxedStrategy<Law> {
-    let candidates: Vec<Law> =
-        output.columns.iter().map(|col| Law::NotNull { column: col.name.clone() }).collect();
-    select(candidates).boxed()
-}
-
-const fn is_summable(ty: SqlType) -> bool {
-    match ty {
-        SqlType::Int | SqlType::Numeric => true,
-        SqlType::Bool
-        | SqlType::Text
-        | SqlType::Date
-        | SqlType::Timestamp
-        | SqlType::TimestampTz
-        | SqlType::Opaque => false,
+fn assert_binds(catalog: &Catalog, site: &Site<'_>, call: &Call) {
+    if let Err(err) = bind(call, site) {
+        panic!(
+            "the registry offers {call:?} in {} form, which does not bind: {err:?}\nsubject: {:#?}\ncatalog: {catalog:#?}",
+            site.form,
+            site.subject.plan(),
+        );
     }
 }
 
-fn preserves_sum_law_candidates(catalog: &Catalog, output: &OutputSchema) -> Vec<Law> {
-    let output_summable_cols: Vec<&ColumnName> =
-        output.columns.iter().filter(|col| is_summable(col.ty)).map(|col| &col.name).collect();
-    let mut out = Vec::new();
-    for (table_name, table) in &catalog.tables {
-        for input_col in &table.columns {
-            if !is_summable(input_col.ty) {
-                continue;
-            }
-            for &output_col in &output_summable_cols {
-                out.push(Law::PreservesSum {
-                    input_table: table_name.clone(),
-                    input_column: input_col.name.clone(),
-                    output_column: output_col.clone(),
-                });
-            }
-        }
+fn law_forms(law: &LawName) -> Forms {
+    forms(law).unwrap_or_else(|err| panic!("`{law}` has forms: {err:?}"))
+}
+
+fn flag_copies(law: &LawName, call: &Call) -> Vec<Call> {
+    let law_params = params(law).unwrap_or_else(|err| panic!("`{law}` has params: {err:?}"));
+    law_params
+        .options
+        .iter()
+        .filter_map(flag_field)
+        .map(|field| call.clone().with(field, Value::Flag(true)))
+        .collect()
+}
+
+const fn flag_field(param: &Param) -> Option<&'static str> {
+    match *param {
+        Param::Flag(field) => Some(field),
+        Param::Table { .. }
+        | Param::TableColumn { .. }
+        | Param::Column(_)
+        | Param::Columns(_)
+        | Param::KeyMap(_)
+        | Param::Arrow(..) => None,
     }
-    out
 }

@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlws_ir::{
-    AggOp, AggregateExpression, Axiom, BinaryOp, Catalog, CivilDate, CivilTime, ColumnDef,
-    ColumnName, ColumnRef, Date, Decimal, IrError, JoinKind, Law, Literal, Numeric, NumericTypmod,
-    OutputColumn, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
+    AggOp, AggregateExpression, BinaryOp, Catalog, CivilDate, CivilTime, Claim, ClaimLabel,
+    ColumnDef, ColumnName, ColumnRef, Date, Decimal, IrError, JoinKind, LawName, Literal, Numeric,
+    NumericTypmod, OutputColumn, OutputSchema, ProjectionItem, RelationName, RelationalExpression,
     ScalarExpression, SqlType, TableName, TableQualifier, TableSchema, Timestamp, TypeContext,
-    UnaryOp, VerificationBound, VerificationSpec, validate_axiom, validate_catalog, validate_law,
-    validate_plan, validate_spec,
+    UnaryOp, VerificationBound, VerificationSpec, validate_catalog, validate_plan, validate_spec,
 };
 
 fn col_def(name: &str, ty: SqlType, nullable: bool) -> ColumnDef {
@@ -403,160 +402,32 @@ fn is_null_and_is_not_null_always_yield_non_nullable_bool() {
     );
 }
 
-#[test]
-fn validate_spec_rejects_foreign_key_mismatch() {
-    let catalog = sample_catalog();
-    let output = OutputSchema::from_columns(vec![out_col(None, "amount", SqlType::Int, false)]);
-
-    let fk_mismatch = VerificationSpec {
-        catalog,
-        axioms: vec![Axiom::ForeignKey {
-            child_table: TableName::public("orders"),
-            child_column: ColumnName::new("customer_id"),
-            parent_table: TableName::public("customers"),
-            parent_column: ColumnName::new("name"),
-        }],
-        laws: vec![],
-        max_bound: bound(3),
-    };
-    assert_eq!(
-        validate_spec(&fk_mismatch, &output),
-        Err(IrError::ForeignKeyTypeMismatch { child: SqlType::Int, parent: SqlType::Text })
-    );
+fn claim_without_probes(text: &str) -> Claim {
+    let law = LawName::new(text.split('(').next().unwrap_or(text));
+    Claim {
+        label: ClaimLabel { law, text: text.to_owned(), part_of: None, on: None },
+        probes: vec![],
+    }
 }
 
 #[test]
-fn validate_spec_rejects_preserves_sum_on_text_columns() {
-    let catalog = sample_catalog();
-    let output = OutputSchema::from_columns(vec![
-        out_col(None, "total", SqlType::Int, true),
-        out_col(None, "label", SqlType::Text, false),
-    ]);
-
-    let text_input = VerificationSpec {
-        catalog: catalog.clone(),
-        axioms: vec![],
-        laws: vec![Law::PreservesSum {
-            input_table: TableName::public("orders"),
-            input_column: ColumnName::new("note"),
-            output_column: ColumnName::new("total"),
-        }],
+fn validate_spec_reports_the_first_bad_claim() {
+    let spec = VerificationSpec {
+        catalog: sample_catalog(),
+        axioms: vec![claim_without_probes("unique(public.orders.id)")],
+        laws: vec![claim_without_probes("not_null(total)")],
         max_bound: bound(2),
     };
     assert_eq!(
-        validate_spec(&text_input, &output),
-        Err(IrError::TypeMismatch {
-            expected: SqlType::Int,
-            actual: SqlType::Text,
-            context: TypeContext::PreservesSumInputColumn,
-        })
+        validate_spec(&spec),
+        Err(IrError::ClaimWithoutProbes { claim: "unique(public.orders.id)".to_owned() })
     );
 
-    let text_output = VerificationSpec {
-        catalog,
-        axioms: vec![],
-        laws: vec![Law::PreservesSum {
-            input_table: TableName::public("orders"),
-            input_column: ColumnName::new("amount"),
-            output_column: ColumnName::new("label"),
-        }],
-        max_bound: bound(2),
-    };
+    let laws_only = VerificationSpec { axioms: vec![], ..spec };
     assert_eq!(
-        validate_spec(&text_output, &output),
-        Err(IrError::TypeMismatch {
-            expected: SqlType::Int,
-            actual: SqlType::Text,
-            context: TypeContext::PreservesSumOutputColumn,
-        })
+        validate_spec(&laws_only),
+        Err(IrError::ClaimWithoutProbes { claim: "not_null(total)".to_owned() })
     );
-}
-
-#[test]
-fn validate_spec_rejects_empty_unique_missing_and_ambiguous_laws() {
-    let catalog = sample_catalog();
-    let output = OutputSchema::from_columns(vec![
-        out_col(Some("orders"), "id", SqlType::Int, false),
-        out_col(Some("customers"), "id", SqlType::Int, false),
-    ]);
-
-    let empty_unique = VerificationSpec {
-        catalog: catalog.clone(),
-        axioms: vec![],
-        laws: vec![Law::Unique { columns: vec![], nulls_distinct: false }],
-        max_bound: bound(2),
-    };
-    assert_eq!(validate_spec(&empty_unique, &output), Err(IrError::EmptyUniqueColumns));
-
-    let missing_not_null = VerificationSpec {
-        catalog: catalog.clone(),
-        axioms: vec![],
-        laws: vec![Law::NotNull { column: ColumnName::new("missing") }],
-        max_bound: bound(2),
-    };
-    assert_eq!(
-        validate_spec(&missing_not_null, &output),
-        Err(IrError::UnknownColumn(ColumnRef::unqualified(ColumnName::new("missing"))))
-    );
-
-    let ambiguous_not_null = VerificationSpec {
-        catalog,
-        axioms: vec![],
-        laws: vec![Law::NotNull { column: ColumnName::new("id") }],
-        max_bound: bound(2),
-    };
-    assert_eq!(
-        validate_spec(&ambiguous_not_null, &output),
-        Err(IrError::AmbiguousColumn(ColumnName::new("id")))
-    );
-}
-
-#[test]
-fn validate_spec_accepts_valid_spec_and_empty_catalog() {
-    let catalog = sample_catalog();
-    let output = OutputSchema::from_columns(vec![
-        out_col(None, "customer_id", SqlType::Int, false),
-        out_col(None, "total_amount", SqlType::Int, true),
-    ]);
-    let valid = VerificationSpec {
-        catalog,
-        axioms: vec![
-            Axiom::Unique {
-                table: TableName::public("customers"),
-                columns: vec![ColumnName::new("id")],
-                nulls_distinct: false,
-            },
-            Axiom::NotNull {
-                table: TableName::public("orders"),
-                column: ColumnName::new("amount"),
-            },
-            Axiom::ForeignKey {
-                child_table: TableName::public("orders"),
-                child_column: ColumnName::new("customer_id"),
-                parent_table: TableName::public("customers"),
-                parent_column: ColumnName::new("id"),
-            },
-        ],
-        laws: vec![
-            Law::Unique { columns: vec![ColumnName::new("customer_id")], nulls_distinct: false },
-            Law::NotNull { column: ColumnName::new("customer_id") },
-            Law::PreservesSum {
-                input_table: TableName::public("orders"),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total_amount"),
-            },
-        ],
-        max_bound: bound(4),
-    };
-    assert_eq!(validate_spec(&valid, &output), Ok(()));
-
-    let empty = VerificationSpec {
-        catalog: Catalog::default(),
-        axioms: vec![],
-        laws: vec![],
-        max_bound: VerificationBound::MIN,
-    };
-    assert_eq!(validate_spec(&empty, &OutputSchema::default()), Ok(()));
 }
 
 #[test]
@@ -730,14 +601,11 @@ fn duplicate_columns_in_catalog_table_and_unknown_table_rejected() {
     );
 
     let spec = VerificationSpec { catalog, axioms: vec![], laws: vec![], max_bound: bound(2) };
-    assert_eq!(
-        validate_spec(&spec, &OutputSchema::default()),
-        Err(IrError::DuplicateColumnName(ColumnName::new("id")))
-    );
+    assert_eq!(validate_spec(&spec), Err(IrError::DuplicateColumnName(ColumnName::new("id"))));
 }
 
 #[test]
-fn equality_type_mismatch_and_duplicate_axiom_unique_columns_rejected() {
+fn equality_type_mismatch_rejected() {
     let catalog = sample_catalog();
     let bad_eq = RelationalExpression::Filter {
         input: Box::new(scan("orders", None)),
@@ -751,25 +619,10 @@ fn equality_type_mismatch_and_duplicate_axiom_unique_columns_rejected() {
             context: TypeContext::EqualityComparison,
         })
     );
-
-    let dup_axiom = VerificationSpec {
-        catalog,
-        axioms: vec![Axiom::Unique {
-            table: TableName::public("orders"),
-            columns: vec![ColumnName::new("id"), ColumnName::new("id")],
-            nulls_distinct: false,
-        }],
-        laws: vec![],
-        max_bound: bound(2),
-    };
-    assert_eq!(
-        validate_spec(&dup_axiom, &OutputSchema::default()),
-        Err(IrError::DuplicateColumnName(ColumnName::new("id")))
-    );
 }
 
 #[test]
-fn validate_catalog_axiom_and_law_work_independently() {
+fn validate_catalog_rejects_duplicate_table_columns() {
     let catalog = sample_catalog();
     assert_eq!(validate_catalog(&catalog), Ok(()));
 
@@ -783,32 +636,6 @@ fn validate_catalog_axiom_and_law_work_independently() {
     assert_eq!(
         validate_catalog(&Catalog { tables: bad_tables }),
         Err(IrError::DuplicateColumnName(ColumnName::new("x")))
-    );
-
-    let valid_axiom =
-        Axiom::NotNull { table: TableName::public("orders"), column: ColumnName::new("amount") };
-    assert_eq!(validate_axiom(&catalog, &valid_axiom), Ok(()));
-    let unknown_table_axiom =
-        Axiom::NotNull { table: TableName::public("ghost"), column: ColumnName::new("id") };
-    assert_eq!(
-        validate_axiom(&catalog, &unknown_table_axiom),
-        Err(IrError::UnknownTable(TableName::public("ghost").qualifier()))
-    );
-
-    let output = OutputSchema::from_columns(vec![out_col(None, "total", SqlType::Int, true)]);
-    let valid_law = Law::PreservesSum {
-        input_table: TableName::public("orders"),
-        input_column: ColumnName::new("amount"),
-        output_column: ColumnName::new("total"),
-    };
-    assert_eq!(validate_law(&catalog, &output, &valid_law), Ok(()));
-    let dup_law = Law::Unique {
-        columns: vec![ColumnName::new("total"), ColumnName::new("total")],
-        nulls_distinct: false,
-    };
-    assert_eq!(
-        validate_law(&catalog, &output, &dup_law),
-        Err(IrError::DuplicateColumnName(ColumnName::new("total")))
     );
 }
 
@@ -890,7 +717,7 @@ fn cross_schema_same_name_join_allows_schema_qualified_and_rejects_ambiguous_bar
 }
 
 #[test]
-fn cross_schema_alias_conflict_and_foreign_key_validation() {
+fn cross_schema_alias_conflict_rejected() {
     let s1_orders = TableName::qualified("s1", "orders");
     let s2_orders = TableName::qualified("s2", "orders");
     let catalog = Catalog {
@@ -913,14 +740,6 @@ fn cross_schema_alias_conflict_and_foreign_key_validation() {
         validate_plan(&catalog, &alias_conflict),
         Err(IrError::DuplicateTableScope(s2_orders.qualifier()))
     );
-
-    let cross_schema_fk = Axiom::ForeignKey {
-        child_table: s1_orders,
-        child_column: ColumnName::new("id"),
-        parent_table: s2_orders,
-        parent_column: ColumnName::new("id"),
-    };
-    assert_eq!(validate_axiom(&catalog, &cross_schema_fk), Ok(()));
 }
 
 #[test]
@@ -1203,34 +1022,9 @@ fn numeric_catalog() -> Catalog {
 }
 
 #[test]
-fn numeric_catalog_typmod_and_foreign_key_validation() {
+fn numeric_catalog_typmod_validation() {
     let catalog = numeric_catalog();
     assert!(validate_catalog(&catalog).is_ok());
-
-    assert!(
-        validate_axiom(
-            &catalog,
-            &Axiom::ForeignKey {
-                child_table: TableName::public("ledger"),
-                child_column: ColumnName::new("amount"),
-                parent_table: TableName::public("ref_ledger"),
-                parent_column: ColumnName::new("amount"),
-            },
-        )
-        .is_ok()
-    );
-    assert_eq!(
-        validate_axiom(
-            &catalog,
-            &Axiom::ForeignKey {
-                child_table: TableName::public("ledger"),
-                child_column: ColumnName::new("id"),
-                parent_table: TableName::public("ref_ledger"),
-                parent_column: ColumnName::new("amount"),
-            },
-        ),
-        Err(IrError::ForeignKeyTypeMismatch { child: SqlType::Int, parent: SqlType::Numeric })
-    );
 
     let typmod_10_2 = NumericTypmod::new(10, 2).expect("valid typmod");
     let bad_catalog = Catalog {
@@ -1328,7 +1122,7 @@ fn numeric_rejects_mismatched_arithmetic_and_non_bool_predicate() {
 }
 
 #[test]
-fn numeric_sum_and_preserves_sum_validation() {
+fn numeric_sum_validation() {
     let catalog = numeric_catalog();
     let sum_plan = RelationalExpression::Aggregate {
         input: Box::new(scan("ledger", None)),
@@ -1340,30 +1134,6 @@ fn numeric_sum_and_preserves_sum_validation() {
     };
     let sum_output = validate_plan(&catalog, &sum_plan).expect("valid numeric sum");
     assert_eq!(sum_output.columns, vec![out_col(None, "total", SqlType::Numeric, true)]);
-    assert!(
-        validate_law(
-            &catalog,
-            &sum_output,
-            &Law::PreservesSum {
-                input_table: TableName::public("ledger"),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total"),
-            },
-        )
-        .is_ok()
-    );
-    assert!(
-        validate_law(
-            &catalog,
-            &sum_output,
-            &Law::PreservesSum {
-                input_table: TableName::public("ledger"),
-                input_column: ColumnName::new("id"),
-                output_column: ColumnName::new("total"),
-            },
-        )
-        .is_ok()
-    );
 }
 
 #[test]

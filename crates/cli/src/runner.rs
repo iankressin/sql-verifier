@@ -7,11 +7,12 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use sqlws_frontend::{FrontendError, PreparedQuery, SchemaSpec};
-use sqlws_ir::VerificationBound;
+use sqlws_ir::{Catalog, Claim, ClaimResult, Outcome, VerificationBound};
 use sqlws_solver::SolverError;
 
 use crate::CheckArgs;
-use crate::render::{FileReport, Report};
+use crate::render::{FileReport, Report, ReportedResult};
+use crate::violation::{ViolationError, violation};
 
 #[derive(Debug)]
 pub(crate) struct SourceFile {
@@ -39,6 +40,7 @@ pub(crate) enum CliError {
     ReadSource { kind: SourceKind, path: String, source: io::Error },
     Frontend { error: Box<FrontendError>, source: SourceFile },
     Solver { query: String, source: SolverError },
+    Violation { query: String, source: ViolationError },
     WriteOutput(io::Error),
 }
 
@@ -127,7 +129,29 @@ fn verify_query(PreparedFile { query, prepared }: PreparedFile) -> Result<FileRe
         Ok(results) => results,
         Err(source) => return Err(CliError::Solver { query, source }),
     };
-    Ok(FileReport { query, bound: prepared.spec.max_bound, results })
+    let spec = &prepared.spec;
+    let reported = spec
+        .laws
+        .iter()
+        .zip(results)
+        .map(|(claim, result)| report_result(&spec.catalog, claim, result))
+        .collect::<Result<Vec<_>, _>>();
+    match reported {
+        Ok(results) => Ok(FileReport { query, bound: spec.max_bound, results }),
+        Err(source) => Err(CliError::Violation { query, source }),
+    }
+}
+
+fn report_result(
+    catalog: &Catalog,
+    claim: &Claim,
+    result: ClaimResult,
+) -> Result<ReportedResult, ViolationError> {
+    let violation = match &result.outcome {
+        Outcome::Proven { .. } => None,
+        Outcome::Violated { witness, .. } => Some(violation(catalog, claim, witness)?),
+    };
+    Ok(ReportedResult { label: result.label, outcome: result.outcome, violation })
 }
 
 fn display_path(path: &Path, is_windows: bool) -> String {
@@ -137,20 +161,32 @@ fn display_path(path: &Path, is_windows: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    use sqlws_ir::VerificationOutcome;
+    use sqlws_ir::{
+        ClaimResult, Counterexample, Outcome, Row, TableInstance, VerificationBound, Witness,
+    };
 
     use super::{
-        CliError, SourceKind, check, display_path, prepare_query, read_source, verify_with_workers,
+        CliError, SourceKind, check, display_path, prepare_query, read_source, report_result,
+        verify_with_workers,
     };
+    use crate::render::ReportedResult;
+    use crate::violation::ViolationError;
     use crate::{CheckArgs, ExitStatus, OutputFormat};
 
-    fn outcome_status(outcome: &VerificationOutcome) -> ExitStatus {
-        match outcome {
-            VerificationOutcome::ProvenUpToBound { .. } => ExitStatus::Pass,
-            VerificationOutcome::Violated(_) => ExitStatus::Violated,
+    fn outcome_status(result: &ReportedResult) -> ExitStatus {
+        match result.outcome {
+            Outcome::Proven { .. } => ExitStatus::Pass,
+            Outcome::Violated { .. } => ExitStatus::Violated,
         }
+    }
+
+    fn violated(probe: usize) -> Outcome {
+        let counterexample =
+            Counterexample { inputs: BTreeMap::new(), output: TableInstance::default() };
+        Outcome::Violated { counterexample, witness: Witness { probe, row: Row::default() } }
     }
 
     #[test]
@@ -238,17 +274,43 @@ mod tests {
         assert_eq!(files[0].bound.get(), 3);
         assert_eq!(files[1].bound.get(), 3);
         assert_eq!(files[2].bound.get(), 4);
+        let statuses =
+            |index: usize| files[index].results.iter().map(outcome_status).collect::<Vec<_>>();
+        assert_eq!(statuses(0), vec![ExitStatus::Violated, ExitStatus::Violated]);
+        assert_eq!(statuses(1), vec![ExitStatus::Pass, ExitStatus::Pass]);
+        assert_eq!(statuses(2), vec![ExitStatus::Pass, ExitStatus::Pass]);
+        for result in files.iter().flat_map(|file| &file.results) {
+            let violated = outcome_status(result) == ExitStatus::Violated;
+            assert_eq!(result.violation.is_some(), violated, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn report_result_describes_violations_only() {
+        let schema = sqlws_frontend::parse_schema_toml(
+            "[[tables]]\nname = \"t\"\ncolumns = [{ name = \"a\", type = \"int\", nullable = true }]\n",
+        )
+        .expect("schema should parse");
+        let prepared =
+            sqlws_frontend::prepare_query("-- @law not_null(a)\nSELECT a FROM t", &schema, None)
+                .expect("query should prepare");
+        let (catalog, [claim]) = (&prepared.spec.catalog, prepared.spec.laws.as_slice()) else {
+            panic!("expected one law claim, got: {:?}", prepared.spec.laws);
+        };
+        let result = |outcome| ClaimResult { label: claim.label.clone(), outcome };
+
+        let proven = Outcome::Proven { bound: VerificationBound::MIN, uses: Vec::new() };
+        let reported = report_result(catalog, claim, result(proven.clone())).unwrap();
         assert_eq!(
-            files[0].results.iter().map(|law| outcome_status(&law.outcome)).collect::<Vec<_>>(),
-            vec![ExitStatus::Violated, ExitStatus::Violated],
+            reported,
+            ReportedResult { label: claim.label.clone(), outcome: proven, violation: None }
         );
-        assert_eq!(
-            files[1].results.iter().map(|law| outcome_status(&law.outcome)).collect::<Vec<_>>(),
-            vec![ExitStatus::Pass, ExitStatus::Pass],
-        );
-        assert_eq!(
-            files[2].results.iter().map(|law| outcome_status(&law.outcome)).collect::<Vec<_>>(),
-            vec![ExitStatus::Pass, ExitStatus::Pass],
-        );
+
+        let reported = report_result(catalog, claim, result(violated(0))).unwrap();
+        assert_eq!(reported.violation.as_deref(), Some("a is NULL"));
+        assert_eq!(reported.outcome, violated(0));
+
+        let error = report_result(catalog, claim, result(violated(1))).unwrap_err();
+        assert_eq!(error, ViolationError::MissingProbe { probe: 1 });
     }
 }

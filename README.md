@@ -28,6 +28,7 @@ sqlws check --schema schema.toml order_revenue.sql
 ```text
 ==> order_revenue.sql (bound: 3)
 FAIL  preserves_sum(public.orders.amount -> total_amount)  [counterexample found: 4 input rows]
+  Violation: SUM(total_amount) = -2, SUM(public.orders.amount) = -1
   Input table: public.orders (2 rows)
   ┌──────────┬────────┐
   │ order_id ┆ amount │
@@ -79,6 +80,7 @@ FROM orders o
 ```text
 ==> empty_sum.sql (bound: 3)
 FAIL  not_null(total_amount)  [counterexample found: 0 input rows]
+  Violation: total_amount is NULL
   Input table: public.orders (0 rows)
   Input table: public.payments (0 rows)
   Query output (1 row)
@@ -221,6 +223,17 @@ Flags and query paths can appear in any order. All queries are validated before 
 | `0` | Every declared law was proven up to the active bound. |
 | `1` | At least one law was violated (counterexample printed). |
 | `2` | Invalid schema/directives, unsupported SQL construct, IO error, or solver error. |
+
+### JSON Output
+
+`--format json` prints one object, `{"schema": <path>, "files": [...]}`. Each file has `query`,
+`bound` and `results`. Each result has three keys:
+
+| Key | Value |
+| :--- | :--- |
+| `label` | `{"law": "preserves_sum", "text": "preserves_sum(public.orders.amount -> total_amount)", "part_of": null, "on": null}`. `text` is the label the text output prints. |
+| `outcome` | `{"Proven": {"bound": 3, "uses": []}}` or `{"Violated": {"counterexample": {"inputs": {...}, "output": {...}}, "witness": {"probe": 0, "row": {"cells": [...]}}}}`. `inputs` maps each table to `{"columns", "rows"}`; `witness.row` is the row of probe `probe` that breaks the law. |
+| `violation` | The line the text output prints after `Violation:`, or `null` when the law holds. |
 
 ### Query Directives (`-- @law`, `-- @bound`)
 
@@ -411,13 +424,14 @@ With `id` declared `opaque`, sqlws exits `2` and points at the first literal. De
 
 ### Architecture
 
-The workspace is split into four crates with a strict one-way dependency DAG:
+The workspace is split into five crates with a strict one-way dependency DAG:
 
 | Crate | Role | External Boundary |
 | :--- | :--- | :--- |
-| `crates/ir` | Pure domain types (`Catalog`, `Axiom`, `RelationalExpression`, `ScalarExpression`, `Law`, `Counterexample`) and type/nullability validation. | Zero parser or solver dependencies. |
-| `crates/frontend` | Parses `schema.toml`, `-- @law` directives, and PostgreSQL SQL; lowers them into validated `ir` plans. | Owns `sqlparser` and `toml`. |
-| `crates/solver` | Encodes `ir` plans, axioms, and negated laws into Z3 constraints and extracts concrete counterexamples. | Owns `z3`. |
+| `crates/ir` | Pure domain types (`Catalog`, `RelationalExpression`, `ScalarExpression`, `Claim`, `Probe`, `ClaimResult`, `Counterexample`) and type/nullability validation. | Zero parser or solver dependencies. |
+| `crates/laws` | Each law as violation queries (probes) and as a plain check over rows; the registry the frontend binds through. | Depends on `ir` only. |
+| `crates/frontend` | Parses `schema.toml`, `-- @law` directives, and PostgreSQL SQL; binds laws and axioms through `laws`; lowers them into validated `ir` plans and claims. | Owns `sqlparser` and `toml`. |
+| `crates/solver` | Encodes `ir` plans and claims into Z3 constraints and extracts concrete counterexamples and witness rows. | Owns `z3`. |
 | `crates/cli` | CLI parsing, text/JSON rendering, exit codes, and `miette` diagnostics. | Owns `clap`, `comfy-table`, `miette`. |
 
 All collections across IR and solver use deterministic ordered maps (`BTreeMap`/`BTreeSet`) and stable Z3 symbol names (`t{i}_{table}__r{r}__present`, `t{i}_{table}__r{r}__c{j}_{col}__null`, `t{i}_{table}__r{r}__c{j}_{col}__val`), keeping SMT output reproducible across runs.
@@ -428,14 +442,14 @@ Each law in a query file is checked independently. For a bound limit `max_bound`
 
 ```mermaid
 flowchart TD
-    Start["Law + Validated Plan + Schema"] --> Loop["k = 1"]
-    Loop --> Encode["Fresh Z3 Solver<br/>Assert: Schema ∧ Axioms ∧ Plan(k) ∧ ¬Law"]
+    Start["Claims + Validated Plan + Schema"] --> Loop["k = 1"]
+    Loop --> Encode["Fresh Z3 Solver<br/>Assert: Schema ∧ Plan(k) ∧ no axiom probe row ∧ some law probe row"]
     Encode --> Check{"Z3 check()"}
     Check -->|"SAT"| Extract["Extract Concrete Model<br/>(active slots only)"]
-    Extract --> Fail["Violated(Counterexample)"]
+    Extract --> Fail["Violated(Counterexample, Witness)"]
     Check -->|"UNSAT"| Done{"k == max_bound?"}
     Done -->|"No"| Inc["k = k + 1"] --> Encode
-    Done -->|"Yes"| Pass["ProvenUpToBound(max_bound)"]
+    Done -->|"Yes"| Pass["Proven(max_bound)"]
     Check -->|"UNKNOWN"| Err["SolverError::SolverUnknown"]
 ```
 
@@ -482,11 +496,13 @@ Aggregate functions over a member mask `m_i`:
 * `SUM(c)`: `val = Σ ite(m_i ∧ ¬c_i.is_null, c_i.val, 0)` and `is_null = ¬⋁(m_i ∧ ¬c_i.is_null)`, so summing zero non-null rows yields `NULL`.
 * `SUM(c)` on `numeric`: `kind` is `NaN` if a summed row is `NaN` or the summed rows hold both infinities, otherwise the infinity a summed row holds, otherwise finite; `finite = ite(kind = finite, Σ ite(m_i ∧ ¬c_i.is_null, c_i.finite, 0), 0)`; `is_null` is the same as for `int`.
 
-**Axioms and negated laws.** Table axioms constrain base table slots (`nullable = false` and `not_null` assert `present => ¬is_null`; `unique` forbids colliding pairs of active slots; `foreign_key` asserts each active non-null child matches at least one active non-null parent). The solver then asserts the negation of the law over the output slots:
-
-* `¬NotNull(col)`: `⋁ (present ∧ col.is_null)`
-* `¬Unique(cols)`: `⋁_{i < j} (present_i ∧ present_j ∧ keys_collide(i, j, nulls_distinct))`
-* `¬PreservesSum([schema.]table.in_col -> out_col)`: `COALESCE(SUM(table.in_col), 0) ≠ COALESCE(SUM(out_col), 0)`, comparing with numeric equality (`NaN = NaN`) after converting an `int` total when the other side is `numeric`
+**Axioms and laws as probes.** Each law and each axiom is a list of probes: relational plans
+whose rows are violations. `not_null(col)` filters to `col IS NULL`; `unique(cols)` groups by
+`cols` and keeps groups with `COUNT(*) > 1`; `foreign_key` keeps child keys with no parent row;
+`preserves_sum` keeps the one row whose two totals differ. The solver encodes an axiom's probes
+over the base table slots and asserts that none of their rows is present. It encodes a law's
+probes over the query and asserts that some row is present. A model is a counterexample, and the
+first present probe row is its witness.
 
 ### Guarantees, Limitations & Oracle Testing
 

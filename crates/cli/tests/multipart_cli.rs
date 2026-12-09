@@ -75,7 +75,7 @@ fn outcome_names(report: &serde_json::Value) -> Vec<&str> {
 }
 
 fn violated_inputs(result: &serde_json::Value) -> &serde_json::Map<String, serde_json::Value> {
-    result["outcome"]["Violated"]["inputs"]
+    result["outcome"]["Violated"]["counterexample"]["inputs"]
         .as_object()
         .expect("violated inputs should be a JSON object")
 }
@@ -132,13 +132,13 @@ fn adr_0004_motivating_query_fails_without_unique_axiom_in_text_and_json() {
 
     let (json_code, report) = check_json(ANALYTICS_PRICES_NO_KEY_SCHEMA, BTC_WEEK_QUERY);
     assert_eq!(json_code, Some(1));
-    assert_eq!(outcome_names(&report), ["Violated", "ProvenUpToBound"]);
+    assert_eq!(outcome_names(&report), ["Violated", "Proven"]);
     let unique_result = &law_results(&report)[0];
     assert_eq!(
         violated_input_keys(unique_result),
         BTreeSet::from([String::from("analytics.int_binance_token_prices")])
     );
-    let output_rows = unique_result["outcome"]["Violated"]["output"]["rows"]
+    let output_rows = unique_result["outcome"]["Violated"]["counterexample"]["output"]["rows"]
         .as_array()
         .expect("output rows should be an array");
     assert!(output_rows.len() >= 2, "expected colliding BTC rows: {output_rows:?}");
@@ -180,14 +180,14 @@ fn search_path_resolves_unqualified_orders_to_billing_and_qualified_to_public() 
 fn cross_schema_inner_join_on_colliding_names_handles_nulls_and_bag_duplicates() {
     let (code, report) = check_json(SEARCH_PATH_ORDERS_SCHEMA, CROSS_SCHEMA_INNER_JOIN_QUERY);
     assert_eq!(code, Some(1));
-    assert_eq!(outcome_names(&report), ["ProvenUpToBound", "Violated"]);
+    assert_eq!(outcome_names(&report), ["Proven", "Violated"]);
 
     let unique_result = &law_results(&report)[1];
     assert_eq!(
         violated_input_keys(unique_result),
         BTreeSet::from([String::from("billing.orders"), String::from("public.orders")])
     );
-    let output_rows = unique_result["outcome"]["Violated"]["output"]["rows"]
+    let output_rows = unique_result["outcome"]["Violated"]["counterexample"]["output"]["rows"]
         .as_array()
         .expect("output rows should be an array");
     assert!(output_rows.len() >= 2, "bag duplicates should yield colliding rows: {output_rows:?}");
@@ -212,7 +212,7 @@ fn cross_schema_left_join_on_colliding_names_exposes_null_padding_and_fanout() {
     assert_eq!(outcome_names(&report), ["Violated", "Violated"]);
 
     let not_null_result = &law_results(&report)[0];
-    let padded_rows = not_null_result["outcome"]["Violated"]["output"]["rows"]
+    let padded_rows = not_null_result["outcome"]["Violated"]["counterexample"]["output"]["rows"]
         .as_array()
         .expect("output rows should be an array");
     assert!(
@@ -220,7 +220,7 @@ fn cross_schema_left_join_on_colliding_names_exposes_null_padding_and_fanout() {
         "LEFT JOIN should NULL-pad unmatched right columns: {padded_rows:?}"
     );
     let unique_result = &law_results(&report)[1];
-    let fanout_rows = unique_result["outcome"]["Violated"]["output"]["rows"]
+    let fanout_rows = unique_result["outcome"]["Violated"]["counterexample"]["output"]["rows"]
         .as_array()
         .expect("output rows should be an array");
     assert!(fanout_rows.len() >= 2, "duplicate rows should violate unique: {fanout_rows:?}");
@@ -269,10 +269,19 @@ fn schema_qualified_preserves_sum_passes_and_fails_with_canonical_rendering() {
     assert_eq!(fail_json_code, Some(1));
     assert_eq!(outcome_names(&report), ["Violated"]);
     let result = &law_results(&report)[0];
-    assert_eq!(result["law"]["PreservesSum"]["input_table"], "analytics.orders");
-    assert_eq!(result["law"]["PreservesSum"]["input_column"], "amount");
-    assert_eq!(result["law"]["PreservesSum"]["output_column"], "total");
+    assert_eq!(result["label"]["law"], "preserves_sum");
+    assert_eq!(result["label"]["text"], "preserves_sum(analytics.orders.amount -> total)");
+    let violation_line = format!("]\n  Violation: {}\n", totals_violation(result));
+    assert!(fail_text.stdout.contains(&violation_line), "{}", fail_text.stdout);
     assert_eq!(violated_input_keys(result), BTreeSet::from([String::from("analytics.orders")]));
+}
+
+fn totals_violation(result: &serde_json::Value) -> &str {
+    let violation = result["violation"].as_str().expect("a violated result names its violation");
+    let names_both_totals = violation.starts_with("SUM(total) = ")
+        && violation.contains(", SUM(analytics.orders.amount) = ");
+    assert!(names_both_totals, "{violation}");
+    violation
 }
 
 #[test]

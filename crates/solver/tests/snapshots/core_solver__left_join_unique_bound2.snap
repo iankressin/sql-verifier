@@ -28,48 +28,58 @@ expression: smt2
 (assert (=> t1_public.payments__r1__present
     (not t1_public.payments__r1__c1_order_id__null)))
 (assert (=> t1_public.payments__r1__present t1_public.payments__r0__present))
-(assert (let ((a!1 (and t0_public.orders__r1__present
+(assert (let ((a!1 (and (not false) (not (not (or false false)))))
+      (a!2 (and t0_public.orders__r1__present
                 (or (and t0_public.orders__r1__c0_order_id__null
                          t0_public.orders__r0__c0_order_id__null)
                     (and (not t0_public.orders__r1__c0_order_id__null)
                          (not t0_public.orders__r0__c0_order_id__null)
                          (= t0_public.orders__r1__c0_order_id__val
                             t0_public.orders__r0__c0_order_id__val))))))
-(let ((a!2 (and t0_public.orders__r0__present
+(let ((a!3 (> (+ (ite t0_public.orders__r0__present 1 0) (ite a!2 1 0)) 1)))
+(let ((a!4 (or a!1 (and (not (or false false)) (not a!3))))
+      (a!5 (and (not false) (not (or false false)) (not (or false false)) a!3)))
+(let ((a!6 (and t0_public.orders__r0__present
                 true
-                (not (or false false))
-                (> (+ (ite t0_public.orders__r0__present 1 0) (ite a!1 1 0)) 1))))
-  (not a!2))))
+                (not (and (not a!4) (not a!5)))
+                a!5)))
+  (not a!6))))))
 (assert (let ((a!1 (and t0_public.orders__r0__present
                 (or (and t0_public.orders__r0__c0_order_id__null
                          t0_public.orders__r1__c0_order_id__null)
                     (and (not t0_public.orders__r0__c0_order_id__null)
                          (not t0_public.orders__r1__c0_order_id__null)
                          (= t0_public.orders__r0__c0_order_id__val
-                            t0_public.orders__r1__c0_order_id__val))))))
-  (not (and t0_public.orders__r1__present
-            (not a!1)
-            (not (or false false))
-            (> (ite t0_public.orders__r1__present 1 0) 1)))))
+                            t0_public.orders__r1__c0_order_id__val)))))
+      (a!2 (and (not false) (not (not (or false false)))))
+      (a!3 (and (not (or false false))
+                (not (> (ite t0_public.orders__r1__present 1 0) 1))))
+      (a!4 (and (not false)
+                (not (or false false))
+                (not (or false false))
+                (> (ite t0_public.orders__r1__present 1 0) 1))))
+(let ((a!5 (not (and (not (or a!2 a!3)) (not a!4)))))
+  (not (and t0_public.orders__r1__present (not a!1) a!5 a!4)))))
 (assert (let ((a!1 (and t0_public.orders__r0__present
                 (and t1_public.payments__r0__present
                      (not (or t0_public.orders__r0__c0_order_id__null
                               t1_public.payments__r0__c1_order_id__null))
                      (= t0_public.orders__r0__c0_order_id__val
                         t1_public.payments__r0__c1_order_id__val))))
-      (a!2 (and t0_public.orders__r0__present
+      (a!2 (and (not false) (not (not (or false false)))))
+      (a!3 (and t0_public.orders__r0__present
                 (and t1_public.payments__r1__present
                      (not (or t0_public.orders__r0__c0_order_id__null
                               t1_public.payments__r1__c1_order_id__null))
                      (= t0_public.orders__r0__c0_order_id__val
                         t1_public.payments__r1__c1_order_id__val))))
-      (a!3 (or (and t0_public.orders__r0__c0_order_id__null
+      (a!4 (or (and t0_public.orders__r0__c0_order_id__null
                     t0_public.orders__r0__c0_order_id__null)
                (and (not t0_public.orders__r0__c0_order_id__null)
                     (not t0_public.orders__r0__c0_order_id__null)
                     (= t0_public.orders__r0__c0_order_id__val
                        t0_public.orders__r0__c0_order_id__val))))
-      (a!4 (or (and t1_public.payments__r0__present
+      (a!5 (or (and t1_public.payments__r0__present
                     (not (or t0_public.orders__r0__c0_order_id__null
                              t1_public.payments__r0__c1_order_id__null))
                     (= t0_public.orders__r0__c0_order_id__val
@@ -79,95 +89,120 @@ expression: smt2
                              t1_public.payments__r1__c1_order_id__null))
                     (= t0_public.orders__r0__c0_order_id__val
                        t1_public.payments__r1__c1_order_id__val))))
-      (a!6 (and t0_public.orders__r1__present
+      (a!7 (and t0_public.orders__r1__present
                 (and t1_public.payments__r0__present
                      (not (or t0_public.orders__r1__c0_order_id__null
                               t1_public.payments__r0__c1_order_id__null))
                      (= t0_public.orders__r1__c0_order_id__val
                         t1_public.payments__r0__c1_order_id__val))))
-      (a!7 (or (and t0_public.orders__r1__c0_order_id__null
+      (a!8 (or (and t0_public.orders__r1__c0_order_id__null
                     t0_public.orders__r0__c0_order_id__null)
                (and (not t0_public.orders__r1__c0_order_id__null)
                     (not t0_public.orders__r0__c0_order_id__null)
                     (= t0_public.orders__r1__c0_order_id__val
                        t0_public.orders__r0__c0_order_id__val))))
-      (a!8 (and t0_public.orders__r1__present
+      (a!9 (and t0_public.orders__r1__present
                 (and t1_public.payments__r1__present
                      (not (or t0_public.orders__r1__c0_order_id__null
                               t1_public.payments__r1__c1_order_id__null))
                      (= t0_public.orders__r1__c0_order_id__val
                         t1_public.payments__r1__c1_order_id__val))))
-      (a!9 (or (and t1_public.payments__r0__present
-                    (not (or t0_public.orders__r1__c0_order_id__null
-                             t1_public.payments__r0__c1_order_id__null))
-                    (= t0_public.orders__r1__c0_order_id__val
-                       t1_public.payments__r0__c1_order_id__val))
-               (and t1_public.payments__r1__present
-                    (not (or t0_public.orders__r1__c0_order_id__null
-                             t1_public.payments__r1__c1_order_id__null))
-                    (= t0_public.orders__r1__c0_order_id__val
-                       t1_public.payments__r1__c1_order_id__val))))
-      (a!14 (or (and t0_public.orders__r0__c0_order_id__null
+      (a!10 (or (and t1_public.payments__r0__present
+                     (not (or t0_public.orders__r1__c0_order_id__null
+                              t1_public.payments__r0__c1_order_id__null))
+                     (= t0_public.orders__r1__c0_order_id__val
+                        t1_public.payments__r0__c1_order_id__val))
+                (and t1_public.payments__r1__present
+                     (not (or t0_public.orders__r1__c0_order_id__null
+                              t1_public.payments__r1__c1_order_id__null))
+                     (= t0_public.orders__r1__c0_order_id__val
+                        t1_public.payments__r1__c1_order_id__val))))
+      (a!24 (or (and t0_public.orders__r0__c0_order_id__null
                      t0_public.orders__r1__c0_order_id__null)
                 (and (not t0_public.orders__r0__c0_order_id__null)
                      (not t0_public.orders__r1__c0_order_id__null)
                      (= t0_public.orders__r0__c0_order_id__val
                         t0_public.orders__r1__c0_order_id__val))))
-      (a!16 (or (and t0_public.orders__r1__c0_order_id__null
+      (a!26 (or (and t0_public.orders__r1__c0_order_id__null
                      t0_public.orders__r1__c0_order_id__null)
                 (and (not t0_public.orders__r1__c0_order_id__null)
                      (not t0_public.orders__r1__c0_order_id__null)
                      (= t0_public.orders__r1__c0_order_id__val
                         t0_public.orders__r1__c0_order_id__val)))))
-(let ((a!5 (ite (and (and t0_public.orders__r0__present (not a!4)) a!3) 1 0))
-      (a!10 (ite (and (and t0_public.orders__r1__present (not a!9)) a!7) 1 0))
-      (a!15 (not (and (and t0_public.orders__r0__present (not a!4)) a!14)))
-      (a!17 (ite (and (and t0_public.orders__r1__present (not a!9)) a!16) 1 0))
-      (a!20 (> (ite (and t0_public.orders__r1__present (not a!9)) 1 0) 1)))
-(let ((a!11 (> (+ (ite a!1 1 0)
-                  (ite (and a!2 a!3) 1 0)
-                  a!5
-                  (ite (and a!6 a!7) 1 0)
-                  (ite (and a!8 a!7) 1 0)
-                  a!10)
+(let ((a!6 (ite (and (and t0_public.orders__r0__present (not a!5)) a!4) 1 0))
+      (a!11 (ite (and (and t0_public.orders__r1__present (not a!10)) a!8) 1 0))
+      (a!25 (not (and (and t0_public.orders__r0__present (not a!5)) a!24)))
+      (a!27 (ite (and (and t0_public.orders__r1__present (not a!10)) a!26) 1 0))
+      (a!36 (> (ite (and t0_public.orders__r1__present (not a!10)) 1 0) 1)))
+(let ((a!12 (> (+ (ite a!1 1 0)
+                  (ite (and a!3 a!4) 1 0)
+                  a!6
+                  (ite (and a!7 a!8) 1 0)
+                  (ite (and a!9 a!8) 1 0)
+                  a!11)
                1))
-      (a!12 (> (+ (ite a!2 1 0)
-                  a!5
-                  (ite (and a!6 a!7) 1 0)
-                  (ite (and a!8 a!7) 1 0)
-                  a!10)
+      (a!16 (> (+ (ite a!3 1 0)
+                  a!6
+                  (ite (and a!7 a!8) 1 0)
+                  (ite (and a!9 a!8) 1 0)
+                  a!11)
                1))
-      (a!13 (+ (ite (and t0_public.orders__r0__present (not a!4)) 1 0)
-               (ite (and a!6 a!7) 1 0)
-               (ite (and a!8 a!7) 1 0)
-               a!10))
-      (a!18 (> (+ (ite a!6 1 0) (ite (and a!8 a!16) 1 0) a!17) 1))
-      (a!19 (and a!8
-                 (not (and a!1 a!14))
-                 (not (and a!2 a!14))
-                 a!15
-                 (not (and a!6 a!16))
+      (a!20 (+ (ite (and t0_public.orders__r0__present (not a!5)) 1 0)
+               (ite (and a!7 a!8) 1 0)
+               (ite (and a!9 a!8) 1 0)
+               a!11))
+      (a!28 (> (+ (ite a!7 1 0) (ite (and a!9 a!26) 1 0) a!27) 1))
+      (a!32 (not (> (+ (ite a!9 1 0) a!27) 1)))
+      (a!34 (and (and (not false) (not (or false false)))
                  (not (or false false))
-                 (> (+ (ite a!8 1 0) a!17) 1))))
-  (or (and a!1 true (not (or false false)) a!11)
-      (and a!2 (not (and a!1 a!3)) (not (or false false)) a!12)
-      (and (and t0_public.orders__r0__present (not a!4))
-           (not (and a!1 a!3))
-           (not (and a!2 a!3))
-           (not (or false false))
-           (> a!13 1))
-      (and a!6
-           (not (and a!1 a!14))
-           (not (and a!2 a!14))
-           a!15
-           (not (or false false))
-           a!18)
-      a!19
-      (and (and t0_public.orders__r1__present (not a!9))
-           (not (and a!1 a!14))
-           (not (and a!2 a!14))
-           a!15
-           (not (and a!6 a!16))
-           (not (and a!8 a!16))
-           (not (or false false))
-           a!20))))))
+                 (> (+ (ite a!9 1 0) a!27) 1)))
+      (a!37 (or a!2 (and (not (or false false)) (not a!36))))
+      (a!38 (and (and (not false) (not (or false false)))
+                 (not (or false false))
+                 a!36)))
+(let ((a!13 (or a!2 (and (not (or false false)) (not a!12))))
+      (a!14 (and (and (not false) (not (or false false)))
+                 (not (or false false))
+                 a!12))
+      (a!17 (or a!2 (and (not (or false false)) (not a!16))))
+      (a!18 (and (and (not false) (not (or false false)))
+                 (not (or false false))
+                 a!16))
+      (a!21 (or a!2 (and (not (or false false)) (not (> a!20 1)))))
+      (a!22 (and (and (not false) (not (or false false)))
+                 (not (or false false))
+                 (> a!20 1)))
+      (a!29 (or a!2 (and (not (or false false)) (not a!28))))
+      (a!30 (and (and (not false) (not (or false false)))
+                 (not (or false false))
+                 a!28))
+      (a!33 (or a!2 (and (not (or false false)) a!32)))
+      (a!39 (and (and t0_public.orders__r1__present (not a!10))
+                 (not (and a!1 a!24))
+                 (not (and a!3 a!24))
+                 a!25
+                 (not (and a!7 a!26))
+                 (not (and a!9 a!26))
+                 (not (and (not a!37) (not a!38)))
+                 a!38)))
+(let ((a!15 (and a!1 true (not (and (not a!13) (not a!14))) a!14))
+      (a!19 (and a!3 (not (and a!1 a!4)) (not (and (not a!17) (not a!18))) a!18))
+      (a!23 (and (and t0_public.orders__r0__present (not a!5))
+                 (not (and a!1 a!4))
+                 (not (and a!3 a!4))
+                 (not (and (not a!21) (not a!22)))
+                 a!22))
+      (a!31 (and a!7
+                 (not (and a!1 a!24))
+                 (not (and a!3 a!24))
+                 a!25
+                 (not (and (not a!29) (not a!30)))
+                 a!30))
+      (a!35 (and a!9
+                 (not (and a!1 a!24))
+                 (not (and a!3 a!24))
+                 a!25
+                 (not (and a!7 a!26))
+                 (not (and (not a!33) (not a!34)))
+                 a!34)))
+  (or a!15 a!19 a!23 a!31 a!35 a!39)))))))
