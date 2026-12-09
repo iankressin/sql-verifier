@@ -2240,6 +2240,7 @@ dependencies = [
  "insta",
  "proptest",
  "sqlws-ir",
+ "sqlws-laws",
  "thiserror",
  "z3",
 ]
