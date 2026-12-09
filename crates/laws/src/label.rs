@@ -50,7 +50,19 @@ impl Printer<'_, '_> {
                 let right = self.part(right)?.unwrap_or_default();
                 Ok(Some(format!("{left} -> {right}")))
             }
+            Param::OptionalArrow(left, right) => {
+                let left = self.part(left)?.unwrap_or_default();
+                if !self.sets_any(right) {
+                    return Ok(Some(left));
+                }
+                let right = self.part(right)?.unwrap_or_default();
+                Ok(Some(format!("{left} -> {right}")))
+            }
         }
+    }
+
+    fn sets_any(&self, param: &Param) -> bool {
+        param.fields().iter().any(|field| self.call.get(field).is_some())
     }
 
     fn subject_column(&self, column: &ColumnName) -> String {
@@ -160,6 +172,33 @@ mod tests {
         for (call, expected) in &cases {
             assert_eq!(text_at(Form::Law, call), *expected);
         }
+    }
+
+    const COUNTED: Params = Params {
+        positional: &[Param::OptionalArrow(
+            &Param::Table { table: "input_table", schema: "input_schema" },
+            &Param::Column("output_column"),
+        )],
+        options: &[Param::Flag("filtered")],
+        subject: SubjectFields::TABLE,
+    };
+
+    fn counted_text(form: Form, call: &Call) -> String {
+        let catalog = public_catalog(&[("t", &[("a", SqlType::Int), ("b", SqlType::Int)])]);
+        let host = PublicHost { catalog: &catalog };
+        let subject = host.relation(&TableRef::of(&TableName::public("t"))).unwrap();
+        label(&COUNTED, call, &Site { subject: &subject, host: &host, form }).unwrap().text
+    }
+
+    #[test]
+    fn label_prints_an_optional_arrow_with_and_without_its_target() {
+        let bare = Call::new(LawName::new("law")).with("input_table", Value::table("t"));
+        let targeted = bare.clone().with("output_column", Value::column("b"));
+        let flagged = bare.clone().with("filtered", Value::Flag(true));
+        assert_eq!(counted_text(Form::Law, &bare), "law(public.t)");
+        assert_eq!(counted_text(Form::Law, &targeted), "law(public.t -> b)");
+        assert_eq!(counted_text(Form::Law, &flagged), "law(public.t, filtered = true)");
+        assert_eq!(counted_text(Form::Axiom, &targeted), "law(public.t -> public.t.b)");
     }
 
     #[test]

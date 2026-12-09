@@ -44,6 +44,7 @@ pub enum Param {
     Flag(&'static str),
     KeyMap(&'static str),
     Arrow(&'static Param, &'static Param),
+    OptionalArrow(&'static Param, &'static Param),
 }
 
 impl Param {
@@ -55,6 +56,7 @@ impl Param {
             Self::Flag(name) => format!("{name} = true"),
             Self::KeyMap(name) => format!("{name} = (a -> b)"),
             Self::Arrow(from, to) => format!("{} -> {}", from.syntax(), to.syntax()),
+            Self::OptionalArrow(from, to) => format!("{}[ -> {}]", from.syntax(), to.syntax()),
         }
     }
 
@@ -65,11 +67,17 @@ impl Param {
             Self::Column(name) | Self::Columns(name) | Self::Flag(name) | Self::KeyMap(name) => {
                 fields.push(name);
             }
-            Self::Arrow(from, to) => {
+            Self::Arrow(from, to) | Self::OptionalArrow(from, to) => {
                 from.push_fields(fields);
                 to.push_fields(fields);
             }
         }
+    }
+
+    pub(crate) fn fields(&self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        self.push_fields(&mut fields);
+        fields
     }
 }
 
@@ -162,6 +170,15 @@ mod tests {
         subject: SubjectFields::CHILD,
     };
 
+    const PRESERVES_COUNT: Params = Params {
+        positional: &[Param::OptionalArrow(
+            &Param::Table { table: "input_table", schema: "input_schema" },
+            &Param::Column("output_column"),
+        )],
+        options: &[Param::Flag("filtered")],
+        subject: SubjectFields::TABLE,
+    };
+
     const TABLE_AND_KEY_MAP: Params = Params {
         positional: &[Param::Table { table: "other_table", schema: "other_schema" }],
         options: &[Param::KeyMap("by"), Param::Flag("filtered")],
@@ -183,6 +200,14 @@ mod tests {
         assert_eq!(
             TABLE_AND_KEY_MAP.syntax("law"),
             "law([other_schema.]other_table[, by = (a -> b)][, filtered = true])"
+        );
+        assert_eq!(
+            PRESERVES_COUNT.syntax("law"),
+            "law([input_schema.]input_table[ -> output_column][, filtered = true])"
+        );
+        assert_eq!(
+            PRESERVES_COUNT.fields(Form::Axiom),
+            ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
         );
     }
 

@@ -97,6 +97,19 @@ impl<'a> Args<'a> {
         Ok(column.clone())
     }
 
+    pub(crate) fn optional_column(
+        &mut self,
+        field: &'static str,
+    ) -> Result<Option<ColumnName>, LawError> {
+        let Some(value) = self.optional(field) else {
+            return Ok(None);
+        };
+        let Value::Column(column) = value else {
+            return Err(self.wrong_kind(field, "a column"));
+        };
+        Ok(Some(column.clone()))
+    }
+
     pub(crate) fn columns(&mut self, field: &'static str) -> Result<Vec<ColumnName>, LawError> {
         let value = self.required(field)?;
         let Value::Columns(columns) = value else {
@@ -152,7 +165,8 @@ impl<'a> Args<'a> {
 mod tests {
     use sqlws_ir::{ColumnName, LawName, RelationName, SchemaName};
 
-    use super::{Call, Value};
+    use super::{Args, Call, Value};
+    use crate::law::LawError;
 
     #[test]
     fn call_keeps_named_values() {
@@ -180,5 +194,22 @@ mod tests {
             .with("column", Value::column("b"));
         let fields: Vec<_> = call.fields().collect();
         assert_eq!(fields, [("column", &Value::column("b"))]);
+    }
+
+    #[test]
+    fn optional_column_reads_a_column_or_nothing() {
+        let law = LawName::new("law");
+        let absent = Call::new(law.clone());
+        assert_eq!(Args::new(&absent).optional_column("output_column"), Ok(None));
+        let column = Call::new(law.clone()).with("output_column", Value::column("b"));
+        assert_eq!(
+            Args::new(&column).optional_column("output_column"),
+            Ok(Some(ColumnName::new("b")))
+        );
+        let flag = Call::new(law.clone()).with("output_column", Value::Flag(true));
+        assert_eq!(
+            Args::new(&flag).optional_column("output_column"),
+            Err(LawError::WrongKind { law, field: "output_column", expected: "a column" })
+        );
     }
 }

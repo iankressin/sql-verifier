@@ -141,6 +141,10 @@ fn push_fields(param: &Param, positional: bool, fields: &mut Vec<Field>) {
             push_fields(from, positional, fields);
             push_fields(to, positional, fields);
         }
+        Param::OptionalArrow(from, to) => {
+            push_fields(from, positional, fields);
+            push_fields(to, false, fields);
+        }
     }
 }
 
@@ -216,8 +220,33 @@ mod tests {
     const KEYED: Params =
         Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
 
+    const COUNTED: Params = Params {
+        positional: &[Param::OptionalArrow(
+            &Param::Table { table: "input_table", schema: "input_schema" },
+            &Param::Column("output_column"),
+        )],
+        options: &[],
+        subject: SubjectFields::OUTPUT,
+    };
+
     fn entry(text: &str) -> toml::Table {
         toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn optional_arrow_target_is_an_optional_field() {
+        let law = LawName::new("counted");
+        let bare = "input_table = 't'\noutput_table = 'o'";
+        let call = read_call::<Error>(law.clone(), &COUNTED, entry(bare)).unwrap();
+        assert_eq!(call.get("output_column"), None);
+
+        let targeted = format!("{bare}\noutput_column = 'n'");
+        let call = read_call::<Error>(law.clone(), &COUNTED, entry(&targeted)).unwrap();
+        assert_eq!(call.get("output_column"), Some(&Value::column("n")));
+
+        let invalid = format!("{bare}\noutput_column = 1");
+        let err = read_call::<Error>(law, &COUNTED, entry(&invalid)).unwrap_err();
+        assert_eq!(err.to_string(), "invalid type for `output_column`: expected a string");
     }
 
     fn pairs(names: &[(&str, &str)]) -> Value {

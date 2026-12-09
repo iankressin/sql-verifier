@@ -1,4 +1,4 @@
-use sqlws_ir::{IrError, LawName, Probe};
+use sqlws_ir::{ColumnName, IrError, LawName, Probe, SqlType, TableName};
 
 use crate::call::{Args, Call};
 use crate::example::Example;
@@ -37,10 +37,60 @@ pub enum LawError {
     WrongKind { law: LawName, field: &'static str, expected: &'static str },
     #[error("`{law}` did not read `{field}`")]
     UnreadField { law: LawName, field: String },
+    #[error("`{law}`: `{column}` is {actual}, but a total needs INT or NUMERIC")]
+    NotSummable { law: LawName, column: ColumnName, actual: SqlType },
+    #[error("`{law}`: `filtered = true` {reason}")]
+    FilteredRefused { law: LawName, reason: FilterRefusal },
     #[error(transparent)]
     Ir(#[from] IrError),
     #[error(transparent)]
     Host(#[from] HostError),
     #[error(transparent)]
     World(#[from] WorldError),
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
+pub enum FilterRefusal {
+    #[error("cannot be used in an axiom")]
+    InAxiom,
+    #[error("needs a query that reads `{table}` once, and this query reads it {scans} times")]
+    ReadsTableTwice { table: TableName, scans: usize },
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlws_ir::{ColumnName, LawName, SqlType, TableName};
+
+    use super::{FilterRefusal, LawError};
+
+    #[test]
+    fn law_errors_print_their_reasons() {
+        let law = LawName::new("preserves_count");
+        let not_summable = LawError::NotSummable {
+            law: law.clone(),
+            column: ColumnName::new("label"),
+            actual: SqlType::Text,
+        };
+        assert_eq!(
+            not_summable.to_string(),
+            "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC"
+        );
+        let in_axiom =
+            LawError::FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom };
+        assert_eq!(
+            in_axiom.to_string(),
+            "`preserves_count`: `filtered = true` cannot be used in an axiom"
+        );
+        let twice = LawError::FilteredRefused {
+            law,
+            reason: FilterRefusal::ReadsTableTwice {
+                table: TableName::public("transactions"),
+                scans: 2,
+            },
+        };
+        assert_eq!(
+            twice.to_string(),
+            "`preserves_count`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times"
+        );
+    }
 }

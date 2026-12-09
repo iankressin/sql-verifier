@@ -202,6 +202,7 @@ const fn flag_field(param: &Param) -> Option<&'static str> {
         | Param::Column(_)
         | Param::Columns(_)
         | Param::KeyMap(_)
-        | Param::Arrow(..) => None,
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
     }
 }
