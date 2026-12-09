@@ -37,6 +37,7 @@ macro_rules! string_name {
 string_name!(SchemaName);
 string_name!(RelationName);
 string_name!(ColumnName);
+string_name!(LawName);
 
 impl SchemaName {
     pub const PUBLIC: &str = "public";
@@ -326,7 +327,9 @@ mod tests {
     use serde::Deserialize;
     use serde::de::value::{Error, StrDeserializer};
 
-    use super::{ColumnName, ColumnRef, RelationName, SchemaName, TableName, TableQualifier};
+    use super::{
+        ColumnName, ColumnRef, LawName, RelationName, SchemaName, TableName, TableQualifier,
+    };
 
     fn from_text<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
         T::deserialize(StrDeserializer::<Error>::new(text))
@@ -348,6 +351,13 @@ mod tests {
         assert_eq!(column.as_str(), "customer_id");
         assert_eq!(column.as_ref(), "customer_id");
         assert_eq!(column.to_string(), "customer_id");
+    }
+
+    #[test]
+    fn law_name_exposes_inner_text() {
+        let law = LawName::new("preserves_sum");
+        assert_eq!(law.as_str(), "preserves_sum");
+        assert_eq!(law.to_string(), "preserves_sum");
     }
 
     #[test]

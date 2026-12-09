@@ -48,6 +48,7 @@ pub(crate) fn try_and(terms: impl IntoIterator<Item = Result<Bool>>) -> Result<B
     Ok(z3_and(&terms.into_iter().collect::<Result<Vec<_>>>()?))
 }
 
+#[cfg(test)]
 pub(crate) fn try_or(terms: impl IntoIterator<Item = Result<Bool>>) -> Result<Bool> {
     Ok(z3_or(&terms.into_iter().collect::<Result<Vec<_>>>()?))
 }

@@ -1,3 +1,4 @@
+mod claim;
 mod plan;
 mod spec;
 
@@ -8,6 +9,7 @@ use crate::names::{ColumnName, TableName};
 use crate::schema::{Catalog, SqlType, TableSchema};
 
 pub use crate::schema::{OutputColumn, OutputSchema};
+pub use claim::validate_claim;
 pub use plan::validate_plan;
 pub use spec::{validate_axiom, validate_catalog, validate_law, validate_spec};
 

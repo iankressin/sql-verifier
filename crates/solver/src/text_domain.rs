@@ -15,9 +15,18 @@ pub(crate) struct TextDecoder<'a> {
 }
 
 impl TextDomain {
+    #[cfg(test)]
     pub(crate) fn from_plan(plan: &RelationalExpression) -> Self {
+        Self::from_plans([plan])
+    }
+
+    pub(crate) fn from_plans<'a>(
+        plans: impl IntoIterator<Item = &'a RelationalExpression>,
+    ) -> Self {
         let mut collected = BTreeSet::new();
-        collect_plan_literals(plan, &mut collected);
+        for plan in plans {
+            collect_plan_literals(plan, &mut collected);
+        }
         Self { literals: collected.into_iter().collect() }
     }
 
@@ -290,5 +299,20 @@ mod tests {
         assert_eq!(decoder.decode(0), "s0");
         assert_eq!(decoder.decode(-1), "s1");
         assert_eq!(decoder.decode(99), "s2");
+    }
+
+    #[test]
+    fn from_plans_collects_literals_of_every_plan_sorted_and_deduplicated() {
+        let named = |value: &str| RelationalExpression::Filter {
+            input: Box::new(scan("t")),
+            predicate: binary(BinaryOp::Eq, col("name"), text(value)),
+        };
+        let (b, a) = (named("b"), named("a"));
+        let domain = TextDomain::from_plans([&b, &a, &b]);
+        assert_eq!(domain.id_for_literal("a"), Some(0));
+        assert_eq!(domain.id_for_literal("b"), Some(1));
+        assert_eq!(TextDomain::from_plans([&a]), TextDomain::from_plan(&a));
+        let none: [&RelationalExpression; 0] = [];
+        assert_eq!(TextDomain::from_plans(none).id_for_literal("a"), None);
     }
 }
