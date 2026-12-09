@@ -153,6 +153,19 @@ fn entry(law: &LawName) -> Result<&'static LawDef, LawError> {
         .ok_or_else(|| LawError::UnknownLaw { law: law.clone() })
 }
 
+#[must_use]
+pub fn readme_table() -> String {
+    let mut table = String::from("| Directive | Semantics |\n| :--- | :--- |\n");
+    for def in REGISTRY.iter().filter(|def| def.forms.has(Form::Law)) {
+        table.push_str(&readme_row(def));
+    }
+    table
+}
+
+fn readme_row(def: &LawDef) -> String {
+    format!("| `-- @law {}` | {} |\n", def.params.syntax(def.doc.name), def.doc.meaning)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

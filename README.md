@@ -226,12 +226,15 @@ Flags and query paths can appear in any order. All queries are validated before 
 
 Directives must use `--` line comments and appear before the SQL statement (`/* ... */` block comments and trailing directives are rejected). Every query file must declare at least one `-- @law`.
 
+<!-- laws:begin -->
 | Directive | Semantics |
 | :--- | :--- |
-| `-- @law unique(c1, c2[, nulls_distinct = true\|false])` | No two output rows collide on `(c1, c2)`. Defaults to `nulls_distinct = false`, meaning `NULL`s collide (`IS NOT DISTINCT FROM`), the opposite of PostgreSQL's default `UNIQUE`. |
-| `-- @law not_null(col)` | Output column `col` is never `NULL`. |
-| `-- @law preserves_sum([schema.]table.in_col -> out_col)` | `COALESCE(SUM(table.in_col), 0) = COALESCE(SUM(out_col), 0)` where the input side sums the raw base table. Unqualified `table.in_col` resolves through `[session].search_path`; `schema.table.in_col` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one. |
-| `-- @bound N` | Overrides `max_bound` from `schema.toml` for this file (`N >= 1`). |
+| `-- @law unique(columns[, nulls_distinct = true])` | No two output rows collide on `columns`. Defaults to `nulls_distinct = false`, meaning `NULL`s collide (`IS NOT DISTINCT FROM`), the opposite of PostgreSQL's default `UNIQUE`. |
+| `-- @law not_null(column)` | Output column `column` is never `NULL`. |
+| `-- @law preserves_sum([input_schema.]input_table.input_column -> output_column)` | `COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one. |
+<!-- laws:end -->
+
+`-- @bound N` overrides `max_bound` from `schema.toml` for this file (`N >= 1`).
 
 ### Schema & Axioms (`schema.toml`)
 
