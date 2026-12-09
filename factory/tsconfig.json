@@ -1,6 +1,4 @@
 {
-  // Type-checking only (npm run check): the framework runs bot/ code
-  // directly through tsx, so nothing is compiled.
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
@@ -10,5 +8,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["bot/**/*", "evals/**/*"]
+  "include": ["bot/**/*", "src/**/*", "scripts/**/*", "test/**/*", "evals/**/*"]
 }

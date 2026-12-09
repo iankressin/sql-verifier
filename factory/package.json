@@ -7,7 +7,8 @@
     "check": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "dev": "agent-sdk dev"
+    "dev": "agent-sdk dev",
+    "file-plan": "node --experimental-strip-types scripts/file-plan.ts"
   },
   "dependencies": {
     "@grok/agent-sdk": "^0.7.8",
