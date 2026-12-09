@@ -51,8 +51,10 @@ fn law_folders() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(LAW_FIXTURES_DIR);
     let entries =
         fs::read_dir(&root).unwrap_or_else(|err| panic!("cannot list `{}`: {err}", root.display()));
-    let mut folders: Vec<PathBuf> =
-        entries.map(|entry| entry.expect("a fixture entry should be readable").path()).collect();
+    let mut folders: Vec<PathBuf> = entries
+        .map(|entry| entry.expect("a fixture entry should be readable").path())
+        .filter(|path| path.is_dir())
+        .collect();
     folders.sort();
     folders
 }

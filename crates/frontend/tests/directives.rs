@@ -699,6 +699,7 @@ const DIRECTIVE_ERRORS: &[(&str, &str)] = &[
     ("unique(nulls_distinct = true)", "`unique` needs `columns`"),
     ("not_null(a, b)", "too many arguments for `not_null`"),
     ("unique(id, nulls_distinct = true, amount)", "positional argument after an option"),
+    ("unique(id, nulls_distinct = true,)", "expected identifier"),
     (
         "unique(id, nulls_distinct = true, nulls_distinct = false)",
         "`nulls_distinct` is given twice",

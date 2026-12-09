@@ -205,11 +205,13 @@ fn invalid_type<E: de::Error>(field: &Field, expected: &str) -> E {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use serde::de::value::Error;
     use sqlws_ir::{ColumnName, LawName};
-    use sqlws_laws::{Call, Param, Params, SubjectFields, Value};
+    use sqlws_laws::{Call, Form, Param, Params, SubjectFields, Value, forms, names, params};
 
-    use super::{axiom_call, read_call};
+    use super::{axiom_call, axiom_fields, read_call};
 
     const KEYED: Params =
         Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
@@ -220,6 +222,18 @@ mod tests {
 
     fn pairs(names: &[(&str, &str)]) -> Value {
         Value::Pairs(names.iter().map(|&(a, b)| (ColumnName::new(a), ColumnName::new(b))).collect())
+    }
+
+    #[test]
+    fn axiom_fields_are_the_registry_fields() {
+        let axiom_laws = names().into_iter().filter(|law| forms(law).unwrap().has(Form::Axiom));
+        for law in axiom_laws {
+            let law_params = params(&law).unwrap();
+            let read: BTreeSet<&str> =
+                axiom_fields(&law_params).iter().map(|field| field.name).collect();
+            let registry: BTreeSet<&str> = law_params.fields(Form::Axiom).into_iter().collect();
+            assert_eq!(read, registry, "{law}");
+        }
     }
 
     #[test]

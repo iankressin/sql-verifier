@@ -93,7 +93,7 @@ fn unique_single_null_key_respects_nulls_distinct_flag() {
     let nulls_equal_law = unique_law(&["k"], false);
     let nulls_equal_spec =
         oracle_spec(items_catalog.clone(), vec![], vec![nulls_equal_law.clone()]);
-    assert_eq!(verify_counterexample(sql, &plan, &nulls_equal_spec, &nulls_equal_law, &cx), Ok(()),);
+    assert_eq!(verify_counterexample(sql, &plan, &nulls_equal_spec, &nulls_equal_law, &cx), Ok(()));
 
     let nulls_distinct_law = unique_law(&["k"], true);
     let nulls_distinct_spec = oracle_spec(items_catalog, vec![], vec![nulls_distinct_law.clone()]);
@@ -121,7 +121,7 @@ fn unique_composite_null_key_respects_nulls_distinct_flag() {
     let nulls_equal_law = unique_law(&["a", "b"], false);
     let nulls_equal_spec =
         oracle_spec(pairs_catalog.clone(), vec![], vec![nulls_equal_law.clone()]);
-    assert_eq!(verify_counterexample(sql, &plan, &nulls_equal_spec, &nulls_equal_law, &cx), Ok(()),);
+    assert_eq!(verify_counterexample(sql, &plan, &nulls_equal_spec, &nulls_equal_law, &cx), Ok(()));
 
     let nulls_distinct_law = unique_law(&["a", "b"], true);
     let nulls_distinct_spec = oracle_spec(pairs_catalog, vec![], vec![nulls_distinct_law.clone()]);

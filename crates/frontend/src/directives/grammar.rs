@@ -132,6 +132,7 @@ impl Reader<'_> {
             return self.option(key);
         }
         if self.saw_option {
+            self.cursor.ident()?;
             return Err(GrammarError::PositionalAfterOption);
         }
         self.positional()

@@ -842,7 +842,7 @@ fn join_using_anti_join_keeps_left_key_non_null_when_right_is_null() {
 fn join_using_alias_exposes_merged_columns_via_qualified_wildcard_and_ref() {
     let (status, report) = run_check_json(SCHEMA_PATH, JOIN_USING_ALIAS_QUERY_PATH);
     assert_eq!(status, ExitStatus::Violated);
-    assert_eq!(outcome_names(&report), ["Proven", "Proven", "Proven", "Violated"],);
+    assert_eq!(outcome_names(&report), ["Proven", "Proven", "Proven", "Violated"]);
     let [_, _, _, not_null_right] = law_results(&report) else {
         panic!("expected four law results, got: {report}");
     };
@@ -888,7 +888,7 @@ fn join_using_nullable_key_contrasts_left_and_inner_join_with_select_star() {
     let (inner_status, inner_report) =
         run_check_json(JOIN_USING_SCHEMA_PATH, JOIN_USING_NULLABLE_INNER_QUERY_PATH);
     assert_eq!(inner_status, ExitStatus::Pass);
-    assert_eq!(outcome_names(&inner_report), ["Proven", "Proven", "Proven"],);
+    assert_eq!(outcome_names(&inner_report), ["Proven", "Proven", "Proven"]);
 }
 
 #[test]
