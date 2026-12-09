@@ -1,0 +1,16 @@
+[package]
+name = "sqlws-laws"
+description = "Law definitions for the sqlws SQL verifier: each law as violation queries and as a plain check over rows."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+sqlws-ir = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

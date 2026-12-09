@@ -13,13 +13,15 @@ The workspace is a strict dependency DAG enforced by `Cargo.toml`. Never bypass 
 | Crate | Responsibility | Allowed Internal Deps | Forbidden External Deps |
 | :--- | :--- | :--- | :--- |
 | `crates/ir` | Pure domain types: schemas, axioms, relational IR, laws, counterexamples | None | `sqlparser`, `z3`, `toml`, `clap`, `miette` |
+| `crates/laws` | Law definitions: the `Law` trait, the registry, the `shared` module, probes and `holds` | `ir` | `sqlparser`, `z3`, `toml`, `clap`, `miette` |
 | `crates/frontend` | SQL parsing (`sqlparser`), TOML law/schema loading, lowering to `ir` | `ir` | `z3`, `clap`, `comfy-table` |
-| `crates/solver` | `ir` to Z3 encoding, bounded model checking, counterexample extraction | `ir` | `sqlparser`, `toml`, `clap` |
+| `crates/solver` | `ir` to Z3 encoding, bounded model checking, counterexample extraction | `ir`; `laws` in `[dev-dependencies]` only | `sqlparser`, `toml`, `clap` |
 | `crates/cli` | Thin CLI entrypoint and terminal formatting (`clap`, `comfy-table`, `miette`) | `ir`, `frontend`, `solver` | `sqlparser`, `z3` (direct) |
 
 ### Human-Owned Files (Hard Stop)
 Do **not** edit any of the following without first presenting a written plan and receiving explicit human approval:
 * Any file under `crates/ir/`
+* Any file under `crates/laws/src/shared/`
 * Root `Cargo.toml` (especially `[workspace.lints]` and `[workspace.dependencies]`)
 * `clippy.toml`, `deny.toml`, `rustfmt.toml`, `rust-toolchain.toml`
 * `AGENTS.md`, `CODEOWNERS`, `.github/workflows/**`

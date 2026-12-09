@@ -43,6 +43,7 @@ deny = [
   { crate = "anyhow", reason = "Libraries expose typed thiserror enums; cli uses miette." },
   { crate = "sqlws-frontend", wrappers = ["sqlws"], reason = "Only the cli shell may wire the frontend." },
   { crate = "sqlws-solver", wrappers = ["sqlws"], reason = "Only the cli shell may wire the solver." },
+  { crate = "sqlws-laws", wrappers = ["sqlws-frontend", "sqlws-solver"], reason = "Only the frontend may bind laws; the solver reaches them in tests only (ADR 0009)." },
   { crate = "sqlparser", wrappers = ["sqlws-frontend"], reason = "SQL ASTs must not leak past the frontend." },
   { crate = "toml", wrappers = ["sqlws-frontend"], reason = "Law/schema file loading belongs to the frontend." },
   { crate = "jiff", wrappers = ["sqlws-frontend"], reason = "Time-zone rules resolve literals at lowering time (ADR 0004); the bundled tzdb must not leak into ir or solver." },

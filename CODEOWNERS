@@ -12,4 +12,5 @@
 /.config/               @iankressin
 /.github/               @iankressin
 /crates/ir/             @iankressin
+/crates/laws/src/shared/ @iankressin
 /docs/adr/              @iankressin

@@ -24,6 +24,7 @@ policy:
     just source-hygiene
     just snapshot-hygiene
     just oracle-isolation
+    just laws-isolation
 
 source-hygiene:
     #!/usr/bin/env bash
@@ -57,6 +58,16 @@ oracle-isolation:
     leaked="$(cargo tree -p sqlws -e normal,build --prefix none --format '{p}' | grep -E '^(rusqlite|libsqlite3-sys|duckdb|libduckdb-sys) ' || true)"
     if [[ -n "$leaked" ]]; then
         echo "SQL oracle crates must stay in [dev-dependencies]; found in the cli runtime graph:" >&2
+        echo "$leaked" >&2
+        exit 1
+    fi
+
+laws-isolation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    leaked="$(cargo tree -p sqlws-solver -e normal,build --prefix none --format '{p}' | grep -E '^sqlws-laws ' || true)"
+    if [[ -n "$leaked" ]]; then
+        echo "sqlws-laws must stay in the solver's [dev-dependencies]; found in its shipped graph:" >&2
         echo "$leaked" >&2
         exit 1
     fi
