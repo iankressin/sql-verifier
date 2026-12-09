@@ -1,0 +1,19 @@
+[[tables]]
+name = "orders"
+columns = [
+  { name = "order_id", type = "int", nullable = true },
+  { name = "customer_id", type = "int", nullable = true },
+  { name = "amount", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "customers"
+columns = [
+  { name = "customer_id", type = "int", nullable = false },
+  { name = "name", type = "text", nullable = false },
+]
+
+[[axioms]]
+kind = "not_null"
+table = "orders"
+column = "order_id"

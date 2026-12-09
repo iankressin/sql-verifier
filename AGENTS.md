@@ -12,9 +12,9 @@ The workspace is a strict dependency DAG enforced by `Cargo.toml`. Never bypass 
 
 | Crate | Responsibility | Allowed Internal Deps | Forbidden External Deps |
 | :--- | :--- | :--- | :--- |
-| `crates/ir` | Pure domain types: schemas, axioms, relational IR, laws, counterexamples | None | `sqlparser`, `z3`, `toml`, `clap`, `miette` |
+| `crates/ir` | Pure domain types: schemas, relational IR, claims and probes, verification results, counterexamples | None | `sqlparser`, `z3`, `toml`, `clap`, `miette` |
 | `crates/laws` | Law definitions: the `Law` trait, the registry, the `shared` module, probes and `holds` | `ir` | `sqlparser`, `z3`, `toml`, `clap`, `miette` |
-| `crates/frontend` | SQL parsing (`sqlparser`), TOML law/schema loading, lowering to `ir` | `ir` | `z3`, `clap`, `comfy-table` |
+| `crates/frontend` | SQL parsing (`sqlparser`), TOML schema loading, the directive grammar, binding laws and axioms through `laws`, lowering to `ir` | `ir`, `laws` | `z3`, `clap`, `comfy-table` |
 | `crates/solver` | `ir` to Z3 encoding, bounded model checking, counterexample extraction | `ir`; `laws` in `[dev-dependencies]` only | `sqlparser`, `toml`, `clap` |
 | `crates/cli` | Thin CLI entrypoint and terminal formatting (`clap`, `comfy-table`, `miette`) | `ir`, `frontend`, `solver` | `sqlparser`, `z3` (direct) |
 
@@ -22,6 +22,7 @@ The workspace is a strict dependency DAG enforced by `Cargo.toml`. Never bypass 
 Do **not** edit any of the following without first presenting a written plan and receiving explicit human approval:
 * Any file under `crates/ir/`
 * Any file under `crates/laws/src/shared/`
+* Any file under `crates/cli/tests/fixtures/laws/`
 * Root `Cargo.toml` (especially `[workspace.lints]` and `[workspace.dependencies]`)
 * `clippy.toml`, `deny.toml`, `rustfmt.toml`, `rust-toolchain.toml`
 * `AGENTS.md`, `CODEOWNERS`, `.github/workflows/**`

@@ -13,4 +13,5 @@
 /.github/               @iankressin
 /crates/ir/             @iankressin
 /crates/laws/src/shared/ @iankressin
+/crates/cli/tests/fixtures/laws/ @iankressin
 /docs/adr/              @iankressin
