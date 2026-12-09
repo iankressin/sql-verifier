@@ -1,0 +1,22 @@
+{
+  "name": "factory",
+  "private": true,
+  "type": "module",
+  "description": "agent project: factory",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "agent-sdk dev",
+    "file-plan": "node --experimental-strip-types scripts/file-plan.ts"
+  },
+  "dependencies": {
+    "@grok/agent-sdk": "^0.7.8",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "typescript": "6.0.3",
+    "vitest": "3.2.4"
+  }
+}

@@ -15,3 +15,5 @@
 /crates/laws/src/shared/ @iankressin
 /crates/cli/tests/fixtures/laws/ @iankressin
 /docs/adr/              @iankressin
+/factory/               @iankressin
+/.cursor/               @iankressin
