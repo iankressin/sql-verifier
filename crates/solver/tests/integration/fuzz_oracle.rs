@@ -14,9 +14,10 @@ use crate::fuzz::r#gen::{
 };
 use crate::fuzz::sample::sample_valid_datasets;
 use crate::fuzz::sql_render::render_sql;
+use crate::law_checks::calls::holds_for_law;
 use crate::oracle::{
     DuckDbSession, OracleError, OutputTypeHints, check_schema_and_axioms, duckdb_input_domain,
-    evaluate_law, execute_in_duckdb, verify_counterexample_with,
+    evaluate_law, execute_in_duckdb, normalize_inputs, verify_counterexample_with,
 };
 use crate::support::dsl::{
     bin, catalog, inputs, int_lit, not_null_col, proj_item, qcol, row, scan, spec, table_rows,
@@ -44,12 +45,12 @@ impl ProvenBatchContext<'_> {
     }
 }
 
-fn fuzz_config(default_cases: u32) -> Config {
+pub(crate) fn fuzz_config(source_file: &'static str, default_cases: u32) -> Config {
     let mut config = Config {
         failure_persistence: Some(Box::new(FileFailurePersistence::WithSource(
             "proptest-regressions",
         ))),
-        ..Config::with_source_file(file!())
+        ..Config::with_source_file(source_file)
     };
     if std::env::var_os("PROPTEST_CASES").is_none() {
         config.cases = default_cases;
@@ -59,7 +60,7 @@ fn fuzz_config(default_cases: u32) -> Config {
 
 fn run_fuzz_suite(default_cases: u32, case_strategy: BoxedStrategy<FuzzCase>) {
     let session = RefCell::new(DuckDbSession::open().expect("DuckDB session must initialize"));
-    let mut runner = TestRunner::new(fuzz_config(default_cases));
+    let mut runner = TestRunner::new(fuzz_config(file!(), default_cases));
     let strategy = (case_strategy, any::<u64>());
     runner
         .run(&strategy, |(case, sample_seed)| {
@@ -153,6 +154,14 @@ fn assert_violated_outcome(
             case.fmt_context(),
         );
     }
+    let inputs = normalize_inputs(&case.spec.catalog, &cx.inputs);
+    let holds_result = holds_for_law(case, law, &inputs, &cx.output);
+    assert_eq!(
+        holds_result,
+        Ok(false),
+        "holds accepts a counterexample the oracle rejects:\nsql: {sql}\n{}\nlaw: {law:#?}\ninputs: {inputs:#?}\ncounterexample: {cx:#?}",
+        case.fmt_context(),
+    );
 }
 
 fn assert_proven_batch(
@@ -205,6 +214,15 @@ fn assert_proven_dataset(
                 ctx.bound,
             );
         }
+        let holds_result = holds_for_law(ctx.case, law, dataset, actual);
+        assert_eq!(
+            holds_result,
+            Ok(true),
+            "holds disagrees with evaluate_law on a sampled dataset:\nsql: {}\n{}\nlaw: {law:#?}\nbound: {}\nevaluate_law: {eval_result:?}\nholds: {holds_result:?}\ninputs: {dataset:#?}\nactual: {actual:#?}",
+            ctx.sql,
+            ctx.case.fmt_context(),
+            ctx.bound,
+        );
     }
 }
 

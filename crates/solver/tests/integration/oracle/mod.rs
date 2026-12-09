@@ -47,7 +47,7 @@ pub(crate) fn verify_counterexample_with(
     Ok(())
 }
 
-fn normalize_inputs(
+pub(crate) fn normalize_inputs(
     catalog: &Catalog,
     inputs: &BTreeMap<TableName, TableInstance>,
 ) -> BTreeMap<TableName, TableInstance> {
