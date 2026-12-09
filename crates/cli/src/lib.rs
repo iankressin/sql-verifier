@@ -2,6 +2,7 @@
 
 mod render;
 mod runner;
+mod violation;
 
 use std::ffi::OsString;
 use std::io::Write;
