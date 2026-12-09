@@ -1,0 +1,32 @@
+[[tables]]
+name = "transactions"
+columns = [
+  { name = "hash", type = "text", nullable = false },
+  { name = "block_hash", type = "text", nullable = true },
+  { name = "status", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "blocks"
+columns = [
+  { name = "hash", type = "text", nullable = false },
+  { name = "number", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "block_stats"
+columns = [
+  { name = "hash", type = "text", nullable = false },
+  { name = "tx_count", type = "int", nullable = true },
+]
+
+[[axioms]]
+kind = "unique"
+table = "blocks"
+columns = ["hash"]
+
+[[axioms]]
+kind = "preserves_count"
+input_table = "transactions"
+output_table = "block_stats"
+output_column = "tx_count"
