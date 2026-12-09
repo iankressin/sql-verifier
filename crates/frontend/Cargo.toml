@@ -13,6 +13,7 @@ jiff = { workspace = true }
 serde = { workspace = true }
 sqlparser = { workspace = true }
 sqlws-ir = { workspace = true }
+sqlws-laws = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 

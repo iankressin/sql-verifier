@@ -3,8 +3,10 @@
 //!
 //! This crate never talks to the solver.
 
+mod axioms;
 mod directives;
 mod error;
+mod host;
 mod lower;
 mod numeric;
 mod prepare;
@@ -12,7 +14,7 @@ mod schema;
 mod span;
 mod temporal;
 
-pub use directives::{ParsedLaw, QueryDirectives, SpannedLaw, parse_sql_directives};
+pub use directives::{QueryDirectives, SpannedLaw, directive_laws, parse_sql_directives};
 pub use error::FrontendError;
 pub use lower::{
     CastType, JoinSide, JoinUsingError, LoweredQuery, MalformedRangeDetail, RangeError, RangeType,

@@ -5,7 +5,7 @@ use sqlws_frontend::{
     parse_and_lower_sql, parse_schema_toml, parse_sql_directives, prepare_query,
 };
 use sqlws_ir::{
-    AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, Law, OutputColumn,
+    AggOp, AggregateExpression, ColumnName, ColumnRef, IrError, JoinKind, OutputColumn,
     ProjectionItem, RelationName, RelationalExpression, ScalarExpression, SqlType, TableName,
     TableQualifier, VerificationBound,
 };
@@ -334,16 +334,14 @@ fn snapshot_prepare_query_end_to_end_with_directives() {
     assert_eq!(prepared.spec.max_bound.get(), 4);
     assert_eq!(&prepared.spec.catalog, schema.catalog());
     assert_eq!(prepared.spec.axioms.as_slice(), schema.axioms());
+    let labels: Vec<&str> =
+        prepared.spec.laws.iter().map(|claim| claim.label.text.as_str()).collect();
     assert_eq!(
-        prepared.spec.laws,
-        vec![
-            Law::Unique { columns: vec![ColumnName::new("order_id")], nulls_distinct: false },
-            Law::NotNull { column: ColumnName::new("order_id") },
-            Law::PreservesSum {
-                input_table: TableName::public("orders"),
-                input_column: ColumnName::new("amount"),
-                output_column: ColumnName::new("total_amount"),
-            },
+        labels,
+        [
+            "unique(order_id)",
+            "not_null(order_id)",
+            "preserves_sum(public.orders.amount -> total_amount)",
         ]
     );
     assert_eq!(

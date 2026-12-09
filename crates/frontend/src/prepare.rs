@@ -1,12 +1,11 @@
-use sqlws_ir::{
-    Law, OutputSchema, RelationalExpression, VerificationBound, VerificationSpec, validate_law,
-};
+use sqlws_ir::{Claim, OutputSchema, RelationalExpression, VerificationBound, VerificationSpec};
+use sqlws_laws::{Form, Relation, Site, bind};
 
-use crate::directives::{ParsedLaw, SpannedLaw, parse_sql_directives};
-use crate::error::FrontendError;
+use crate::directives::{SpannedLaw, parse_sql_directives};
+use crate::error::{FrontendError, law_error};
+use crate::host::SessionHost;
 use crate::lower::{LoweredQuery, parse_and_lower_sql};
 use crate::schema::SchemaSpec;
-use crate::span::TextSpan;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedQuery {
@@ -15,12 +14,12 @@ pub struct PreparedQuery {
     pub spec: VerificationSpec,
 }
 
-/// Parses query directives and SQL, resolves verification bounds, validates the plan and each
-/// declared law against the pre-validated schema, and returns a ready-to-verify [`PreparedQuery`].
+/// Parses query directives and SQL, resolves verification bounds, binds each declared law at the
+/// query through the law registry, and returns a ready-to-verify [`PreparedQuery`].
 ///
 /// # Errors
 /// Returns [`FrontendError`] if directives are invalid or declare no laws, SQL parsing or lowering
-/// fails, or IR validation fails on the query plan or any declared law.
+/// fails, or a declared law does not bind at the query.
 pub fn prepare_query(
     sql: &str,
     schema: &SchemaSpec,
@@ -35,13 +34,7 @@ pub fn prepare_query(
         .unwrap_or_else(|| schema.default_max_bound());
     let LoweredQuery { plan, output_schema } =
         parse_and_lower_sql(sql, schema.catalog(), schema.session())?;
-    let mut laws = Vec::with_capacity(directives.laws.len());
-    for SpannedLaw { law, span } in directives.laws {
-        let resolved = resolve_law(law, schema, span)?;
-        validate_law(schema.catalog(), &output_schema, &resolved)
-            .map_err(|source| FrontendError::Ir { source, span: Some(span) })?;
-        laws.push(resolved);
-    }
+    let laws = bind_laws(&directives.laws, &plan, schema)?;
     let spec = VerificationSpec {
         catalog: schema.catalog().clone(),
         axioms: schema.axioms().to_vec(),
@@ -51,18 +44,19 @@ pub fn prepare_query(
     Ok(PreparedQuery { plan, output_schema, spec })
 }
 
-fn resolve_law(law: ParsedLaw, schema: &SchemaSpec, span: TextSpan) -> Result<Law, FrontendError> {
-    match law {
-        ParsedLaw::Unique { columns, nulls_distinct } => {
-            Ok(Law::Unique { columns, nulls_distinct })
-        }
-        ParsedLaw::NotNull { column } => Ok(Law::NotNull { column }),
-        ParsedLaw::PreservesSum { input_table, input_column, output_column } => {
-            let input_table = schema
-                .session()
-                .resolve_table(schema.catalog(), &input_table)
-                .map_err(|source| FrontendError::Ir { source, span: Some(span) })?;
-            Ok(Law::PreservesSum { input_table, input_column, output_column })
-        }
+fn bind_laws(
+    laws: &[SpannedLaw],
+    plan: &RelationalExpression,
+    schema: &SchemaSpec,
+) -> Result<Vec<Claim>, FrontendError> {
+    let catalog = schema.catalog();
+    let subject = Relation::from_plan(catalog, plan.clone())
+        .map_err(|source| FrontendError::Ir { source, span: None })?;
+    let host = SessionHost { catalog, session: schema.session() };
+    let site = Site { subject: &subject, host: &host, form: Form::Law };
+    let mut claims = Vec::with_capacity(laws.len());
+    for SpannedLaw { call, span } in laws {
+        claims.extend(bind(call, &site).map_err(|error| law_error(error, Some(*span)))?);
     }
+    Ok(claims)
 }

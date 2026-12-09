@@ -1,4 +1,5 @@
 use sqlws_ir::{IrError, SqlType, TableName};
+use sqlws_laws::{HostError, LawError};
 
 use crate::lower::{CastType, JoinUsingError, RangeError};
 use crate::numeric::NumericError;
@@ -89,6 +90,13 @@ pub enum FrontendError {
         source: IrError,
         span: Option<TextSpan>,
     },
+
+    #[error("{source}")]
+    Law {
+        #[source]
+        source: LawError,
+        span: Option<TextSpan>,
+    },
 }
 
 impl FrontendError {
@@ -105,7 +113,8 @@ impl FrontendError {
             | Self::InvalidCast { span, .. }
             | Self::InvalidRange { span, .. }
             | Self::InvalidJoinUsing { span, .. }
-            | Self::Ir { span, .. } => *span,
+            | Self::Ir { span, .. }
+            | Self::Law { span, .. } => *span,
             Self::UnknownDirective { span, .. }
             | Self::InvalidDirectiveSyntax { span, .. }
             | Self::UnsupportedDirectiveStyle { span }
@@ -120,13 +129,32 @@ impl FrontendError {
     }
 }
 
+pub(crate) fn law_error(error: LawError, span: Option<TextSpan>) -> FrontendError {
+    match error {
+        LawError::Ir(source) | LawError::Host(HostError::Ir(source)) => {
+            FrontendError::Ir { source, span }
+        }
+        LawError::Host(HostError::UnknownTable(table)) => {
+            FrontendError::Ir { source: IrError::UnknownTable(table.qualifier()), span }
+        }
+        source @ (LawError::UnknownLaw { .. }
+        | LawError::FormNotOpen { .. }
+        | LawError::UnknownField { .. }
+        | LawError::MissingField { .. }
+        | LawError::WrongKind { .. }
+        | LawError::UnreadField { .. }
+        | LawError::World(_)) => FrontendError::Law { source, span },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
 
-    use sqlws_ir::{ColumnName, IrError, TableName};
+    use sqlws_ir::{ColumnName, IrError, LawName, RelationName, TableName};
+    use sqlws_laws::{Form, HostError, LawError, TableRef};
 
-    use super::FrontendError;
+    use super::{FrontendError, law_error};
     use crate::lower::{JoinSide, JoinUsingError};
     use crate::span::TextSpan;
 
@@ -183,5 +211,32 @@ mod tests {
 
         assert_eq!(FrontendError::NoLawsDeclared.span(), None);
         assert_eq!(FrontendError::SqlParse { message: String::from("syntax error") }.span(), None);
+    }
+
+    #[test]
+    fn law_error_keeps_ir_values_and_wraps_registry_errors() {
+        let span = Some(TextSpan { offset: 3, len: 9 });
+        let ghost = TableRef { schema: None, name: RelationName::new("ghost") };
+        let unknown = IrError::UnknownTable(ghost.qualifier());
+
+        assert_eq!(
+            law_error(LawError::Ir(IrError::EmptyUniqueColumns), None),
+            FrontendError::Ir { source: IrError::EmptyUniqueColumns, span: None }
+        );
+        assert_eq!(
+            law_error(LawError::Host(HostError::Ir(unknown.clone())), span),
+            FrontendError::Ir { source: unknown.clone(), span }
+        );
+        assert_eq!(
+            law_error(LawError::Host(HostError::UnknownTable(ghost)), span),
+            FrontendError::Ir { source: unknown, span }
+        );
+
+        let not_open = LawError::FormNotOpen { law: LawName::new("foreign_key"), form: Form::Law };
+        let err = law_error(not_open.clone(), span);
+        assert_eq!(err, FrontendError::Law { source: not_open, span });
+        assert_eq!(err.to_string(), "`foreign_key` has no law form");
+        assert_eq!(err.span(), span);
+        assert!(err.source().is_some());
     }
 }
