@@ -2225,6 +2225,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlws-laws"
+version = "0.4.0"
+dependencies = [
+ "sqlws-ir",
+ "thiserror",
+]
+
+[[package]]
 name = "sqlws-solver"
 version = "0.4.0"
 dependencies = [
@@ -2232,6 +2240,7 @@ dependencies = [
  "insta",
  "proptest",
  "sqlws-ir",
+ "sqlws-laws",
  "thiserror",
  "z3",
 ]

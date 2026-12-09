@@ -1,0 +1,968 @@
+mod foreign_key;
+mod not_null;
+mod preserves_sum;
+mod unique;
+
+use sqlws_ir::{Claim, LawName, Probe, TableName};
+
+use crate::call::{Args, Call, Value};
+use crate::example::Example;
+use crate::host::TableRef;
+use crate::label::label;
+use crate::law::{Law, LawDoc, LawError};
+use crate::params::{Form, Forms, Params};
+use crate::shared::world::World;
+use crate::site::Site;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LawDef {
+    pub(crate) doc: LawDoc,
+    pub(crate) params: Params,
+    pub(crate) forms: Forms,
+    pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Vec<Probe>, LawError>,
+    pub(crate) holds: fn(&mut Args<'_>, &Site<'_>, &World<'_>) -> Result<bool, LawError>,
+    pub(crate) candidates: fn(&Site<'_>) -> Vec<Call>,
+    pub(crate) examples: fn() -> Vec<Example>,
+}
+
+impl LawDef {
+    pub(crate) const fn of<L: Law>(forms: Forms) -> Self {
+        Self {
+            doc: L::DOC,
+            params: L::PARAMS,
+            forms,
+            probes: probes_of::<L>,
+            holds: holds_of::<L>,
+            candidates: L::candidates,
+            examples: L::examples,
+        }
+    }
+}
+
+fn probes_of<L: Law>(args: &mut Args<'_>, site: &Site<'_>) -> Result<Vec<Probe>, LawError> {
+    L::bind(args, site)?.probes(site)
+}
+
+fn holds_of<L: Law>(
+    args: &mut Args<'_>,
+    site: &Site<'_>,
+    world: &World<'_>,
+) -> Result<bool, LawError> {
+    Ok(L::bind(args, site)?.holds(world)?)
+}
+
+pub(crate) const REGISTRY: &[LawDef] = &[
+    LawDef::of::<unique::Unique>(Forms::Both),
+    LawDef::of::<not_null::NotNull>(Forms::Both),
+    LawDef::of::<preserves_sum::PreservesSum>(Forms::Law),
+    LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
+];
+
+pub(crate) fn bound<T>(
+    def: &LawDef,
+    call: &Call,
+    site: &Site<'_>,
+    run: impl FnOnce(&mut Args<'_>) -> Result<T, LawError>,
+) -> Result<T, LawError> {
+    let law = || call.law().clone();
+    if !def.forms.has(site.form) {
+        return Err(LawError::FormNotOpen { law: law(), form: site.form });
+    }
+    let fields = def.params.fields(site.form);
+    if let Some((field, _)) = call.fields().find(|(field, _)| !fields.contains(field)) {
+        return Err(LawError::UnknownField { law: law(), field: field.to_owned() });
+    }
+    let mut args = Args::new(call);
+    if site.form == Form::Axiom {
+        args.mark_read(def.params.subject.table);
+        args.mark_read(def.params.subject.schema);
+    }
+    let result = run(&mut args)?;
+    if let Some(field) = args.first_unread() {
+        return Err(LawError::UnreadField { law: law(), field: field.to_owned() });
+    }
+    Ok(result)
+}
+
+#[must_use]
+pub fn names() -> Vec<LawName> {
+    REGISTRY.iter().map(|def| LawName::new(def.doc.name)).collect()
+}
+
+/// # Errors
+/// Returns [`LawError::UnknownLaw`] when no law has that name.
+pub fn params(law: &LawName) -> Result<Params, LawError> {
+    Ok(entry(law)?.params)
+}
+
+/// # Errors
+/// Returns [`LawError::UnknownLaw`] when no law has that name.
+pub fn forms(law: &LawName) -> Result<Forms, LawError> {
+    Ok(entry(law)?.forms)
+}
+
+/// # Errors
+/// Returns [`LawError::UnknownLaw`] when no law has that name.
+pub fn examples(law: &LawName) -> Result<Vec<Example>, LawError> {
+    Ok((entry(law)?.examples)())
+}
+
+/// # Errors
+/// Returns [`LawError::UnknownLaw`] when no law has that name.
+pub fn candidates(law: &LawName, site: &Site<'_>) -> Result<Vec<Call>, LawError> {
+    Ok((entry(law)?.candidates)(site))
+}
+
+/// # Errors
+/// Returns [`LawError`] when the law is unknown or the call lacks its subject table.
+pub fn axiom_subject(call: &Call) -> Result<TableRef, LawError> {
+    let subject = entry(call.law())?.params.subject;
+    Args::new(call).table(subject.table, subject.schema)
+}
+
+/// # Errors
+/// Returns [`LawError::UnknownLaw`] when no law has that name.
+pub fn as_axiom(call: &Call, table: &TableName) -> Result<Call, LawError> {
+    let subject = entry(call.law())?.params.subject;
+    Ok(call
+        .clone()
+        .with(subject.table, Value::Table(table.name().clone()))
+        .with(subject.schema, Value::Schema(table.schema().clone())))
+}
+
+/// # Errors
+/// Returns [`LawError`] when the call does not fit the law's parameters or its site.
+pub fn bind(call: &Call, site: &Site<'_>) -> Result<Vec<Claim>, LawError> {
+    let def = entry(call.law())?;
+    let probes = bound(def, call, site, |args| (def.probes)(args, site))?;
+    let label = label(&def.params, call, site)?;
+    Ok(vec![Claim { label, probes }])
+}
+
+/// # Errors
+/// Returns [`LawError`] when the call does not bind or the world lacks what the law reads.
+pub fn holds(call: &Call, site: &Site<'_>, world: &World<'_>) -> Result<bool, LawError> {
+    let def = entry(call.law())?;
+    bound(def, call, site, |args| (def.holds)(args, site, world))
+}
+
+fn entry(law: &LawName) -> Result<&'static LawDef, LawError> {
+    REGISTRY
+        .iter()
+        .find(|def| def.doc.name == law.as_str())
+        .ok_or_else(|| LawError::UnknownLaw { law: law.clone() })
+}
+
+#[must_use]
+pub fn readme_table() -> String {
+    let mut table = String::from("| Directive | Semantics |\n| :--- | :--- |\n");
+    for def in REGISTRY.iter().filter(|def| def.forms.has(Form::Law)) {
+        table.push_str(&readme_row(def));
+    }
+    table
+}
+
+fn readme_row(def: &LawDef) -> String {
+    format!("| `-- @law {}` | {} |\n", def.params.syntax(def.doc.name), def.doc.meaning)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use sqlws_ir::{
+        Axiom, Catalog, CellValue, Claim, ClaimLabel, ColumnName, IrError, JoinKind, LawName,
+        Message, Numeric, Piece, Probe, RelationName, Row, SchemaName, SqlType, TableInstance,
+        TableName, TypeContext, validate_plan,
+    };
+
+    use super::{
+        LawDef, as_axiom, axiom_subject, bind, bound, candidates, examples, forms, holds, names,
+        params,
+    };
+    use crate::call::{Args, Call, Value};
+    use crate::example::Example;
+    use crate::host::{Host, HostError, TableRef};
+    use crate::law::{Law, LawDoc, LawError};
+    use crate::params::{Form, Forms, Param, Params, SubjectFields};
+    use crate::relation::Relation;
+    use crate::shared::logic::always;
+    use crate::shared::world::{World, WorldError, sum};
+    use crate::site::Site;
+    use crate::testing::{PublicHost, public_catalog};
+
+    fn t() -> TableName {
+        TableName::public("t")
+    }
+
+    fn catalog() -> Catalog {
+        public_catalog(&[(
+            "t",
+            &[("a", SqlType::Int), ("b", SqlType::Text), ("copies", SqlType::Int)],
+        )])
+    }
+
+    fn call(law: &str, values: Vec<(&str, Value)>) -> Call {
+        values
+            .into_iter()
+            .fold(Call::new(LawName::new(law)), |call, (field, value)| call.with(field, value))
+    }
+
+    fn unique(columns: &[&str]) -> Call {
+        call("unique", vec![("columns", Value::columns(columns))])
+    }
+
+    fn not_null(column: &str) -> Call {
+        call("not_null", vec![("column", Value::column(column))])
+    }
+
+    fn in_form(call: &Call, form: Form) -> Call {
+        match form {
+            Form::Law => call.clone(),
+            Form::Axiom => as_axiom(call, &t()).unwrap(),
+        }
+    }
+
+    fn at_t<T>(form: Form, run: impl FnOnce(&Catalog, &Site<'_>) -> T) -> T {
+        let catalog = catalog();
+        let host = PublicHost { catalog: &catalog };
+        let subject = match form {
+            Form::Law => {
+                let scan = Relation::from_table(&catalog, &t()).unwrap().into_plan();
+                Relation::from_plan(&catalog, scan).unwrap()
+            }
+            Form::Axiom => host.relation(&TableRef::of(&t())).unwrap(),
+        };
+        run(&catalog, &Site { subject: &subject, host: &host, form })
+    }
+
+    fn bind_at_t(form: Form, call: &Call) -> Result<Vec<Claim>, LawError> {
+        at_t(form, |_, site| bind(&in_form(call, form), site))
+    }
+
+    fn one_claim(form: Form, call: &Call) -> Claim {
+        let claims = bind_at_t(form, call).unwrap();
+        assert_eq!(claims.len(), 1, "{call:?}");
+        claims.into_iter().next().unwrap()
+    }
+
+    fn label_text(form: Form, call: &Call) -> String {
+        one_claim(form, call).label.text
+    }
+
+    fn with_nulls_distinct(call: Call) -> Call {
+        call.with("nulls_distinct", Value::Flag(true))
+    }
+
+    fn column_names(names: &[&str]) -> Vec<ColumnName> {
+        names.iter().copied().map(ColumnName::new).collect()
+    }
+
+    #[test]
+    fn labels_equal_todays_display() {
+        let flag_false = unique(&["a"]).with("nulls_distinct", Value::Flag(false));
+        let law_cases = [
+            (unique(&["a", "b"]), "unique(a, b)"),
+            (with_nulls_distinct(unique(&["a", "b"])), "unique(a, b, nulls_distinct = true)"),
+            (flag_false, "unique(a)"),
+            (not_null("a"), "not_null(a)"),
+        ];
+        for (call, expected) in &law_cases {
+            assert_eq!(label_text(Form::Law, call), *expected);
+        }
+        let axiom_cases = [
+            (unique(&["a", "b"]), "unique(public.t.a, public.t.b)"),
+            (with_nulls_distinct(unique(&["a"])), "unique(public.t.a, nulls_distinct = true)"),
+            (not_null("a"), "not_null(public.t.a)"),
+        ];
+        for (call, expected) in &axiom_cases {
+            assert_eq!(label_text(Form::Axiom, call), *expected);
+        }
+    }
+
+    #[test]
+    fn labels_print_as_the_ir_display_does() {
+        let law =
+            sqlws_ir::Law::Unique { columns: column_names(&["a", "b"]), nulls_distinct: true };
+        let axiom =
+            Axiom::Unique { table: t(), columns: column_names(&["a"]), nulls_distinct: true };
+        let not_null_axiom = Axiom::NotNull { table: t(), column: ColumnName::new("a") };
+        let not_null_law = sqlws_ir::Law::NotNull { column: ColumnName::new("a") };
+        assert_eq!(
+            label_text(Form::Law, &with_nulls_distinct(unique(&["a", "b"]))),
+            law.to_string()
+        );
+        assert_eq!(
+            label_text(Form::Axiom, &with_nulls_distinct(unique(&["a"]))),
+            axiom.to_string()
+        );
+        assert_eq!(label_text(Form::Law, &not_null("a")), not_null_law.to_string());
+        assert_eq!(label_text(Form::Axiom, &not_null("a")), not_null_axiom.to_string());
+    }
+
+    #[test]
+    fn labels_name_the_law_and_the_subject_table_in_axiom_form() {
+        let law_label = one_claim(Form::Law, &unique(&["a"])).label;
+        let axiom_label = one_claim(Form::Axiom, &unique(&["a"])).label;
+        let expected = |text: &str, on| ClaimLabel {
+            law: LawName::new("unique"),
+            text: text.to_owned(),
+            part_of: None,
+            on,
+        };
+        assert_eq!(law_label, expected("unique(a)", None));
+        assert_eq!(axiom_label, expected("unique(public.t.a)", Some(t())));
+    }
+
+    #[test]
+    fn bind_rejects_a_bad_call() {
+        let law = |name: &str| LawName::new(name);
+        assert_eq!(
+            bind_at_t(Form::Law, &call("nope", vec![])),
+            Err(LawError::UnknownLaw { law: law("nope") })
+        );
+        assert_eq!(
+            bind_at_t(Form::Law, &not_null("a").with("nulls_distinct", Value::Flag(true))),
+            Err(LawError::UnknownField {
+                law: law("not_null"),
+                field: String::from("nulls_distinct")
+            })
+        );
+        assert_eq!(
+            bind_at_t(Form::Law, &not_null("a").with("table", Value::table("t"))),
+            Err(LawError::UnknownField { law: law("not_null"), field: String::from("table") })
+        );
+        assert_eq!(
+            bind_at_t(Form::Law, &call("not_null", vec![])),
+            Err(LawError::MissingField { law: law("not_null"), field: "column" })
+        );
+        assert_eq!(
+            bind_at_t(Form::Law, &call("not_null", vec![("column", Value::Flag(true))])),
+            Err(LawError::WrongKind {
+                law: law("not_null"),
+                field: "column",
+                expected: "a column"
+            })
+        );
+    }
+
+    #[test]
+    fn bind_rejects_values_of_another_kind() {
+        let law = LawName::new("unique");
+        assert_eq!(
+            bind_at_t(Form::Law, &call("unique", vec![("columns", Value::column("a"))])),
+            Err(LawError::WrongKind {
+                law: law.clone(),
+                field: "columns",
+                expected: "a column list"
+            })
+        );
+        assert_eq!(
+            bind_at_t(Form::Law, &unique(&["a"]).with("nulls_distinct", Value::column("a"))),
+            Err(LawError::WrongKind { law, field: "nulls_distinct", expected: "true or false" })
+        );
+    }
+
+    #[derive(Debug, Clone)]
+    struct ReadsNothing;
+
+    impl Law for ReadsNothing {
+        const DOC: LawDoc = LawDoc { name: "reads_nothing", meaning: "Reads no argument." };
+        const PARAMS: Params = Params {
+            positional: &[Param::Column("column")],
+            options: &[],
+            subject: SubjectFields::TABLE,
+        };
+
+        fn bind(_: &mut Args<'_>, _: &Site<'_>) -> Result<Self, LawError> {
+            Ok(Self)
+        }
+
+        fn probes(&self, _: &Site<'_>) -> Result<Vec<Probe>, LawError> {
+            Ok(Vec::new())
+        }
+
+        fn holds(&self, _: &World<'_>) -> Result<bool, WorldError> {
+            Ok(true)
+        }
+
+        fn candidates(_: &Site<'_>) -> Vec<Call> {
+            Vec::new()
+        }
+
+        fn examples() -> Vec<Example> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn bind_reports_an_unread_field() {
+        let def = LawDef::of::<ReadsNothing>(Forms::Both);
+        let call = call("reads_nothing", vec![("column", Value::column("a"))]);
+        let result =
+            at_t(Form::Law, |_, site| bound(&def, &call, site, |args| (def.probes)(args, site)));
+        assert_eq!(
+            result,
+            Err(LawError::UnreadField {
+                law: LawName::new("reads_nothing"),
+                field: String::from("column"),
+            })
+        );
+    }
+
+    #[test]
+    fn bound_checks_the_form_before_the_fields() {
+        let def = LawDef::of::<ReadsNothing>(Forms::Axiom);
+        let call = call("reads_nothing", vec![("nope", Value::column("a"))]);
+        let result =
+            at_t(Form::Law, |_, site| bound(&def, &call, site, |args| (def.probes)(args, site)));
+        assert_eq!(
+            result,
+            Err(LawError::FormNotOpen { law: LawName::new("reads_nothing"), form: Form::Law })
+        );
+    }
+
+    #[test]
+    fn unique_keeps_todays_validation_errors() {
+        let empty = call("unique", vec![("columns", Value::Columns(Vec::new()))]);
+        assert_eq!(bind_at_t(Form::Law, &empty), Err(LawError::Ir(IrError::EmptyUniqueColumns)));
+        assert_eq!(
+            bind_at_t(Form::Law, &unique(&["a", "zz", "a"])),
+            Err(LawError::Ir(IrError::DuplicateColumnName(ColumnName::new("a"))))
+        );
+        for (form, expected) in [(Form::Law, "zz"), (Form::Axiom, "public.t.zz")] {
+            let Err(LawError::Ir(IrError::UnknownColumn(column))) =
+                bind_at_t(form, &unique(&["a", "zz"]))
+            else {
+                panic!("`unique(a, zz)` must name an unknown column in {form} form");
+            };
+            assert_eq!(column.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn bind_reports_an_ambiguous_output_column() {
+        let catalog = catalog();
+        let host = PublicHost { catalog: &catalog };
+        let left = Relation::from_table(&catalog, &t()).unwrap();
+        let right =
+            Relation::from_table(&catalog, &t()).unwrap().rename(&RelationName::new("r")).unwrap();
+        let subject = left.join(JoinKind::Inner, right, always()).unwrap();
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        assert!(matches!(
+            bind(&not_null("a"), &site),
+            Err(LawError::Ir(IrError::AmbiguousColumn(column))) if column.as_str() == "a"
+        ));
+    }
+
+    fn only_probe(form: Form, call: &Call) -> Probe {
+        let claim = one_claim(form, call);
+        assert_eq!(claim.probes.len(), 1, "{call:?}");
+        claim.probes.into_iter().next().unwrap()
+    }
+
+    fn probe_columns(probe: &Probe) -> Vec<String> {
+        let output = validate_plan(&catalog(), &probe.rows).unwrap();
+        output.columns.iter().map(|column| column.name.to_string()).collect()
+    }
+
+    #[test]
+    fn unique_on_a_column_named_copies() {
+        for form in [Form::Law, Form::Axiom] {
+            let probe = only_probe(form, &unique(&["copies"]));
+            assert_eq!(probe_columns(&probe), ["copies", "copies_1"]);
+            let copies = ColumnName::new("copies");
+            let count = ColumnName::new("copies_1");
+            let says = Message(vec![
+                Piece::Text(String::from("copies = ")),
+                Piece::Value(copies),
+                Piece::Text(String::from(": ")),
+                Piece::Count(count),
+                Piece::Text(String::from(" rows")),
+            ]);
+            assert_eq!(probe.says, says);
+        }
+    }
+
+    fn text(piece: &str) -> Piece {
+        Piece::Text(piece.to_owned())
+    }
+
+    #[test]
+    fn probes_validate_and_say_what_decisions_fixes() {
+        let column = |name: &str| ColumnName::new(name);
+        let unique_says = Message(vec![
+            text("a = "),
+            Piece::Value(column("a")),
+            text(", b = "),
+            Piece::Value(column("b")),
+            text(": "),
+            Piece::Count(column("copies")),
+            text(" rows"),
+        ]);
+        for form in [Form::Law, Form::Axiom] {
+            let not_null_probe = only_probe(form, &not_null("a"));
+            assert_eq!(probe_columns(&not_null_probe), ["a", "b", "copies"]);
+            assert_eq!(not_null_probe.says, Message(vec![text("a is NULL")]));
+            let unique_probe = only_probe(form, &unique(&["a", "b"]));
+            assert_eq!(probe_columns(&unique_probe), ["a", "b", "copies"]);
+            assert_eq!(unique_probe.says, unique_says);
+            let distinct_probe = only_probe(form, &with_nulls_distinct(unique(&["a", "b"])));
+            assert_eq!(probe_columns(&distinct_probe), ["a", "b", "copies"]);
+            assert_eq!(distinct_probe.says, unique_says);
+        }
+    }
+
+    #[test]
+    fn axiom_subject_and_as_axiom_round_trip() {
+        for table in [t(), TableName::qualified("Billing", "Order Items")] {
+            let axiom = as_axiom(&not_null("a"), &table).unwrap();
+            assert_eq!(axiom.get("table"), Some(&Value::Table(table.name().clone())));
+            assert_eq!(axiom.get("schema"), Some(&Value::Schema(table.schema().clone())));
+            assert_eq!(axiom.get("column"), Some(&Value::column("a")));
+            assert_eq!(axiom_subject(&axiom), Ok(TableRef::of(&table)));
+        }
+    }
+
+    #[test]
+    fn axiom_subject_reads_an_absent_schema_as_none() {
+        let axiom = not_null("a").with("table", Value::table("t"));
+        let expected = TableRef { schema: None, name: RelationName::new("t") };
+        assert_eq!(axiom_subject(&axiom), Ok(expected));
+        assert_eq!(
+            axiom_subject(&not_null("a")),
+            Err(LawError::MissingField { law: LawName::new("not_null"), field: "table" })
+        );
+        let schema_only = not_null("a").with("schema", Value::Schema(SchemaName::public()));
+        assert_eq!(
+            axiom_subject(&schema_only),
+            Err(LawError::MissingField { law: LawName::new("not_null"), field: "table" })
+        );
+        let wrong_schema = axiom.with("schema", Value::column("public"));
+        assert_eq!(
+            axiom_subject(&wrong_schema),
+            Err(LawError::WrongKind {
+                law: LawName::new("not_null"),
+                field: "schema",
+                expected: "a schema",
+            })
+        );
+    }
+
+    fn first_form(law: &LawName) -> Form {
+        match forms(law).unwrap() {
+            Forms::Law | Forms::Both => Form::Law,
+            Forms::Axiom => Form::Axiom,
+        }
+    }
+
+    fn verdict_from_holds(law: &LawName, example: &Example) -> Result<bool, LawError> {
+        let catalog = example.catalog();
+        let host = PublicHost { catalog: &catalog };
+        let subject = host.relation(&TableRef::of(&example.subject)).unwrap();
+        let form = first_form(law);
+        let call = match form {
+            Form::Law => example.call.clone(),
+            Form::Axiom => as_axiom(&example.call, &example.subject).unwrap(),
+        };
+        let dataset = example.dataset();
+        let world = World::new(&dataset[&example.subject], &dataset);
+        holds(&call, &Site { subject: &subject, host: &host, form }, &world)
+    }
+
+    #[test]
+    fn every_example_gets_its_verdict_from_holds() {
+        for law in names() {
+            let examples = examples(&law).unwrap();
+            assert!(!examples.is_empty(), "`{law}` has no example");
+            for example in &examples {
+                assert_eq!(example.call.law(), &law, "{}", example.name);
+                let verdict = verdict_from_holds(&law, example);
+                assert_eq!(verdict, Ok(example.holds), "`{law}` example `{}`", example.name);
+            }
+        }
+    }
+
+    #[test]
+    fn names_follow_the_registry() {
+        let names = names();
+        assert_eq!(names[..2], [LawName::new("unique"), LawName::new("not_null")]);
+        for law in &names {
+            assert_eq!(params(law).unwrap(), super::entry(law).unwrap().params);
+        }
+        assert_eq!(
+            params(&LawName::new("nope")),
+            Err(LawError::UnknownLaw { law: LawName::new("nope") })
+        );
+    }
+
+    fn bind_at(
+        catalog: &Catalog,
+        subject: &TableName,
+        form: Form,
+        call: &Call,
+    ) -> Result<Vec<Claim>, LawError> {
+        let relation = Relation::from_table(catalog, subject)?;
+        let host = PublicHost { catalog };
+        let site = Site { subject: &relation, host: &host, form };
+        match form {
+            Form::Law => bind(call, &site),
+            Form::Axiom => bind(&as_axiom(call, subject)?, &site),
+        }
+    }
+
+    fn claim_at(catalog: &Catalog, subject: &TableName, form: Form, call: &Call) -> Claim {
+        let claims = bind_at(catalog, subject, form, call).unwrap();
+        let [claim] = <[Claim; 1]>::try_from(claims).expect("one claim");
+        claim
+    }
+
+    fn foreign_key_call(child: &str, parent: &str, column: &str) -> Call {
+        Call::new(LawName::new("foreign_key"))
+            .with("child_column", Value::column(child))
+            .with("parent_table", Value::table(parent))
+            .with("parent_column", Value::column(column))
+    }
+
+    fn preserves_sum_call(table: &str, input: &str, output: &str) -> Call {
+        Call::new(LawName::new("preserves_sum"))
+            .with("input_table", Value::table(table))
+            .with("input_column", Value::column(input))
+            .with("output_column", Value::column(output))
+    }
+
+    fn family() -> Catalog {
+        public_catalog(&[
+            ("child", &[("parent_id", SqlType::Int)]),
+            ("parent", &[("id", SqlType::Int)]),
+        ])
+    }
+
+    fn ledger() -> Catalog {
+        public_catalog(&[
+            ("orders", &[("amount", SqlType::Int)]),
+            ("out", &[("total", SqlType::Numeric)]),
+        ])
+    }
+
+    fn renamed(mut catalog: Catalog, from: &TableName, to: &TableName) -> Catalog {
+        let schema = catalog.tables.remove(from).expect("the table to rename");
+        catalog.tables.insert(to.clone(), schema);
+        catalog
+    }
+
+    fn one_column(column: &str, cells: Vec<CellValue>) -> TableInstance {
+        TableInstance {
+            columns: vec![ColumnName::new(column)],
+            rows: cells.into_iter().map(|cell| Row { cells: vec![cell] }).collect(),
+        }
+    }
+
+    fn numeric(text: &str) -> CellValue {
+        CellValue::Numeric(Numeric::parse_output(text).expect("a numeric literal"))
+    }
+
+    fn output_names(catalog: &Catalog, claim: &Claim) -> Vec<String> {
+        assert_eq!(claim.probes.len(), 1);
+        let output = validate_plan(catalog, &claim.probes[0].rows).expect("the probe validates");
+        output.columns.iter().map(|column| column.name.as_str().to_owned()).collect()
+    }
+
+    #[test]
+    fn foreign_key_label_equals_todays_display() {
+        let child = TableName::public("child");
+        let call = foreign_key_call("parent_id", "parent", "id");
+        let claim = claim_at(&family(), &child, Form::Axiom, &call);
+        assert_eq!(claim.label.text, "foreign_key(public.child.parent_id -> public.parent.id)");
+        assert_eq!(claim.label.law, LawName::new("foreign_key"));
+        assert_eq!(claim.label.on, Some(child));
+        assert_eq!(claim.label.part_of, None);
+    }
+
+    #[test]
+    fn foreign_key_has_no_law_form_yet() {
+        let call = foreign_key_call("parent_id", "parent", "id");
+        let bound = bind_at(&family(), &TableName::public("child"), Form::Law, &call);
+        assert!(matches!(bound, Err(LawError::FormNotOpen { form: Form::Law, .. })), "{bound:?}");
+    }
+
+    #[test]
+    fn foreign_key_rejects_mixed_types() {
+        let catalog = public_catalog(&[
+            ("child", &[("parent_id", SqlType::Int)]),
+            ("parent", &[("id", SqlType::Text)]),
+        ]);
+        let call = foreign_key_call("parent_id", "parent", "id");
+        assert_eq!(
+            bind_at(&catalog, &TableName::public("child"), Form::Axiom, &call),
+            Err(LawError::Ir(IrError::ForeignKeyTypeMismatch {
+                child: SqlType::Int,
+                parent: SqlType::Text,
+            }))
+        );
+    }
+
+    #[test]
+    fn foreign_key_reports_an_unknown_parent() {
+        let call = foreign_key_call("parent_id", "nope", "id");
+        let bound = bind_at(&family(), &TableName::public("child"), Form::Axiom, &call);
+        assert!(matches!(bound, Err(LawError::Host(HostError::UnknownTable(_)))), "{bound:?}");
+    }
+
+    #[test]
+    fn foreign_key_checks_the_child_column_before_the_parent_table() {
+        let call = foreign_key_call("zz", "nope", "id");
+        let bound = bind_at(&family(), &TableName::public("child"), Form::Axiom, &call);
+        assert!(matches!(bound, Err(LawError::Ir(IrError::UnknownColumn(_)))), "{bound:?}");
+    }
+
+    #[test]
+    fn probe_validates_for_a_self_reference() {
+        let catalog = public_catalog(&[("t", &[("id", SqlType::Int), ("boss_id", SqlType::Int)])]);
+        let call = foreign_key_call("boss_id", "t", "id");
+        let claim = claim_at(&catalog, &TableName::public("t"), Form::Axiom, &call);
+        assert_eq!(output_names(&catalog, &claim), ["key"]);
+    }
+
+    #[test]
+    fn preserves_sum_label_equals_todays_display() {
+        let call = preserves_sum_call("orders", "amount", "total");
+        let claim = claim_at(&ledger(), &TableName::public("out"), Form::Law, &call);
+        assert_eq!(claim.label.text, "preserves_sum(public.orders.amount -> total)");
+        assert_eq!(claim.label.law, LawName::new("preserves_sum"));
+        assert_eq!(claim.label.on, None);
+        assert_eq!(claim.label.part_of, None);
+    }
+
+    #[test]
+    fn label_quotes_a_table_as_display_does() {
+        let table = TableName::qualified("Billing", "Order Items");
+        let catalog = renamed(ledger(), &TableName::public("orders"), &table);
+        let call = preserves_sum_call("Order Items", "amount", "total")
+            .with("input_schema", Value::schema("Billing"));
+        let claim = claim_at(&catalog, &TableName::public("out"), Form::Law, &call);
+        assert_eq!(claim.label.text, format!("preserves_sum({table}.amount -> total)"));
+    }
+
+    #[test]
+    fn preserves_sum_keeps_todays_type_errors() {
+        let catalog = public_catalog(&[
+            ("orders", &[("amount", SqlType::Int), ("note", SqlType::Text)]),
+            ("out", &[("total", SqlType::Numeric), ("label", SqlType::Text)]),
+        ]);
+        let out = TableName::public("out");
+        let mismatch = |context| {
+            Err(LawError::Ir(IrError::TypeMismatch {
+                expected: SqlType::Int,
+                actual: SqlType::Text,
+                context,
+            }))
+        };
+        let input = preserves_sum_call("orders", "note", "total");
+        let output = preserves_sum_call("orders", "amount", "label");
+        let both = preserves_sum_call("orders", "note", "label");
+        assert_eq!(
+            bind_at(&catalog, &out, Form::Law, &input),
+            mismatch(TypeContext::PreservesSumInputColumn)
+        );
+        assert_eq!(
+            bind_at(&catalog, &out, Form::Law, &output),
+            mismatch(TypeContext::PreservesSumOutputColumn)
+        );
+        assert_eq!(
+            bind_at(&catalog, &out, Form::Law, &both),
+            mismatch(TypeContext::PreservesSumInputColumn)
+        );
+    }
+
+    #[test]
+    fn probe_validates_when_the_query_scans_the_input_table() {
+        let catalog = ledger();
+        let call = preserves_sum_call("orders", "amount", "amount");
+        let claim = claim_at(&catalog, &TableName::public("orders"), Form::Law, &call);
+        assert_eq!(output_names(&catalog, &claim), ["input", "output"]);
+    }
+
+    #[test]
+    fn holds_reads_the_resolved_table() {
+        let (public_orders, billing_orders) =
+            (TableName::public("orders"), TableName::qualified("billing", "orders"));
+        let out = TableName::public("out");
+        let mut catalog = ledger();
+        let schema = catalog.tables[&public_orders].clone();
+        catalog.tables.insert(billing_orders.clone(), schema);
+        let dataset = BTreeMap::from([
+            (billing_orders, one_column("amount", vec![CellValue::Int(5)])),
+            (public_orders, one_column("amount", vec![CellValue::Int(9)])),
+            (out.clone(), one_column("total", vec![numeric("5")])),
+        ]);
+        let subject = Relation::from_table(&catalog, &out).unwrap();
+        let host = PublicHost { catalog: &catalog };
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let world = World::new(&dataset[&out], &dataset);
+        let call = preserves_sum_call("orders", "amount", "total");
+        let billing = call.clone().with("input_schema", Value::schema("billing"));
+        assert_eq!(holds(&billing, &site, &world), Ok(true));
+        assert_eq!(holds(&call, &site, &world), Ok(false));
+    }
+
+    #[test]
+    fn sum_rejects_a_non_finite_cell() {
+        let rows = one_column("a", vec![CellValue::Int(1), CellValue::Numeric(Numeric::NaN)]);
+        let summed = sum(&rows, &ColumnName::new("a"));
+        assert!(matches!(summed, Err(WorldError::NonFinite { .. })), "{summed:?}");
+    }
+
+    #[test]
+    fn sum_is_exact_and_reads_no_rows_as_zero() {
+        let a = ColumnName::new("a");
+        let total = |cells| sum(&one_column("a", cells), &a).unwrap();
+        let equal = |left, right| total(left).compare(total(right)).unwrap();
+        assert!(equal(vec![CellValue::Int(3)], vec![numeric("1.5"), numeric("1.5")]).is_eq());
+        assert!(equal(vec![numeric("0.1"), numeric("0.2")], vec![numeric("0.30")]).is_eq());
+        assert!(equal(vec![], vec![CellValue::Null, CellValue::Null]).is_eq());
+        assert!(equal(vec![CellValue::Int(0)], vec![]).is_eq());
+        assert!(equal(vec![numeric("-0.5")], vec![]).is_lt());
+        assert!(equal(vec![numeric("2.01")], vec![CellValue::Int(2)]).is_gt());
+    }
+
+    #[test]
+    fn sum_reports_overflow_and_cells_it_cannot_add() {
+        let a = ColumnName::new("a");
+        let overflow = one_column("a", vec![CellValue::Int(i128::MAX), CellValue::Int(1)]);
+        assert_eq!(sum(&overflow, &a).err(), Some(WorldError::Overflow));
+        let text = CellValue::Text(String::from("x"));
+        assert_eq!(
+            sum(&one_column("a", vec![text.clone()]), &a).err(),
+            Some(WorldError::NotSummable { column: a.clone(), value: text })
+        );
+        assert_eq!(
+            sum(&one_column("a", vec![]), &ColumnName::new("b")).err(),
+            Some(WorldError::MissingColumn(ColumnName::new("b")))
+        );
+    }
+
+    #[test]
+    fn probes_say_what_decisions_fixes_for_foreign_key_and_preserves_sum() {
+        let call = foreign_key_call("parent_id", "parent", "id");
+        let child = TableName::public("child");
+        let claim = claim_at(&family(), &child, Form::Axiom, &call);
+        assert_eq!(
+            claim.probes[0].says,
+            Message(vec![
+                text("parent_id = "),
+                Piece::Value(ColumnName::new("key")),
+                text(" has no row in public.parent.id"),
+            ])
+        );
+        let call = preserves_sum_call("orders", "amount", "total");
+        let out = TableName::public("out");
+        let claim = claim_at(&ledger(), &out, Form::Law, &call);
+        assert_eq!(
+            claim.probes[0].says,
+            Message(vec![
+                text("SUM(total) = "),
+                Piece::Count(ColumnName::new("output")),
+                text(", SUM(public.orders.amount) = "),
+                Piece::Count(ColumnName::new("input")),
+            ])
+        );
+    }
+
+    #[test]
+    fn names_list_the_four_laws_in_registry_order() {
+        let expected = ["unique", "not_null", "preserves_sum", "foreign_key"].map(LawName::new);
+        assert_eq!(names(), expected);
+        assert_eq!(forms(&LawName::new("preserves_sum")), Ok(Forms::Law));
+        assert_eq!(forms(&LawName::new("foreign_key")), Ok(Forms::Axiom));
+    }
+
+    #[test]
+    fn table_fields_report_a_missing_or_wrong_value() {
+        let out = TableName::public("out");
+        let law = LawName::new("preserves_sum");
+        let no_table = Call::new(law.clone())
+            .with("input_column", Value::column("amount"))
+            .with("output_column", Value::column("total"));
+        let column_as_table = no_table.clone().with("input_table", Value::column("orders"));
+        let table_as_schema = preserves_sum_call("orders", "amount", "total")
+            .with("input_schema", Value::table("public"));
+        assert_eq!(
+            bind_at(&ledger(), &out, Form::Law, &no_table),
+            Err(LawError::MissingField { law: law.clone(), field: "input_table" })
+        );
+        assert_eq!(
+            bind_at(&ledger(), &out, Form::Law, &column_as_table),
+            Err(LawError::WrongKind {
+                law: law.clone(),
+                field: "input_table",
+                expected: "a table"
+            })
+        );
+        assert_eq!(
+            bind_at(&ledger(), &out, Form::Law, &table_as_schema),
+            Err(LawError::WrongKind { law, field: "input_schema", expected: "a schema" })
+        );
+    }
+
+    #[test]
+    fn foreign_key_and_preserves_sum_examples_are_the_planned_ones() {
+        let names = |law| -> Vec<&str> {
+            examples(&LawName::new(law)).unwrap().iter().map(|example| example.name).collect()
+        };
+        assert_eq!(
+            names("foreign_key"),
+            [
+                "empty_child",
+                "empty_parent",
+                "null_child_key",
+                "null_parent_key",
+                "duplicate_children",
+                "duplicate_parents",
+                "missing_parent",
+            ]
+        );
+        assert_eq!(
+            names("preserves_sum"),
+            [
+                "both_empty",
+                "empty_output_zero_input",
+                "empty_output",
+                "null_cells_are_skipped",
+                "all_null_reads_as_zero",
+                "duplicate_rows",
+                "lost_row",
+                "int_against_numeric",
+            ]
+        );
+    }
+
+    #[test]
+    fn candidates_pair_columns_by_type() {
+        let catalog = public_catalog(&[
+            ("child", &[("id", SqlType::Int), ("note", SqlType::Text)]),
+            ("parent", &[("id", SqlType::Int), ("label", SqlType::Text)]),
+        ]);
+        let subject = Relation::from_table(&catalog, &TableName::public("child")).unwrap();
+        let host = PublicHost { catalog: &catalog };
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let parent = |child: &str, column: &str| {
+            Call::new(LawName::new("foreign_key"))
+                .with("child_column", Value::column(child))
+                .with("parent_table", Value::table("parent"))
+                .with("parent_schema", Value::schema("public"))
+                .with("parent_column", Value::column(column))
+        };
+        assert_eq!(
+            candidates(&LawName::new("foreign_key"), &site),
+            Ok(vec![parent("id", "id"), parent("note", "label")])
+        );
+        let input = |table: &str| {
+            preserves_sum_call(table, "id", "id").with("input_schema", Value::schema("public"))
+        };
+        assert_eq!(
+            candidates(&LawName::new("preserves_sum"), &site),
+            Ok(vec![input("child"), input("parent")])
+        );
+    }
+}

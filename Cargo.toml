@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ir", "crates/frontend", "crates/solver", "crates/cli"]
+members = ["crates/ir", "crates/laws", "crates/frontend", "crates/solver", "crates/cli"]
 
 [workspace.package]
 version = "0.4.0"
@@ -12,6 +12,7 @@ readme = "README.md"
 
 [workspace.dependencies]
 sqlws-ir = { path = "crates/ir", version = "0.4.0" }
+sqlws-laws = { path = "crates/laws", version = "0.4.0" }
 sqlws-frontend = { path = "crates/frontend", version = "0.4.0" }
 sqlws-solver = { path = "crates/solver", version = "0.4.0" }
 

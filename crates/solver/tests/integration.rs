@@ -12,6 +12,8 @@ mod fuzz;
 mod fuzz_oracle;
 #[path = "integration/input_domain.rs"]
 mod input_domain;
+#[path = "integration/law_checks/mod.rs"]
+mod law_checks;
 #[path = "integration/multipart.rs"]
 mod multipart;
 #[path = "integration/numeric.rs"]
