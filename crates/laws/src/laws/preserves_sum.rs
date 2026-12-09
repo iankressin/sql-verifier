@@ -1,11 +1,14 @@
-use sqlws_ir::{CellValue, ColumnName, LawName, Numeric, Probe, SqlType, TableName};
+use sqlws_ir::{
+    CellValue, ColumnName, IrError, LawName, Numeric, Probe, SqlType, TableName, TypeContext,
+};
 
 use crate::call::{Args, Call, Value};
 use crate::example::{Example, ExampleTable};
 use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
-use crate::shared::totals::{Compare, Measure, Totals, summable};
+use crate::shared::options::filtered::Filtered;
+use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
 use crate::shared::world::{World, WorldError};
 use crate::site::Site;
 
@@ -36,13 +39,16 @@ impl Law for PreservesSum {
         let input = args.table("input_table", "input_schema")?;
         let input_column = args.column("input_column")?;
         let output_column = args.column("output_column")?;
-        let totals = Totals::bind(
-            site,
-            &input,
-            Measure::Sum(input_column),
-            Measure::Sum(output_column),
-            Compare::Equal,
+        let rows = site.host.relation(&input)?;
+        let input_measure =
+            Measure::sum(&rows, input_column, not_summable(TypeContext::PreservesSumInputColumn))?;
+        let output_measure = Measure::sum(
+            site.subject,
+            output_column,
+            not_summable(TypeContext::PreservesSumOutputColumn),
         )?;
+        let input = InputSide { table: input, filter: Filtered::default(), measure: input_measure };
+        let totals = Totals::bind(site, input, output_measure, Compare::Equal)?;
         Ok(Self { totals })
     }
 
@@ -80,6 +86,10 @@ impl Law for PreservesSum {
         examples.extend(int_against_numeric());
         examples
     }
+}
+
+fn not_summable(context: TypeContext) -> impl FnOnce(SqlType) -> LawError {
+    move |actual| LawError::Ir(IrError::TypeMismatch { expected: SqlType::Int, actual, context })
 }
 
 fn input_columns(site: &Site<'_>) -> Vec<(TableName, ColumnName)> {

@@ -123,6 +123,11 @@ impl Total {
     }
 }
 
+pub(crate) fn count(rows: &TableInstance) -> Result<Total, WorldError> {
+    let units = i128::try_from(rows.rows.len()).map_err(|_| WorldError::Overflow)?;
+    Ok(Total { units, scale: 0 })
+}
+
 pub(crate) fn sum(rows: &TableInstance, column: &ColumnName) -> Result<Total, WorldError> {
     cells(rows, column)?.into_iter().try_fold(Total::ZERO, |total, cell| {
         summand(cell, column)?.map_or(Ok(total), |addend| total.plus(addend))
@@ -150,11 +155,12 @@ fn summand(cell: &CellValue, column: &ColumnName) -> Result<Option<Total>, World
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
     use std::collections::BTreeMap;
 
-    use sqlws_ir::{Decimal, TableInstance, TableName};
+    use sqlws_ir::{CellValue, ColumnName, Decimal, Row, TableInstance, TableName};
 
-    use super::{Total, World, WorldError};
+    use super::{Total, World, WorldError, count};
 
     fn decimal(text: &str) -> Decimal {
         Decimal::from_plain_str(text).unwrap()
@@ -162,6 +168,22 @@ mod tests {
 
     fn total(text: &str) -> Total {
         Total::of_decimal(&decimal(text)).unwrap()
+    }
+
+    #[test]
+    fn count_reads_rows() {
+        let row = |value: Option<i128>| Row {
+            cells: vec![value.map_or(CellValue::Null, CellValue::Int)],
+        };
+        let columns = vec![ColumnName::new("a")];
+        let three = TableInstance {
+            columns: columns.clone(),
+            rows: vec![row(Some(1)), row(None), row(Some(1))],
+        };
+        let empty = TableInstance { columns, rows: Vec::new() };
+
+        assert_eq!(count(&three).unwrap().compare(total("3")), Ok(Ordering::Equal));
+        assert_eq!(count(&empty).unwrap().compare(total("0")), Ok(Ordering::Equal));
     }
 
     #[test]
