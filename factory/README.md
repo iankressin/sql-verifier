@@ -45,7 +45,18 @@ A resolved stop resumes the unfinished task as the next wave, attempt 2, on the 
 
 ## Setup
 
-Create the labels `factory:plan` and `factory:needs-human` on `iankressin/sqlws`. Install the Cursor GitHub App on that repository. After this pull request is merged, the repository owner deploys the agent from `factory/` with `cursorAccount` and `serve --cursor-events`. The channel asks for `contents-write` so it can create refs. No GitHub token is placed in a cloud agent's environment.
+Create the labels `factory:plan` and `factory:needs-human` on `iankressin/sqlws`. Install the Cursor GitHub App on that repository. After this pull request is merged, the repository owner deploys the agent from the repository root:
+
+```bash
+npx --yes @grok/agent-sdk@0.7.8 deploy \
+  --dir . \
+  --repo https://github.com/iankressin/sqlws \
+  --ref main \
+  --cursor-events-repo iankressin/sqlws \
+  --team <id>
+```
+
+Hosting installs and serves `/workspace`, the clone root. `bot` is a symlink to `factory/bot`, and the root `package.json` installs `zod` and `@grok/agent-sdk` there. The channel asks for `contents-write` so it can create refs. No GitHub token is placed in a cloud agent's environment.
 
 The deploy, a live plan, and the environment image were not run here. This checkout has no Cursor API key, so `GET /v1/models` was not called and the image build time was not measured.
 
