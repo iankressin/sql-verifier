@@ -31,6 +31,11 @@ impl<'c> Relation<'c> {
     }
 
     #[must_use]
+    pub(crate) const fn catalog(&self) -> &'c Catalog {
+        self.catalog
+    }
+
+    #[must_use]
     pub const fn plan(&self) -> &RelationalExpression {
         &self.plan
     }

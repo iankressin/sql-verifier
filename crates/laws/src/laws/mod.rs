@@ -1,3 +1,4 @@
+mod foreign_key;
 mod not_null;
 mod unique;
 
@@ -49,8 +50,11 @@ fn holds_of<L: Law>(
     Ok(L::bind(args, site)?.holds(world)?)
 }
 
-pub(crate) const REGISTRY: &[LawDef] =
-    &[LawDef::of::<unique::Unique>(Forms::Both), LawDef::of::<not_null::NotNull>(Forms::Both)];
+pub(crate) const REGISTRY: &[LawDef] = &[
+    LawDef::of::<unique::Unique>(Forms::Both),
+    LawDef::of::<not_null::NotNull>(Forms::Both),
+    LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
+];
 
 pub(crate) fn bound<T>(
     def: &LawDef,
@@ -159,7 +163,7 @@ mod tests {
     };
     use crate::call::{Args, Call, Value};
     use crate::example::Example;
-    use crate::host::{Host, TableRef};
+    use crate::host::{Host, HostError, TableRef};
     use crate::law::{Law, LawDoc, LawError};
     use crate::params::{Form, Forms, Param, Params, SubjectFields};
     use crate::relation::Relation;
@@ -571,5 +575,102 @@ mod tests {
             params(&LawName::new("nope")),
             Err(LawError::UnknownLaw { law: LawName::new("nope") })
         );
+    }
+
+    fn bind_at(
+        catalog: &Catalog,
+        subject: &TableName,
+        form: Form,
+        call: &Call,
+    ) -> Result<Vec<Claim>, LawError> {
+        let relation = Relation::from_table(catalog, subject)?;
+        let host = PublicHost { catalog };
+        let site = Site { subject: &relation, host: &host, form };
+        match form {
+            Form::Law => bind(call, &site),
+            Form::Axiom => bind(&as_axiom(call, subject)?, &site),
+        }
+    }
+
+    fn claim_at(catalog: &Catalog, subject: &TableName, form: Form, call: &Call) -> Claim {
+        let claims = bind_at(catalog, subject, form, call).unwrap();
+        let [claim] = <[Claim; 1]>::try_from(claims).expect("one claim");
+        claim
+    }
+
+    fn foreign_key_call(child: &str, parent: &str, column: &str) -> Call {
+        Call::new(LawName::new("foreign_key"))
+            .with("child_column", Value::column(child))
+            .with("parent_table", Value::table(parent))
+            .with("parent_column", Value::column(column))
+    }
+
+    fn family() -> Catalog {
+        public_catalog(&[
+            ("child", &[("parent_id", SqlType::Int)]),
+            ("parent", &[("id", SqlType::Int)]),
+        ])
+    }
+
+    fn output_names(catalog: &Catalog, claim: &Claim) -> Vec<String> {
+        assert_eq!(claim.probes.len(), 1);
+        let output = validate_plan(catalog, &claim.probes[0].rows).expect("the probe validates");
+        output.columns.iter().map(|column| column.name.as_str().to_owned()).collect()
+    }
+
+    #[test]
+    fn foreign_key_label_equals_todays_display() {
+        let child = TableName::public("child");
+        let call = foreign_key_call("parent_id", "parent", "id");
+        let claim = claim_at(&family(), &child, Form::Axiom, &call);
+        assert_eq!(claim.label.text, "foreign_key(public.child.parent_id -> public.parent.id)");
+        assert_eq!(claim.label.law, LawName::new("foreign_key"));
+        assert_eq!(claim.label.on, Some(child));
+        assert_eq!(claim.label.part_of, None);
+    }
+
+    #[test]
+    fn foreign_key_has_no_law_form_yet() {
+        let call = foreign_key_call("parent_id", "parent", "id");
+        let bound = bind_at(&family(), &TableName::public("child"), Form::Law, &call);
+        assert!(matches!(bound, Err(LawError::FormNotOpen { form: Form::Law, .. })), "{bound:?}");
+    }
+
+    #[test]
+    fn foreign_key_rejects_mixed_types() {
+        let catalog = public_catalog(&[
+            ("child", &[("parent_id", SqlType::Int)]),
+            ("parent", &[("id", SqlType::Text)]),
+        ]);
+        let call = foreign_key_call("parent_id", "parent", "id");
+        assert_eq!(
+            bind_at(&catalog, &TableName::public("child"), Form::Axiom, &call),
+            Err(LawError::Ir(IrError::ForeignKeyTypeMismatch {
+                child: SqlType::Int,
+                parent: SqlType::Text,
+            }))
+        );
+    }
+
+    #[test]
+    fn foreign_key_reports_an_unknown_parent() {
+        let call = foreign_key_call("parent_id", "nope", "id");
+        let bound = bind_at(&family(), &TableName::public("child"), Form::Axiom, &call);
+        assert!(matches!(bound, Err(LawError::Host(HostError::UnknownTable(_)))), "{bound:?}");
+    }
+
+    #[test]
+    fn foreign_key_checks_the_child_column_before_the_parent_table() {
+        let call = foreign_key_call("zz", "nope", "id");
+        let bound = bind_at(&family(), &TableName::public("child"), Form::Axiom, &call);
+        assert!(matches!(bound, Err(LawError::Ir(IrError::UnknownColumn(_)))), "{bound:?}");
+    }
+
+    #[test]
+    fn probe_validates_for_a_self_reference() {
+        let catalog = public_catalog(&[("t", &[("id", SqlType::Int), ("boss_id", SqlType::Int)])]);
+        let call = foreign_key_call("boss_id", "t", "id");
+        let claim = claim_at(&catalog, &TableName::public("t"), Form::Axiom, &call);
+        assert_eq!(output_names(&catalog, &claim), ["key"]);
     }
 }
