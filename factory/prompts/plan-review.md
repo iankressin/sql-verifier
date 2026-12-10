@@ -6,7 +6,7 @@ A build will implement this plan with no one watching. Code, not you, posts the 
 
 - Plan `{{planName}}`, version {{planVersion}}, on branch `{{branch}}`.
 - The build has {{budgetMinutes}} minutes from the first task to the pull request.
-- Task models, in order from smallest to largest: {{taskModels}}.
+- Task models: {{taskModels}}.
 - Checks command: `{{checksCommand}}`.
 - The plan text follows.
 
@@ -34,7 +34,8 @@ A build will implement this plan with no one watching. Code, not you, posts the 
 8. Estimate the time against {{budgetMinutes}} minutes. Past that, say so and cut the plan to a part that ends green.
 9. Build the graph. One entry per `### Task K:` heading.
    - `dependsOn` lists the tasks whose code it needs. Put tasks that edit the same file in sequence. Tasks in one crate may share a wave.
-   - `model` and `effort` come from {{taskModels}}. Use the smallest model for deletions, fixtures and other mechanical edits, the middle model for ordinary code and tests, and the largest model at `high` for Z3 encoding, lowering, SQL semantics, or what the plan's review focus names. Effort is `low`, `medium`, `high`, `xhigh` or `max`.
+   - `model` is one of {{taskModels}}.
+   - `effort` is `low`, `medium`, `high` or `xhigh`. Use `low` for deletions, fixtures and other mechanical edits, `medium` for ordinary code and tests, and at least `high` for Z3 encoding, lowering, SQL semantics, or what the plan's review focus names.
 
 ## Rules for the revised plan
 

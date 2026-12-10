@@ -18,16 +18,16 @@ Do two.
 export const GRAPH: TaskGraph = {
   planVersion: 1,
   tasks: [
-    { id: 1, title: "One", dependsOn: [], model: "claude-haiku-4-5", effort: "low" },
-    { id: 2, title: "Two", dependsOn: [1], model: "claude-sonnet-5-5", effort: "medium" },
+    { id: 1, title: "One", dependsOn: [], model: "grok-4.7", effort: "low" },
+    { id: 2, title: "Two", dependsOn: [1], model: "grok-4.7", effort: "medium" },
   ],
 };
 
 export const PARALLEL: TaskGraph = {
   planVersion: 1,
   tasks: [
-    { id: 1, title: "One", dependsOn: [], model: "claude-haiku-4-5", effort: "low" },
-    { id: 2, title: "Two", dependsOn: [], model: "claude-sonnet-5-5", effort: "medium" },
+    { id: 1, title: "One", dependsOn: [], model: "grok-4.7", effort: "low" },
+    { id: 2, title: "Two", dependsOn: [], model: "grok-4.7", effort: "medium" },
   ],
 };
 
@@ -109,5 +109,5 @@ export function taskResult(outcome: "done" | "stopped", reason?: string): AgentR
 }
 
 export function graphTask(id: number, title: string, dependsOn: number[] = []): GraphTask {
-  return { id, title, dependsOn, model: "claude-haiku-4-5", effort: "low" };
+  return { id, title, dependsOn, model: "grok-4.7", effort: "low" };
 }

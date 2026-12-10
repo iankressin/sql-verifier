@@ -19,7 +19,7 @@ export interface TaskHeading {
   line: number;
 }
 
-const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh"];
 const FENCE_PATTERN = /^\s*(```|~~~)/;
 const TASK_HEADING = /^### Task (\d+): (.+)$/;
 

@@ -50,6 +50,15 @@ describe("graphs", () => {
     expect("error" in model && model.error).toContain("gpt");
   });
 
+  it("rejects an effort the model does not offer", () => {
+    const parsed = parseGraph(
+      formatGraph(graph([graphTask(1, "One"), graphTask(2, "Two")])).replace('"effort": "low"', '"effort": "max"'),
+      PLAN,
+      models,
+    );
+    expect("error" in parsed && parsed.error).toContain("task 1 has no effort");
+  });
+
   it("rejects a title that does not match the heading", () => {
     const parsed = parseGraph(formatGraph(graph([graphTask(1, "Other"), graphTask(2, "Two")])), PLAN, models);
     expect("error" in parsed && parsed.error).toContain("title");

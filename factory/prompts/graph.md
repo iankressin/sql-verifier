@@ -5,7 +5,7 @@ This plan was reviewed before the current factory. Read it and return a task gra
 ## Inputs
 
 - Plan `{{planName}}`, version {{planVersion}}.
-- Task models, in order from smallest to largest: {{taskModels}}.
+- Task models: {{taskModels}}.
 - The plan text follows.
 
 {{plan}}
@@ -15,8 +15,8 @@ This plan was reviewed before the current factory. Read it and return a task gra
 One entry per `### Task K:` heading outside a code fence.
 
 - `dependsOn` lists the tasks whose code it needs. Put tasks that edit the same file in sequence. Tasks in one crate may share a wave.
-- `model` is one of {{taskModels}}. Use the smallest model for deletions, fixtures and other mechanical edits, the middle model for ordinary code and tests, and the largest model for Z3 encoding, lowering or SQL semantics.
-- `effort` is `low`, `medium`, `high`, `xhigh` or `max`.
+- `model` is one of {{taskModels}}.
+- `effort` is `low`, `medium`, `high` or `xhigh`. Use `low` for deletions, fixtures and other mechanical edits, `medium` for ordinary code and tests, and at least `high` for Z3 encoding, lowering or SQL semantics.
 - `title` is the heading text after `### Task K: `.
 - `planVersion` is {{planVersion}}.
 

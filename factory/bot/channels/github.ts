@@ -48,7 +48,8 @@ async function ensureTick(ctx: GitHubEventContext, name: string, number: number)
 
 export default githubChannel({
   botName: "factory",
-  cursorAccount: { repos: [`${config.owner}/${config.repo}`], permissions: "contents-write" },
+  cursorAccount: true,
+  checks: true,
   onPullRequest: async (ctx, pr) => {
     const name = planNameFromBranch(pr.headRef);
     if (name === null) {
