@@ -23,7 +23,12 @@ Read `AGENTS.md` and `.claude/skills/factory/rules.md` first. Both bind you and 
 
 ## Check the start
 
-Run the checks command from `rules.md` before you change anything. If it fails, stop. It also fills `target/`, which the subagents copy.
+1. Read CI's results for the commit you start from, with `gh api repos/{owner}/{repo}/commits/<sha>/check-runs`. Only `format`, `policy`, `clippy-and-docs` and the `test` jobs count.
+   - All passed: go on.
+   - Some still running: review the plan while you wait.
+   - Any failed: stop.
+   - None there: run the full checks yourself, and stop if they fail.
+2. If a task changes more than Markdown, build once in the background: `just lint && cargo nextest run --workspace --no-run`. Wait for it before you launch the first wave. Subagents copy its `target/`, so none of them builds from empty.
 
 ## Review the plan
 
@@ -39,13 +44,13 @@ Run the checks command from `rules.md` before you change anything. If it fails, 
 2. Give each one its task's full text, the plan sections it cites, the commit it must start from, and the absolute path of your checkout.
 3. When the wave ends, read each commit's diff yourself. It must touch only its task's files and keep every rule.
 4. Cherry-pick the commits onto the pull request's branch in task order. On a conflict, keep both tasks' changes.
-5. Run `just fmt`, then the checks command. Fix the cause of a failure, three attempts at most.
+5. Run `just fmt`, then the checks `rules.md` gives for a combined wave. Fix the cause of a failure, three attempts at most.
 6. Push. Then start the next wave.
 
 ## Review the code
 
 1. Launch a new `factory-reviewer` with the pull request's number, its base branch and the plan.
-2. Fix each must-fix and should-fix finding, or decline it with evidence. Run the checks command, commit `Review round N: <summary>` and push.
+2. Fix each must-fix and should-fix finding, or decline it with evidence. Run the checks `rules.md` gives for a fixed finding, commit `Review round N: <summary>` and push.
 3. Repeat with a new reviewer until it passes, three rounds at most.
 
 ## Finish
