@@ -171,8 +171,8 @@ describe("advance", () => {
           graph: {
             planVersion: 2,
             tasks: [
-              { id: 1, title: "One", dependsOn: [], model: "claude-haiku-4-5", effort: "low" },
-              { id: 2, title: "Two", dependsOn: [1], model: "claude-sonnet-5-5", effort: "medium" },
+              { id: 1, title: "One", dependsOn: [], model: "grok-4.7", effort: "low" },
+              { id: 2, title: "Two", dependsOn: [1], model: "grok-4.7", effort: "medium" },
             ],
           },
         }),

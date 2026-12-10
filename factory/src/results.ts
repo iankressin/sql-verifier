@@ -3,7 +3,7 @@ import type { GraphTask, TaskGraph } from "./graph.js";
 
 export type AgentKind = "planReview" | "graph" | "task" | "integrate" | "prReview" | "rework";
 
-const effortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+const effortSchema = z.enum(["low", "medium", "high", "xhigh"]);
 
 const graphTaskSchema = z.object({
   id: z.number().int().positive(),

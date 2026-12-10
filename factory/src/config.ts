@@ -1,4 +1,4 @@
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type Effort = "low" | "medium" | "high" | "xhigh";
 
 export interface ModelChoice {
   model: string;
@@ -25,8 +25,8 @@ export const config: Config = {
   owner: "iankressin",
   botLogin: "cursor[bot]",
   labels: { plan: "factory:plan", needsHuman: "factory:needs-human" },
-  judgeModel: { model: "claude-opus-5-5", effort: "high" },
-  taskModels: ["claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5"],
+  judgeModel: { model: "grok-4.7", effort: "high" },
+  taskModels: ["grok-4.7"],
   maxParallelTasks: 3,
   maxReworkRounds: 3,
   buildBudgetMinutes: 360,
