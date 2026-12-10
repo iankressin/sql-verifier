@@ -58,6 +58,21 @@ npx --yes @grok/agent-sdk@0.7.8 deploy \
 
 Hosting installs and serves `/workspace`, the clone root. `bot` is a symlink to `factory/bot`, and the root `package.json` installs `zod` and `@grok/agent-sdk` there. The channel sets `cursorAccount: true` and does not list repositories, so the health check does not mint a GitHub token. `checks: true` raises that lease to `contents-write`, which is what a push needs. Watched repositories come from `--cursor-events-repo`. No GitHub token is placed in a cloud agent's environment.
 
+### Run it on a Linux server
+
+The factory also runs as one container on an Ubuntu or Debian server. The server needs outbound internet access and no open ports. Run only one copy for a repository, or both act on the same pull request.
+
+1. Run `factory/setup.sh` as root, or paste it as the server's first-boot script. It installs Git and Docker and clones this repository to `/opt/sqlws`.
+2. On your own machine, sign in with `AGENT_SERVE_CONFIG_DIR=~/factory-login npx agent-sdk login` from `factory/`. Copy `credentials.json` from that folder to `/etc/factory/login/` on the server, owned by user id 1000 with mode 600.
+3. Start it on the server, as root:
+
+```bash
+cd /opt/sqlws/factory
+docker compose up -d --build
+```
+
+To update, run `git pull` and the same command again. The state volume survives updates.
+
 The deploy, a live plan, and the environment image were not run here, so the image build time was not measured.
 
 The judge model and every task model are `grok-4.7`, set in `src/config.ts`. The judge runs at effort `high`. The graph picks `low`, `medium`, `high` or `xhigh` for each task. The effort parameter sent to the API is `reasoning_effort`.

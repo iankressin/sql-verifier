@@ -1,0 +1,20 @@
+name: factory
+
+services:
+  factory:
+    build: .
+    init: true
+    restart: unless-stopped
+    volumes:
+      - state:/state
+      - type: bind
+        source: ${FACTORY_LOGIN:-/etc/factory/login}
+        target: /login
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: local
+
+volumes:
+  state:
