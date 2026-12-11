@@ -53,7 +53,7 @@ impl Law for Finite {
 
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError> {
         let column = cells(world.subject(), &self.column)?;
-        Ok(column.into_iter().all(|cell| matches!(cell, CellValue::Numeric(Numeric::Finite(_)))))
+        Ok(column.into_iter().all(is_finite))
     }
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
@@ -86,6 +86,27 @@ fn not_finite(cell: &ScalarExpression) -> TwoValued {
     let equal_to_special = NOT_FINITE
         .map(|value| is_true(eq(cell.clone(), ScalarExpression::Literal(Literal::Numeric(value)))));
     any([is_null(cell.clone())].into_iter().chain(equal_to_special))
+}
+
+const fn is_finite(cell: &CellValue) -> bool {
+    match cell {
+        CellValue::Numeric(number) => is_finite_number(number),
+        CellValue::Null
+        | CellValue::Int(_)
+        | CellValue::Bool(_)
+        | CellValue::Text(_)
+        | CellValue::Date(_)
+        | CellValue::Timestamp(_)
+        | CellValue::TimestampTz(_)
+        | CellValue::Opaque(_) => false,
+    }
+}
+
+const fn is_finite_number(number: &Numeric) -> bool {
+    match number {
+        Numeric::Finite(_) => true,
+        Numeric::NegInfinity | Numeric::Infinity | Numeric::NaN => false,
+    }
 }
 
 fn law() -> LawName {
