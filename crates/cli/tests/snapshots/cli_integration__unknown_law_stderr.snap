@@ -3,7 +3,7 @@ source: crates/cli/tests/cli_integration.rs
 expression: stderr
 ---
   × invalid directive syntax: unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`,
-  │ or `preserves_count`
+  │ `preserves_count`, `at_most_once`, or `at_least_once`
    ╭─[tests/fixtures/unknown_law.sql:1:4]
  1 │ -- @law uniq(order_id)
    ·    ───────────────────
