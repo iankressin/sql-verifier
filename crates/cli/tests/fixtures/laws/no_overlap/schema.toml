@@ -1,0 +1,42 @@
+[[tables]]
+name = "candles"
+columns = [
+  { name = "token", type = "text", nullable = true },
+  { name = "interval", type = "int", nullable = true },
+  { name = "open_time", type = "timestamptz", nullable = true },
+  { name = "close_time", type = "timestamptz", nullable = true },
+]
+
+[[tables]]
+name = "raw_windows"
+columns = [
+  { name = "token", type = "text", nullable = true },
+  { name = "interval", type = "int", nullable = true },
+  { name = "open_time", type = "int", nullable = true },
+  { name = "close_time", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "ticks"
+columns = [
+  { name = "slot", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "tags"
+columns = [
+  { name = "token", type = "text", nullable = true },
+  { name = "tag", type = "text", nullable = true },
+]
+
+[[axioms]]
+kind = "no_overlap"
+table = "candles"
+start = "open_time"
+end = "close_time"
+by = ["token", "interval"]
+
+[[axioms]]
+kind = "unique"
+table = "ticks"
+columns = ["slot"]
