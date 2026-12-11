@@ -995,6 +995,18 @@ mod tests {
                 "duplicate_rows",
                 "lost_row",
                 "int_against_numeric",
+                "by_both_empty",
+                "by_matching_keys",
+                "by_null_key_matches",
+                "by_null_key_only_in_input",
+                "by_null_key_only_in_output",
+                "by_lost_key",
+                "by_extra_key",
+                "by_extra_zero_key",
+                "by_two_keys_match",
+                "by_two_keys_mismatch",
+                "by_int_and_numeric_keys_match",
+                "by_int_and_numeric_keys_differ",
             ]
         );
     }
@@ -1022,9 +1034,150 @@ mod tests {
         let input = |table: &str| {
             preserves_sum_call(table, "id", "id").with("input_schema", Value::schema("public"))
         };
+        let keyed =
+            |table: &str, keys: &[(&str, &str)]| input(table).with("by", Value::pairs(keys));
         assert_eq!(
             candidates(&LawName::new("preserves_sum"), &site),
-            Ok(vec![input("child"), input("parent")])
+            Ok(vec![
+                input("child"),
+                input("parent"),
+                keyed("child", &[("id", "id")]),
+                keyed("child", &[("id", "id"), ("note", "note")]),
+                keyed("parent", &[("id", "id")]),
+                keyed("parent", &[("id", "id"), ("label", "note")]),
+            ])
         );
+    }
+
+    fn keyed_chain() -> Catalog {
+        public_catalog(&[
+            (
+                "transactions",
+                &[
+                    ("block_hash", SqlType::Text),
+                    ("token", SqlType::Text),
+                    ("status", SqlType::Int),
+                ],
+            ),
+            (
+                "blocks",
+                &[
+                    ("hash", SqlType::Text),
+                    ("token", SqlType::Text),
+                    ("tx_count", SqlType::Int),
+                    ("number", SqlType::Int),
+                    ("total", SqlType::Int),
+                    ("x", SqlType::Int),
+                    ("b", SqlType::Text),
+                ],
+            ),
+            ("orders", &[("amount", SqlType::Int), ("a", SqlType::Int), ("b", SqlType::Text)]),
+        ])
+    }
+
+    fn by_block_hash(output: &str) -> Call {
+        counting()
+            .with("output_column", Value::column("tx_count"))
+            .with("by", Value::pairs(&[("block_hash", output)]))
+    }
+
+    #[test]
+    fn by_labels_and_errors() {
+        let summing = by_block_hash("hash");
+        let filtered = counting()
+            .with("by", Value::pairs(&[("token", "token")]))
+            .with("filtered", Value::Flag(true));
+        let sum = preserves_sum_call("orders", "amount", "total")
+            .with("by", Value::pairs(&[("a", "x"), ("b", "b")]));
+        let law_cases = [
+            (
+                &summing,
+                "preserves_count(public.transactions -> tx_count, by = (block_hash -> hash))",
+            ),
+            (&filtered, "preserves_count(public.transactions, by = token, filtered = true)"),
+            (&sum, "preserves_sum(public.orders.amount -> total, by = (a -> x, b))"),
+        ];
+        for (call, expected) in law_cases {
+            assert_eq!(claim_at(&keyed_chain(), &blocks(), Form::Law, call).label.text, expected);
+        }
+        let axiom_cases = [
+            (
+                &summing,
+                "preserves_count(public.transactions -> public.blocks.tx_count, by = (block_hash -> hash))",
+            ),
+            (&sum, "preserves_sum(public.orders.amount -> public.blocks.total, by = (a -> x, b))"),
+        ];
+        for (call, expected) in axiom_cases {
+            let label = claim_at(&keyed_chain(), &blocks(), Form::Axiom, call).label;
+            assert_eq!(label.text, expected);
+            assert_eq!(label.on, Some(blocks()));
+        }
+        let refused = bind_at(&keyed_chain(), &blocks(), Form::Axiom, &filtered);
+        assert!(matches!(refused, Err(LawError::FilteredRefused { .. })), "{refused:?}");
+    }
+
+    #[test]
+    fn by_reports_key_errors() {
+        let mismatch = bind_at(&keyed_chain(), &blocks(), Form::Law, &by_block_hash("number"));
+        let Err(err) = mismatch else { panic!("expected KeyTypeMismatch, got {mismatch:?}") };
+        assert_eq!(
+            err.to_string(),
+            "`preserves_count`: key `block_hash` is TEXT, but `number` is INT"
+        );
+        assert_eq!(
+            err,
+            LawError::KeyTypeMismatch {
+                law: LawName::new("preserves_count"),
+                input: ColumnName::new("block_hash"),
+                input_type: SqlType::Text,
+                output: ColumnName::new("number"),
+                output_type: SqlType::Int,
+            }
+        );
+        let duplicate = |pairs: &[(&str, &str)]| {
+            let call = counting().with("by", Value::pairs(pairs));
+            bind_at(&keyed_chain(), &blocks(), Form::Law, &call)
+        };
+        let column =
+            |name: &str| Err(LawError::Ir(IrError::DuplicateColumnName(ColumnName::new(name))));
+        assert_eq!(
+            duplicate(&[("block_hash", "hash"), ("block_hash", "token")]),
+            column("block_hash")
+        );
+        assert_eq!(duplicate(&[("block_hash", "hash"), ("token", "hash")]), column("hash"));
+        assert!(duplicate(&[("block_hash", "token"), ("token", "hash")]).is_ok());
+    }
+
+    #[test]
+    fn keyed_claim_has_two_probes_with_keyed_sentences() {
+        let claim = claim_at(&keyed_chain(), &blocks(), Form::Law, &by_block_hash("hash"));
+        let says = Message(vec![
+            text("key hash = "),
+            Piece::Value(ColumnName::new("k0")),
+            text(": SUM(tx_count) = "),
+            Piece::Count(ColumnName::new("output")),
+            text(", COUNT(*) FROM public.transactions = "),
+            Piece::Count(ColumnName::new("input")),
+        ]);
+        assert_eq!(claim.probes.len(), 2);
+        for probe in &claim.probes {
+            assert_eq!(probe.says, says);
+            assert!(validate_plan(&keyed_chain(), &probe.rows).is_ok(), "{probe:?}");
+        }
+        let two_keys =
+            counting().with("by", Value::pairs(&[("token", "token"), ("block_hash", "hash")]));
+        let claim = claim_at(&keyed_chain(), &blocks(), Form::Law, &two_keys);
+        let says = Message(vec![
+            text("key token = "),
+            Piece::Value(ColumnName::new("k0")),
+            text(", hash = "),
+            Piece::Value(ColumnName::new("k1")),
+            text(": COUNT(*) = "),
+            Piece::Count(ColumnName::new("output")),
+            text(", COUNT(*) FROM public.transactions = "),
+            Piece::Count(ColumnName::new("input")),
+        ]);
+        assert_eq!(claim.probes.len(), 2);
+        assert!(claim.probes.iter().all(|probe| probe.says == says), "{:?}", claim.probes);
     }
 }

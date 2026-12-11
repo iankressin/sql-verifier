@@ -1,6 +1,6 @@
 use sqlws_ir::{ClaimLabel, ColumnName, TableName};
 
-use crate::call::{Args, Call, Value};
+use crate::call::{Args, Call};
 use crate::law::LawError;
 use crate::params::{Form, Param, Params};
 use crate::site::Site;
@@ -74,18 +74,9 @@ impl Printer<'_, '_> {
         Ok(relation.table().map_or_else(|| reference.to_string(), ToString::to_string))
     }
 
-    fn key_map(&self, field: &'static str) -> Result<Option<String>, LawError> {
-        let Some(value) = self.call.get(field) else {
-            return Ok(None);
-        };
-        let Value::Pairs(pairs) = value else {
-            return Err(LawError::WrongKind {
-                law: self.call.law().clone(),
-                field,
-                expected: "a key map",
-            });
-        };
-        Ok(key_list(pairs).map(|keys| format!("{field} = {keys}")))
+    fn key_map(&mut self, field: &'static str) -> Result<Option<String>, LawError> {
+        let pairs = self.args.key_map(field)?;
+        Ok(key_list(&pairs).map(|keys| format!("{field} = {keys}")))
     }
 
     fn on(&self) -> Option<&TableName> {
@@ -114,7 +105,7 @@ fn key(input: &ColumnName, output: &ColumnName) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sqlws_ir::{ColumnName, LawName, SqlType, TableName};
+    use sqlws_ir::{LawName, SqlType, TableName};
 
     use super::label;
     use crate::call::{Call, Value};
@@ -137,10 +128,6 @@ mod tests {
         options: &[Param::Flag("filtered")],
         subject: SubjectFields::OUTPUT,
     };
-
-    fn pairs(names: &[(&str, &str)]) -> Value {
-        Value::Pairs(names.iter().map(|&(a, b)| (ColumnName::new(a), ColumnName::new(b))).collect())
-    }
 
     fn mapped(by: Option<Value>) -> Call {
         let call = Call::new(LawName::new("mapped"))
@@ -165,13 +152,13 @@ mod tests {
 
     #[test]
     fn label_prints_arrows_flags_and_key_maps() {
-        let by = pairs(&[("a", "x"), ("b", "b")]);
+        let by = Value::pairs(&[("a", "x"), ("b", "b")]);
         let cases = [
             (mapped(None), "mapped(a -> b)"),
-            (mapped(Some(pairs(&[]))), "mapped(a -> b)"),
+            (mapped(Some(Value::pairs(&[]))), "mapped(a -> b)"),
             (mapped(Some(by.clone())), "mapped(a -> b, by = (a -> x, b))"),
-            (mapped(Some(pairs(&[("a", "x")]))), "mapped(a -> b, by = (a -> x))"),
-            (mapped(Some(pairs(&[("b", "b")]))), "mapped(a -> b, by = b)"),
+            (mapped(Some(Value::pairs(&[("a", "x")]))), "mapped(a -> b, by = (a -> x))"),
+            (mapped(Some(Value::pairs(&[("b", "b")]))), "mapped(a -> b, by = b)"),
             (mapped(None).with("flag", Value::Flag(true)), "mapped(a -> b, flag = true)"),
             (
                 mapped(Some(by)).with("flag", Value::Flag(true)),
@@ -185,7 +172,7 @@ mod tests {
 
     #[test]
     fn axiom_labels_qualify_columns_but_not_keys() {
-        let call = mapped(Some(pairs(&[("a", "x")]))).with("flag", Value::Flag(true));
+        let call = mapped(Some(Value::pairs(&[("a", "x")]))).with("flag", Value::Flag(true));
         assert_eq!(
             text_at(&MAPPED, Form::Axiom, &call),
             "mapped(public.t.a -> public.t.b, flag = true, by = (a -> x))"

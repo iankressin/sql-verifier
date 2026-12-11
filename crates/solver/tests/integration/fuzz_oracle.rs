@@ -332,11 +332,17 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
 }
 
 fn law_kind(call: &Call) -> String {
-    let flags = call
-        .fields()
-        .filter(|(_, value)| **value == Value::Flag(true))
-        .map(|(field, _)| format!(" {field}"));
-    std::iter::once(call.law().to_string()).chain(flags).collect()
+    let options =
+        call.fields().filter(|(_, value)| sets_option(value)).map(|(field, _)| format!(" {field}"));
+    std::iter::once(call.law().to_string()).chain(options).collect()
+}
+
+fn sets_option(value: &Value) -> bool {
+    match value {
+        Value::Flag(set) => *set,
+        Value::Pairs(pairs) => !pairs.is_empty(),
+        Value::Table(_) | Value::Schema(_) | Value::Column(_) | Value::Columns(_) => false,
+    }
 }
 
 #[test]
@@ -358,6 +364,9 @@ fn fuzz_draws_every_kind() {
         "law preserves_sum",
         "law preserves_count",
         "law preserves_count filtered",
+        "law preserves_sum by",
+        "law preserves_count by",
+        "law preserves_count by filtered",
         "axiom unique",
         "axiom not_null",
         "axiom preserves_sum",

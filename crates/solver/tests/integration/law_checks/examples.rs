@@ -326,8 +326,9 @@ fn every_option_is_set_by_some_example() {
 fn sets(call: &Call, param: &Param) -> bool {
     match param {
         Param::Flag(field) => call.get(field) == Some(&Value::Flag(true)),
-        Param::Column(field) | Param::Columns(field) | Param::KeyMap(field) => {
-            call.get(field).is_some()
+        Param::Column(field) | Param::Columns(field) => call.get(field).is_some(),
+        Param::KeyMap(field) => {
+            matches!(call.get(field), Some(Value::Pairs(pairs)) if !pairs.is_empty())
         }
         Param::Table { table, .. } => call.get(table).is_some(),
         Param::TableColumn { table, column, .. } => {

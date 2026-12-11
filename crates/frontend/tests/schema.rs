@@ -1080,7 +1080,7 @@ const AXIOM_MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "kind = \"preserves_sum\"\ntable = \"users\"",
-        "unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `output_table`, `output_schema`",
+        "unknown field `table`, expected one of `input_table`, `input_schema`, `input_column`, `output_column`, `by`, `output_table`, `output_schema`",
     ),
     (
         "kind = \"unique\"\ntable = \"users\"\ncolumns = [\"id\"]\nsorted = true",
@@ -1174,6 +1174,96 @@ fn totals_axioms_bind() {
             ),
         ]
     );
+
+    let keyed = format!("{KEYED_TABLES_TOML}{KEYED_AXIOMS_TOML}");
+    let spec = parse_schema_toml(&keyed).expect("keyed totals axioms should load and bind");
+    let blocks = Some(TableName::public("blocks"));
+    assert_eq!(
+        axiom_labels(&spec),
+        vec![
+            (
+                "preserves_sum(public.orders.amount -> public.blocks.total, by = (block_hash -> hash))",
+                blocks.clone(),
+            ),
+            (
+                "preserves_count(public.transactions -> public.blocks.tx_count, by = (block_hash -> hash))",
+                blocks.clone(),
+            ),
+            ("preserves_count(public.transactions, by = (token, interval))", blocks),
+        ]
+    );
+}
+
+const KEYED_TABLES_TOML: &str = r#"
+[[tables]]
+name = "orders"
+columns = [
+  { name = "block_hash", type = "text" },
+  { name = "amount", type = "int" },
+]
+
+[[tables]]
+name = "transactions"
+columns = [
+  { name = "block_hash", type = "text" },
+  { name = "token", type = "text" },
+  { name = "interval", type = "int" },
+]
+
+[[tables]]
+name = "blocks"
+columns = [
+  { name = "hash", type = "text" },
+  { name = "token", type = "text" },
+  { name = "interval", type = "int" },
+  { name = "tx_count", type = "int" },
+  { name = "total", type = "numeric" },
+]
+"#;
+
+const KEYED_AXIOMS_TOML: &str = r#"
+[[axioms]]
+kind = "preserves_sum"
+input_table = "orders"
+input_column = "amount"
+output_table = "blocks"
+output_column = "total"
+by = [["block_hash", "hash"]]
+
+[[axioms]]
+kind = "preserves_count"
+input_table = "transactions"
+output_table = "blocks"
+output_column = "tx_count"
+by = [["block_hash", "hash"]]
+
+[[axioms]]
+kind = "preserves_count"
+input_table = "transactions"
+output_table = "blocks"
+by = [["token", "token"], ["interval", "interval"]]
+"#;
+
+#[test]
+fn by_key_type_mismatch_axiom_is_refused() {
+    let input = format!(
+        "{KEYED_TABLES_TOML}\n\
+         [[axioms]]\n\
+         kind = \"preserves_count\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         by = [[\"block_hash\", \"interval\"]]\n"
+    );
+    let err = parse_schema_toml(&input).expect_err("text and int keys cannot be compared");
+    assert_eq!(
+        err.to_string(),
+        "`preserves_count`: key `block_hash` is TEXT, but `interval` is INT"
+    );
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert!(matches!(source, LawError::KeyTypeMismatch { .. }), "{source:?}");
+    assert_eq!(span, None);
 }
 
 #[test]

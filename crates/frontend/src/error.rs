@@ -145,6 +145,7 @@ pub(crate) fn law_error(error: LawError, span: Option<TextSpan>) -> FrontendErro
         | LawError::UnreadField { .. }
         | LawError::NotSummable { .. }
         | LawError::FilteredRefused { .. }
+        | LawError::KeyTypeMismatch { .. }
         | LawError::World(_)) => FrontendError::Law { source, span },
     }
 }
@@ -252,10 +253,23 @@ mod tests {
             FrontendError::Law { source: not_summable, span }
         );
 
-        let refused = LawError::FilteredRefused { law, reason: FilterRefusal::InAxiom };
+        let refused =
+            LawError::FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom };
         assert_eq!(
             law_error(refused.clone(), None),
             FrontendError::Law { source: refused, span: None }
+        );
+
+        let mismatch = LawError::KeyTypeMismatch {
+            law,
+            input: ColumnName::new("block_hash"),
+            input_type: SqlType::Text,
+            output: ColumnName::new("number"),
+            output_type: SqlType::Int,
+        };
+        assert_eq!(
+            law_error(mismatch.clone(), span),
+            FrontendError::Law { source: mismatch, span }
         );
     }
 }

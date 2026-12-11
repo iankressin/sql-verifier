@@ -15,7 +15,7 @@ use crate::support::host::CatalogHost;
 
 const SAMPLES_PER_SITE: usize = 500;
 const SAMPLE_BOUND: usize = 3;
-const SHARDS: usize = 4;
+const SHARDS: usize = 12;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct SampledSite {
@@ -49,6 +49,17 @@ impl Verdicts {
             self.saw_false = true;
         }
     }
+
+    const fn merge(&mut self, other: Self) {
+        self.saw_true |= other.saw_true;
+        self.saw_false |= other.saw_false;
+    }
+}
+
+struct SeededSite {
+    form: Form,
+    seed: u64,
+    site: SampledSite,
 }
 
 fn site_form(law: &LawName) -> Form {
@@ -143,28 +154,49 @@ fn check_site(session: &mut DuckDbSession, site: &SampledSite, form: Form, seed:
     verdicts
 }
 
-fn check_law(session: &mut DuckDbSession, law: &LawName) {
+fn seeded_sites(law: &LawName) -> Vec<SeededSite> {
     let form = site_form(law);
     let sites = sites_of(law, form);
     assert!(!sites.is_empty(), "{law} has no example site");
-    let mut verdicts = Verdicts::default();
-    for (seed, site) in (0_u64..).zip(&sites) {
-        let site_verdicts = check_site(session, site, form, seed);
-        verdicts.saw_true |= site_verdicts.saw_true;
-        verdicts.saw_false |= site_verdicts.saw_false;
-    }
-    assert!(
-        verdicts.saw_true && verdicts.saw_false,
-        "{law} must both hold and fail among its samples: {verdicts:?}\nsites: {sites:#?}",
-    );
+    (0_u64..).zip(sites).map(|(seed, site)| SeededSite { form, seed, site }).collect()
 }
 
 fn check_shard(shard: usize) {
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-    for (index, law) in names().iter().enumerate() {
-        if index % SHARDS == shard {
-            check_law(&mut session, law);
+    let sites: Vec<SeededSite> = names().iter().flat_map(seeded_sites).collect();
+    for seeded in sites.iter().skip(shard).step_by(SHARDS) {
+        check_site(&mut session, &seeded.site, seeded.form, seeded.seed);
+    }
+}
+
+fn holds_verdicts(seeded: &SeededSite) -> Verdicts {
+    let site = &seeded.site;
+    let host = CatalogHost { catalog: &site.catalog };
+    let subject = site.subject();
+    let law_site = Site { subject: &subject, host: &host, form: seeded.form };
+    let mut verdicts = Verdicts::default();
+    for dataset in sample_datasets(&site.catalog, seeded.seed) {
+        let rows = table_of(&dataset, &site.subject);
+        let verdict =
+            holds(&site.call, &law_site, &World::new(&rows, &dataset)).unwrap_or_else(|err| {
+                panic!("holds failed for {site:?}: {err:?}\ndataset: {dataset:#?}")
+            });
+        verdicts.record(verdict);
+    }
+    verdicts
+}
+
+#[test]
+fn every_law_both_holds_and_fails_among_its_table_site_samples() {
+    for law in names() {
+        let mut verdicts = Verdicts::default();
+        for seeded in seeded_sites(&law).iter().filter(|seeded| seeded.site.query.is_none()) {
+            verdicts.merge(holds_verdicts(seeded));
         }
+        assert!(
+            verdicts.saw_true && verdicts.saw_false,
+            "{law} must both hold and fail among the samples of its table sites: {verdicts:?}",
+        );
     }
 }
 
@@ -186,6 +218,46 @@ fn holds_agrees_with_duckdb_shard_2() {
 #[test]
 fn holds_agrees_with_duckdb_shard_3() {
     check_shard(3);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_4() {
+    check_shard(4);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_5() {
+    check_shard(5);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_6() {
+    check_shard(6);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_7() {
+    check_shard(7);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_8() {
+    check_shard(8);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_9() {
+    check_shard(9);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_10() {
+    check_shard(10);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_11() {
+    check_shard(11);
 }
 
 #[test]
