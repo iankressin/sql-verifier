@@ -87,7 +87,8 @@ pub(crate) struct Total {
 }
 
 impl Total {
-    const ZERO: Self = Self { units: 0, scale: 0 };
+    pub(crate) const ZERO: Self = Self { units: 0, scale: 0 };
+    pub(crate) const ONE: Self = Self { units: 1, scale: 0 };
 
     pub(crate) fn compare(self, other: Self) -> Result<Ordering, WorldError> {
         let scale = self.scale.max(other.scale);
@@ -129,9 +130,16 @@ pub(crate) fn count(rows: &TableInstance) -> Result<Total, WorldError> {
 }
 
 pub(crate) fn sum(rows: &TableInstance, column: &ColumnName) -> Result<Total, WorldError> {
-    cells(rows, column)?.into_iter().try_fold(Total::ZERO, |total, cell| {
-        summand(cell, column)?.map_or(Ok(total), |addend| total.plus(addend))
+    summands(rows, column)?.into_iter().try_fold(Total::ZERO, |total, addend| {
+        addend.map_or(Ok(total), |addend| total.plus(addend))
     })
+}
+
+pub(crate) fn summands(
+    rows: &TableInstance,
+    column: &ColumnName,
+) -> Result<Vec<Option<Total>>, WorldError> {
+    cells(rows, column)?.into_iter().map(|cell| summand(cell, column)).collect()
 }
 
 fn summand(cell: &CellValue, column: &ColumnName) -> Result<Option<Total>, WorldError> {
@@ -160,7 +168,7 @@ mod tests {
 
     use sqlws_ir::{CellValue, ColumnName, Decimal, Row, TableInstance, TableName};
 
-    use super::{Total, World, WorldError, count};
+    use super::{Total, World, WorldError, count, summands};
 
     fn decimal(text: &str) -> Decimal {
         Decimal::from_plain_str(text).unwrap()
@@ -184,6 +192,29 @@ mod tests {
 
         assert_eq!(count(&three).unwrap().compare(total("3")), Ok(Ordering::Equal));
         assert_eq!(count(&empty).unwrap().compare(total("0")), Ok(Ordering::Equal));
+    }
+
+    #[test]
+    fn summands_checks_column_even_when_empty() {
+        let row = |value: Option<i128>| Row {
+            cells: vec![value.map_or(CellValue::Null, CellValue::Int)],
+        };
+        let columns = vec![ColumnName::new("a")];
+        let empty = TableInstance { columns: columns.clone(), rows: Vec::new() };
+        let rows = TableInstance { columns, rows: vec![row(Some(2)), row(None), row(Some(-1))] };
+        let as_decimals = |totals: Vec<Option<Total>>| -> Vec<Option<Decimal>> {
+            totals.into_iter().map(|total| total.map(|total| total.to_decimal().unwrap())).collect()
+        };
+
+        assert_eq!(
+            summands(&empty, &ColumnName::new("zz")).err(),
+            Some(WorldError::MissingColumn(ColumnName::new("zz")))
+        );
+        assert_eq!(summands(&empty, &ColumnName::new("a")).unwrap().len(), 0);
+        assert_eq!(
+            as_decimals(summands(&rows, &ColumnName::new("a")).unwrap()),
+            vec![Some(decimal("2")), None, Some(decimal("-1"))]
+        );
     }
 
     #[test]
