@@ -53,9 +53,10 @@ mod tests {
     use z3::ast::{Bool, Int, Real};
     use z3::{Config, SatResult, Solver, with_z3_config};
 
+    use crate::error::SolverError;
     use crate::test_support::{eval_z3_bool, eval_z3_int};
 
-    use super::{pow10_int, real_zero, z3_and, z3_or, z3_sum_ints, z3_sum_reals};
+    use super::{pow10_int, real_zero, try_and, z3_and, z3_or, z3_sum_ints, z3_sum_reals};
 
     #[test]
     fn z3_and_and_z3_or_handle_empty_singleton_and_multiple_terms() {
@@ -97,6 +98,28 @@ mod tests {
                     .not(),
             );
             assert_eq!(or_check.check(), SatResult::Unsat);
+        });
+    }
+
+    #[test]
+    fn try_and_joins_terms_and_returns_the_first_error() {
+        with_z3_config(&Config::new(), || {
+            assert!(eval_z3_bool(&try_and([]).expect("no terms")));
+            assert!(eval_z3_bool(
+                &try_and([Ok(Bool::from_bool(true)), Ok(Bool::from_bool(true))])
+                    .expect("true and true")
+            ));
+            assert!(!eval_z3_bool(
+                &try_and([Ok(Bool::from_bool(true)), Ok(Bool::from_bool(false))])
+                    .expect("true and false")
+            ));
+            let failure = try_and([
+                Ok(Bool::from_bool(true)),
+                Err(SolverError::ModelMissing),
+                Err(SolverError::invariant("later")),
+            ])
+            .expect_err("an error term fails the join");
+            assert_eq!(failure, SolverError::ModelMissing);
         });
     }
 
