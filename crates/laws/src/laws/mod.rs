@@ -1,3 +1,4 @@
+mod finite;
 mod foreign_key;
 mod not_null;
 mod preserves_count;
@@ -60,6 +61,7 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<preserves_sum::PreservesSum>(Forms::Both),
     LawDef::of::<preserves_count::PreservesCount>(Forms::Both),
     LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
+    LawDef::of::<finite::Finite>(Forms::Both),
 ];
 
 pub(crate) fn bound<T>(
@@ -867,8 +869,9 @@ mod tests {
 
     #[test]
     fn names_list_the_laws_in_registry_order() {
-        let expected = ["unique", "not_null", "preserves_sum", "preserves_count", "foreign_key"]
-            .map(LawName::new);
+        let expected =
+            ["unique", "not_null", "preserves_sum", "preserves_count", "foreign_key", "finite"]
+                .map(LawName::new);
         assert_eq!(names(), expected);
         assert_eq!(forms(&LawName::new("preserves_sum")), Ok(Forms::Both));
         assert_eq!(forms(&LawName::new("preserves_count")), Ok(Forms::Both));
@@ -1197,5 +1200,75 @@ mod tests {
         ]);
         assert_eq!(claim.probes.len(), 2);
         assert!(claim.probes.iter().all(|probe| probe.says == says), "{:?}", claim.probes);
+    }
+
+    fn finite(column: &str) -> Call {
+        Call::new(LawName::new("finite")).with("column", Value::column(column))
+    }
+
+    fn readings() -> Catalog {
+        public_catalog(&[(
+            "readings",
+            &[
+                ("x", SqlType::Numeric),
+                ("units", SqlType::Int),
+                ("ok", SqlType::Bool),
+                ("note", SqlType::Text),
+                ("day", SqlType::Date),
+                ("at", SqlType::Timestamp),
+                ("at_tz", SqlType::TimestampTz),
+                ("raw", SqlType::Opaque),
+                ("y", SqlType::Numeric),
+            ],
+        )])
+    }
+
+    #[test]
+    fn finite_prints_its_column_and_the_value_that_breaks_it() {
+        let table = TableName::public("readings");
+        let says =
+            Message(vec![Piece::Text(String::from("x is ")), Piece::Value(ColumnName::new("x"))]);
+        for (form, text) in [(Form::Law, "finite(x)"), (Form::Axiom, "finite(public.readings.x)")] {
+            let claim = claim_at(&readings(), &table, form, &finite("x"));
+            assert_eq!(claim.label.text, text);
+            assert_eq!(claim.probes.len(), 1);
+            assert_eq!(claim.probes[0].says, says);
+        }
+    }
+
+    #[test]
+    fn finite_takes_only_a_numeric_column() {
+        let table = TableName::public("readings");
+        let others = [
+            ("units", SqlType::Int),
+            ("ok", SqlType::Bool),
+            ("note", SqlType::Text),
+            ("day", SqlType::Date),
+            ("at", SqlType::Timestamp),
+            ("at_tz", SqlType::TimestampTz),
+            ("raw", SqlType::Opaque),
+        ];
+        for form in [Form::Law, Form::Axiom] {
+            for (column, actual) in others {
+                assert_eq!(
+                    bind_at(&readings(), &table, form, &finite(column)),
+                    Err(LawError::NotNumeric {
+                        law: LawName::new("finite"),
+                        column: ColumnName::new(column),
+                        actual,
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn finite_offers_each_numeric_column() {
+        let catalog = readings();
+        let subject = Relation::from_table(&catalog, &TableName::public("readings")).unwrap();
+        let host = PublicHost { catalog: &catalog };
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let offered = candidates(&LawName::new("finite"), &site).unwrap();
+        assert_eq!(offered, [finite("x"), finite("y")]);
     }
 }

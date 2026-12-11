@@ -1076,7 +1076,7 @@ const AXIOM_MESSAGES: &[(&str, &str)] = &[
     ("kind = 1\ntable = \"users\"", "invalid type for `kind`: expected a string"),
     (
         "kind = \"uniq\"\ntable = \"users\"",
-        "unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`",
+        "unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`, `finite`",
     ),
     (
         "kind = \"preserves_sum\"\ntable = \"users\"",
@@ -1289,4 +1289,32 @@ fn filtered_axiom_is_refused() {
         }
     );
     assert_eq!(span, None);
+}
+
+const READINGS_TOML: &str = r#"
+[[tables]]
+name = "readings"
+columns = [
+  { name = "price", type = "numeric(10,2)" },
+  { name = "total", type = "numeric" },
+  { name = "units", type = "int" },
+]
+"#;
+
+fn finite_axiom(column: &str) -> String {
+    format!(
+        "{READINGS_TOML}\n[[axioms]]\nkind = \"finite\"\ntable = \"readings\"\ncolumn = \"{column}\"\n"
+    )
+}
+
+#[test]
+fn finite_axioms_load_on_numeric_columns_only() {
+    let readings = Some(TableName::public("readings"));
+    for column in ["price", "total"] {
+        let spec = parse_schema_toml(&finite_axiom(column)).expect("a numeric column loads");
+        let label = format!("finite(public.readings.{column})");
+        assert_eq!(axiom_labels(&spec), vec![(label.as_str(), readings.clone())]);
+    }
+    let err = parse_schema_toml(&finite_axiom("units")).expect_err("an int column is refused");
+    assert_eq!(err.to_string(), "`finite`: `units` is INT, but the law needs NUMERIC");
 }

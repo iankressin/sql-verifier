@@ -48,6 +48,20 @@ fn every_example_agrees_in_holds_duckdb_and_solver() {
     }
 }
 
+#[test]
+fn duckdb_cannot_load_some_violation_of_a_law_it_cannot_judge() {
+    let mut session = DuckDbSession::open().expect("DuckDB must open in memory");
+    for law in names().into_iter().filter(|law| !duckdb_judges(law)) {
+        let mut violations = law_examples(&law).into_iter().filter(|example| !example.holds);
+        let refused = violations.any(|example| {
+            let loaded =
+                session.execute_one("SELECT 1 AS one", &example.catalog(), &example.dataset());
+            matches!(loaded, Err(OracleError::UnrepresentableInDuckDb { .. }))
+        });
+        assert!(refused, "DuckDB loads every violation of `{law}`, so it can judge the law");
+    }
+}
+
 fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Example) {
     let catalog = example.catalog();
     let dataset = example.dataset();

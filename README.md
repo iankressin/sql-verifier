@@ -246,6 +246,7 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 | `-- @law not_null(column)` | Output column `column` is never `NULL`. |
 | `-- @law preserves_sum([input_schema.]input_table.input_column -> output_column[, by = (a -> b)])` | `COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one. |
 | `-- @law preserves_count([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` equals that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the count holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
+| `-- @law finite(column)` | `numeric` output column `column` is never `NULL`, `NaN`, `Infinity` or `-Infinity`. |
 <!-- laws:end -->
 
 `-- @bound N` overrides `max_bound` from `schema.toml` for this file (`N >= 1`).
@@ -259,6 +260,7 @@ Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (
 | `unique` | `table`, `columns` | `schema` (default `"public"`), `nulls_distinct` (default `false`). Forbids duplicate keys across rows of the table. |
 | `not_null` | `table`, `column` | `schema` (default `"public"`). Forbids `NULL` in the column (equivalent to `nullable = false`). |
 | `foreign_key` | `child_table`, `child_column`, `parent_table`, `parent_column` | `child_schema`, `parent_schema` (both default `"public"`). Non-null child values must match a non-null parent value of the same type. `NULL` child values satisfy the key; parent uniqueness is not implied. |
+| `finite` | `table`, `column` | `schema` (default `"public"`). The `numeric` column never holds `NULL`, `NaN`, `Infinity` or `-Infinity`. |
 | `preserves_sum` | `input_table`, `input_column`, `output_table`, `output_column` | `input_schema`, `output_schema` (both default `"public"`), `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["customer_id", "cust"]]`). `COALESCE(SUM(output_column), 0)` over `output_table` equals `COALESCE(SUM(input_column), 0)` over `input_table`, whole-table or per `by` key group. |
 | `preserves_count` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["block_hash", "hash"]]`). `output_table` has as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` equals that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
 
@@ -365,7 +367,7 @@ FROM stock
 WHERE quantity + 1 > quantity
 ```
 
-With `quantity` declared `int`, the law passes. Declared `numeric(5,0)`, it fails with one row whose `quantity` is `NaN`: `NaN + 1` is `NaN`, and `NaN > NaN` is false.
+With `quantity` declared `int`, the law passes. Declared `numeric(5,0)`, it fails with one row whose `quantity` is `NaN`: `NaN + 1` is `NaN`, and `NaN > NaN` is false. If your data never holds one, add a `finite` axiom on `quantity`, and the law passes.
 
 **Value domain.** A value is an exact decimal or one of `NaN`, `Infinity` and `-Infinity`:
 
@@ -500,7 +502,8 @@ Aggregate functions over a member mask `m_i`:
 * `SUM(c)` on `numeric`: `kind` is `NaN` if a summed row is `NaN` or the summed rows hold both infinities, otherwise the infinity a summed row holds, otherwise finite; `finite = ite(kind = finite, Σ ite(m_i ∧ ¬c_i.is_null, c_i.finite, 0), 0)`; `is_null` is the same as for `int`.
 
 **Axioms and laws as probes.** Each law and each axiom is a list of probes: relational plans
-whose rows are violations. `not_null(col)` filters to `col IS NULL`; `unique(cols)` groups by
+whose rows are violations. `not_null(col)` filters to `col IS NULL`; `finite(col)` filters to
+the rows where `col` is `NULL`, `NaN`, `Infinity` or `-Infinity`; `unique(cols)` groups by
 `cols` and keeps groups with `COUNT(*) > 1`; `foreign_key` keeps child keys with no parent row;
 `preserves_sum` and `preserves_count` keep the one row whose two totals differ; with `by`, they use
 two grouped `LEFT JOIN` probes instead, one for keys on the input side and one for keys only on the

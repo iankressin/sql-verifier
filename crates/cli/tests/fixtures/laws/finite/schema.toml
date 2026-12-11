@@ -1,0 +1,20 @@
+[[tables]]
+name = "payments"
+columns = [
+  { name = "payment_id", type = "int", nullable = false },
+  { name = "amount", type = "numeric", nullable = true },
+]
+
+[[tables]]
+name = "transfers"
+columns = [
+  { name = "transfer_id", type = "int", nullable = false },
+  { name = "payment_id", type = "int", nullable = true },
+  { name = "amount", type = "numeric", nullable = true },
+  { name = "fee", type = "numeric(10,2)", nullable = false },
+]
+
+[[axioms]]
+kind = "finite"
+table = "payments"
+column = "amount"

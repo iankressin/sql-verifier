@@ -46,6 +46,8 @@ pub enum LawError {
     UnreadField { law: LawName, field: String },
     #[error("`{law}`: `{column}` is {actual}, but a total needs INT or NUMERIC")]
     NotSummable { law: LawName, column: ColumnName, actual: SqlType },
+    #[error("`{law}`: `{column}` is {actual}, but the law needs NUMERIC")]
+    NotNumeric { law: LawName, column: ColumnName, actual: SqlType },
     #[error("`{law}`: `filtered = true` {reason}")]
     FilteredRefused { law: LawName, reason: FilterRefusal },
     #[error("`{law}`: key `{input}` is {input_type}, but `{output}` is {output_type}")]
@@ -107,6 +109,13 @@ mod tests {
             not_summable.to_string(),
             "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC"
         );
+
+        let not_numeric = LawError::NotNumeric {
+            law: LawName::new("finite"),
+            column: ColumnName::new("qty"),
+            actual: SqlType::Int,
+        };
+        assert_eq!(not_numeric.to_string(), "`finite`: `qty` is INT, but the law needs NUMERIC");
 
         let in_axiom =
             LawError::FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom };

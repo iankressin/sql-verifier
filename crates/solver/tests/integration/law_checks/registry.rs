@@ -35,6 +35,7 @@ fn every_law_offers_candidates_that_bind() {
                 null_col("id", SqlType::Int),
                 null_col("parent_id", SqlType::Int),
                 null_col("amount", SqlType::Int),
+                null_col("rate", SqlType::Numeric),
             ],
         ),
     ]);
@@ -64,9 +65,9 @@ fn assert_candidates_bind(law: &LawName, site: &Site<'_>, subject: &TableName) {
 }
 
 #[test]
-fn duckdb_judges_every_law() {
+fn duckdb_judges_every_law_but_finite() {
     let unjudged: Vec<LawName> = names().into_iter().filter(|law| !duckdb_judges(law)).collect();
-    assert_eq!(unjudged, Vec::<LawName>::new());
+    assert_eq!(unjudged, [LawName::new("finite")]);
 }
 
 #[test]

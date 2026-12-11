@@ -144,6 +144,7 @@ pub(crate) fn law_error(error: LawError, span: Option<TextSpan>) -> FrontendErro
         | LawError::WrongKind { .. }
         | LawError::UnreadField { .. }
         | LawError::NotSummable { .. }
+        | LawError::NotNumeric { .. }
         | LawError::FilteredRefused { .. }
         | LawError::KeyTypeMismatch { .. }
         | LawError::World(_)) => FrontendError::Law { source, span },
@@ -251,6 +252,16 @@ mod tests {
         assert_eq!(
             law_error(not_summable.clone(), span),
             FrontendError::Law { source: not_summable, span }
+        );
+
+        let not_numeric = LawError::NotNumeric {
+            law: LawName::new("finite"),
+            column: ColumnName::new("qty"),
+            actual: SqlType::Int,
+        };
+        assert_eq!(
+            law_error(not_numeric.clone(), span),
+            FrontendError::Law { source: not_numeric, span }
         );
 
         let refused =
