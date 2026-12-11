@@ -1,4 +1,4 @@
-# ADR 0010: Prebuilt DuckDB oracle and no debuginfo for dependencies
+# ADR 0010: Prebuilt DuckDB oracle and line-tables-only debuginfo for dependencies
 
 * Status: Accepted (amends the DuckDB pin in ADR 0003)
 * Date: 2026-12-11
@@ -29,12 +29,14 @@ including visibility, dropping the `cc` defaults, `-global-isel=0`, and
   `install.duckdb.org`, a 41 MB archive that takes about 2 s. The build script caches the
   archive in `target/duckdb-download` and copies `libduckdb` into `OUT_DIR`. Cargo and nextest
   put `OUT_DIR` on the loader path when they run test binaries.
-* We will build every non-workspace package without debuginfo in the dev profile:
-  `[profile.dev.package."*"] debug = false`. Workspace crates keep full debuginfo.
+* We will build every non-workspace package with line tables only in the dev profile:
+  `[profile.dev.package."*"] debug = "line-tables-only"`. Workspace crates keep full
+  debuginfo. Turning debuginfo off entirely (`debug = false`) measured within noise of line
+  tables, so we keep file and line numbers in dependency backtraces.
 
 ## Consequences
 
-* A cold all-targets build drops to about 39 s, a cold `just check` to about 69 s, and the
+* A cold all-targets build drops to 32 to 39 s, a cold `just check` to about 70 s, and the
   nextest suite from about 36 s to about 8 s, because the release DuckDB build is optimized.
 * The oracle is still the real DuckDB at the same version. It is the official release build,
   so ICU, JSON and Parquet are linked in. `oracle/db.rs` already pins `TimeZone = 'UTC'`
@@ -45,9 +47,9 @@ including visibility, dropping the `cc` defaults, `-global-isel=0`, and
 * To run a solver test binary directly, outside `cargo test` or `cargo nextest`, set
   `DYLD_FALLBACK_LIBRARY_PATH` (macOS) or `LD_LIBRARY_PATH` (Linux) to the `libduckdb-sys`
   `OUT_DIR`.
-* Backtraces through dependency frames show function names but not line numbers. To debug
-  into a dependency, override it locally, for example with
-  `[profile.dev.package.sqlparser] debug = true`.
+* Backtraces through dependency frames keep file and line numbers, but a debugger cannot show
+  local variables or types in dependency code. To debug into a dependency, override it
+  locally, for example with `[profile.dev.package.sqlparser] debug = true`.
 * Not adopted: caching the Z3 archive outside `target/` with a `[target.<triple>.z3]` links
   override. Cargo passes `rustc-link-search` through verbatim instead of resolving it relative
   to the config file, and stable Cargo has no config `include`, so the override would need a
