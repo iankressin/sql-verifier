@@ -6,8 +6,8 @@ use sqlparser::ast::{
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
-    BinaryOp, ColumnName, IrError, JoinKind, OutputSchema, RelationName, RelationalExpression,
-    ScalarExpression, TableQualifier, TypeContext, validate_plan,
+    BinaryOp, ColumnName, IrError, JoinKind, Literal, OutputSchema, RelationName,
+    RelationalExpression, ScalarExpression, TableQualifier, TypeContext, validate_plan,
 };
 
 use super::scope::{
@@ -58,15 +58,29 @@ impl Lowerer<'_> {
         from: &[TableWithJoins],
         select_span: Span,
     ) -> Result<(RelationalExpression, FromScope)> {
-        let table_with_joins = match from {
-            [] => return Err(self.unsupported("SELECT without FROM", select_span)),
-            [single] => single,
-            [_, second, ..] => {
-                return Err(
-                    self.unsupported("comma-separated FROM (implicit cross join)", second.span())
-                );
-            }
+        let Some((first, rest)) = from.split_first() else {
+            return Err(self.unsupported("SELECT without FROM", select_span));
         };
+        let (mut plan, mut from_scope) = self.lower_join_chain(first)?;
+        for item in rest {
+            let (right, right_scope) = self.lower_join_chain(item)?;
+            from_scope = from_scope.extend_cross(right_scope).map_err(|name| {
+                self.ir_error(IrError::DuplicateTableScope(name), item.relation.span())
+            })?;
+            plan = RelationalExpression::Join {
+                kind: JoinKind::Inner,
+                left: Box::new(plan),
+                right: Box::new(right),
+                on: ScalarExpression::Literal(Literal::Bool(true)),
+            };
+        }
+        Ok((plan, from_scope))
+    }
+
+    fn lower_join_chain(
+        &self,
+        table_with_joins: &TableWithJoins,
+    ) -> Result<(RelationalExpression, FromScope)> {
         let (mut plan, first_table, _) = self.lower_table_factor(&table_with_joins.relation)?;
         let mut from_scope = FromScope::from_table(first_table);
         for join in &table_with_joins.joins {
@@ -259,7 +273,7 @@ impl Lowerer<'_> {
             inheritance,
         } = factor
         else {
-            return Err(self.unsupported("non-table FROM item", factor_span));
+            return self.lower_derived_table(factor, factor_span);
         };
         let clauses = [
             (args.is_some().then_some(factor_span), "table-valued function"),
@@ -285,6 +299,34 @@ impl Lowerer<'_> {
         };
         let (plan, table_scope) = self.resolve_table_relation(&qualifier, alias_name, name_span)?;
         Ok((plan, table_scope, scope_span))
+    }
+
+    // A subquery in FROM is a CTE without a name of its own: it sees the CTEs in scope but none of
+    // its sibling FROM items, unless LATERAL, which is not supported.
+    fn lower_derived_table(
+        &self,
+        factor: &TableFactor,
+        factor_span: Span,
+    ) -> Result<(RelationalExpression, TableScope, Span)> {
+        let TableFactor::Derived { lateral, subquery, alias, sample } = factor else {
+            return Err(self.unsupported("non-table FROM item", factor_span));
+        };
+        let clauses = [
+            (lateral.then_some(factor_span), "LATERAL subquery"),
+            (sample.is_some().then_some(factor_span), "TABLESAMPLE"),
+        ];
+        self.reject_clauses(factor_span, clauses)?;
+        let Some(table_alias) = alias else {
+            return Err(self.unsupported("subquery in FROM without an alias", factor_span));
+        };
+        let (alias_name, alias_span) = self.lower_table_alias(table_alias)?;
+        let lowered = self.lower_query(subquery)?;
+        let plan = RelationalExpression::Rename {
+            input: Box::new(lowered.plan),
+            alias: alias_name.clone(),
+        };
+        let scope_name = TableQualifier::unqualified(alias_name);
+        Ok((plan, TableScope::from_schema(scope_name, &lowered.output_schema), alias_span))
     }
 
     fn resolve_table_relation(

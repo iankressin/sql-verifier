@@ -119,6 +119,19 @@ impl FromScope {
         self
     }
 
+    // SQL `FROM a, b` keeps every column of both items visible, left item first, as a join with no
+    // condition does; neither item's ON clauses can see the other item's tables.
+    pub(super) fn extend_cross(mut self, right: Self) -> Result<Self, TableQualifier> {
+        for (name, scope) in right.qualified {
+            if self.has_scope(&name) {
+                return Err(name);
+            }
+            self.qualified.insert(name, scope);
+        }
+        self.visible.extend(right.visible);
+        Ok(self)
+    }
+
     // SQL JOIN USING emits merged columns in USING order, then remaining left visible columns,
     // then remaining right columns, while preserving original table namespaces and any USING alias.
     pub(super) fn extend_using(

@@ -191,10 +191,11 @@ impl Lowerer<'_> {
     }
 
     fn lower_query(&self, query: &Query) -> Result<LoweredQuery> {
+        // ORDER BY without LIMIT/OFFSET/FETCH only orders rows; it never changes the bag a law reads.
         let Query {
             with,
             body,
-            order_by,
+            order_by: _,
             limit_clause,
             fetch,
             locks,
@@ -207,7 +208,6 @@ impl Lowerer<'_> {
         let settings_span =
             settings.as_deref().map(|items| items.first().map_or(query_span, Spanned::span));
         let clauses = [
-            (order_by.as_ref().map(Spanned::span), "ORDER BY"),
             (limit_clause.as_ref().map(Spanned::span), "LIMIT/OFFSET"),
             (fetch.as_ref().map(Spanned::span), "FETCH"),
             ((!locks.is_empty()).then_some(query_span), "locking clause"),

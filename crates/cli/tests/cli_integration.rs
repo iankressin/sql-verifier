@@ -75,6 +75,14 @@ const OPAQUE_JOIN_UNIQUE_QUERY_PATH: &str = "tests/fixtures/opaque_join_unique.s
 const OPAQUE_JOIN_FANOUT_QUERY_PATH: &str = "tests/fixtures/opaque_join_fanout.sql";
 const OPAQUE_UUID_LITERAL_QUERY_PATH: &str = "tests/fixtures/opaque_uuid_literal.sql";
 
+const QUERY_SHAPES_SCHEMA_PATH: &str = "tests/fixtures/schema_query_shapes.toml";
+const COMMA_JOIN_FANOUT_QUERY_PATH: &str = "tests/fixtures/comma_join_fanout.sql";
+const COMMA_JOIN_EMPTY_SIDE_QUERY_PATH: &str = "tests/fixtures/comma_join_empty_side.sql";
+const NOT_IN_WITH_NULL_ITEM_QUERY_PATH: &str = "tests/fixtures/not_in_with_null_item.sql";
+const NOT_IN_WITHOUT_NULL_ITEM_QUERY_PATH: &str = "tests/fixtures/not_in_without_null_item.sql";
+const IN_LIST_NULL_OPERAND_QUERY_PATH: &str = "tests/fixtures/in_list_null_operand.sql";
+const PREAGGREGATED_SUBQUERY_QUERY_PATH: &str = "tests/fixtures/preaggregated_subquery_join.sql";
+
 struct CliRun {
     status: ExitStatus,
     stdout: String,
@@ -1143,4 +1151,69 @@ fn opaque_column_compared_with_uuid_string_literals_exits_error() {
         "comparing an opaque column with a string literal",
     );
     assert!(stderr.contains("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"), "{stderr}");
+}
+
+fn int_cells(cells: &[&serde_json::Value]) -> Vec<i64> {
+    cells
+        .iter()
+        .map(|cell| cell["Int"].as_i64().unwrap_or_else(|| panic!("expected Int cell: {cell}")))
+        .collect()
+}
+
+fn input_row_count(result: &serde_json::Value, table: &str) -> usize {
+    let rows = &result["outcome"]["Violated"]["counterexample"]["inputs"][table]["rows"];
+    rows.as_array().unwrap_or_else(|| panic!("`{table}` rows should be an array: {result}")).len()
+}
+
+#[test]
+fn comma_join_repeats_an_order_once_per_matching_payment() {
+    let (status, report) = run_check_json(QUERY_SHAPES_SCHEMA_PATH, COMMA_JOIN_FANOUT_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Violated);
+    let [unique] = law_results(&report) else {
+        panic!("expected one law result, got: {report}");
+    };
+    let order_ids = int_cells(&violated_output_cells(unique, "order_id"));
+    let distinct: BTreeSet<i64> = order_ids.iter().copied().collect();
+    assert!(distinct.len() < order_ids.len(), "expected a duplicated order_id, got {order_ids:?}");
+}
+
+#[test]
+fn comma_join_with_an_empty_side_returns_no_rows() {
+    let (status, report) =
+        run_check_json(QUERY_SHAPES_SCHEMA_PATH, COMMA_JOIN_EMPTY_SIDE_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Violated);
+    let [at_least_once] = law_results(&report) else {
+        panic!("expected one law result, got: {report}");
+    };
+    assert_eq!(input_row_count(at_least_once, "public.payments"), 0);
+    assert!(input_row_count(at_least_once, "public.orders") > 0);
+}
+
+#[test]
+fn not_in_with_a_null_item_keeps_no_row() {
+    let (status, report) =
+        run_check_json(QUERY_SHAPES_SCHEMA_PATH, NOT_IN_WITH_NULL_ITEM_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&report), ["Proven"]);
+
+    let (status, report) =
+        run_check_json(QUERY_SHAPES_SCHEMA_PATH, NOT_IN_WITHOUT_NULL_ITEM_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Violated);
+    assert_eq!(outcome_names(&report), ["Violated"]);
+}
+
+#[test]
+fn in_list_never_keeps_a_null_operand() {
+    let (status, report) =
+        run_check_json(QUERY_SHAPES_SCHEMA_PATH, IN_LIST_NULL_OPERAND_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&report), ["Proven"]);
+}
+
+#[test]
+fn subquery_aggregated_before_the_join_keeps_one_row_per_order() {
+    let (status, report) =
+        run_check_json(QUERY_SHAPES_SCHEMA_PATH, PREAGGREGATED_SUBQUERY_QUERY_PATH);
+    assert_eq!(status, ExitStatus::Pass);
+    assert_eq!(outcome_names(&report), ["Proven", "Proven"]);
 }

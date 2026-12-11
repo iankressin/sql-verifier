@@ -561,12 +561,12 @@ fn rejects_out_of_scope_and_duplicate_cte_names() {
 #[test]
 fn rejects_unsupported_clause_inside_cte_body_with_span() {
     let cases = [
-        "WITH r AS (SELECT order_id FROM orders ORDER BY order_id) SELECT order_id FROM r",
+        "WITH r AS (SELECT order_id FROM orders ORDER BY order_id LIMIT 1) SELECT order_id FROM r",
         "WITH r AS (SELECT customer_id, COUNT(*) AS cnt FROM orders GROUP BY customer_id \
          HAVING COUNT(*) > 1) SELECT customer_id FROM r",
         "WITH r AS (SELECT order_id FROM orders UNION SELECT order_id FROM payments) \
          SELECT order_id FROM r",
-        "WITH r AS (SELECT o.order_id FROM orders o, payments p) SELECT order_id FROM r",
+        "WITH r AS (SELECT o.order_id FROM orders o CROSS JOIN payments p) SELECT order_id FROM r",
     ];
     for sql in cases {
         let span = assert_unsupported_with_span(sql);
@@ -587,8 +587,28 @@ fn rejects_having_clause() {
 }
 
 #[test]
-fn rejects_order_by_clause() {
-    assert_unsupported_with_span("SELECT order_id FROM orders ORDER BY order_id");
+fn order_by_without_row_limit_keeps_the_unordered_plan() {
+    let unordered = lower_ok("SELECT order_id, amount FROM orders WHERE amount > 0");
+    for sql in [
+        "SELECT order_id, amount FROM orders WHERE amount > 0 ORDER BY order_id",
+        "SELECT order_id, amount FROM orders WHERE amount > 0 ORDER BY amount DESC, 1",
+        "SELECT order_id, amount FROM orders WHERE amount > 0 ORDER BY note NULLS FIRST",
+    ] {
+        assert_eq!(lower_ok(sql), unordered, "{sql}");
+    }
+    let grouped = "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id";
+    assert_eq!(lower_ok(&format!("{grouped} ORDER BY total")), lower_ok(grouped));
+}
+
+#[test]
+fn rejects_order_by_with_a_row_limit() {
+    for sql in [
+        "SELECT order_id FROM orders ORDER BY order_id LIMIT 1",
+        "SELECT order_id FROM orders ORDER BY order_id OFFSET 1",
+        "SELECT order_id FROM orders ORDER BY order_id FETCH FIRST 1 ROWS ONLY",
+    ] {
+        assert_unsupported_with_span(sql);
+    }
 }
 
 #[test]
@@ -610,11 +630,82 @@ fn rejects_unsupported_join_kinds() {
 }
 
 #[test]
-fn rejects_natural_and_implicit_comma_join() {
+fn rejects_natural_join() {
     assert_unsupported_with_span(
         "SELECT o.order_id, p.payment_id FROM orders o NATURAL JOIN payments p",
     );
-    assert_unsupported_with_span("SELECT o.order_id, p.payment_id FROM orders o, payments p");
+}
+
+#[test]
+fn comma_separated_from_items_lower_to_inner_joins_on_true() {
+    let cases = [
+        (
+            "SELECT o.order_id, p.payment_id FROM orders o, payments p \
+             WHERE o.order_id = p.order_id",
+            "SELECT o.order_id, p.payment_id FROM orders o JOIN payments p ON TRUE \
+             WHERE o.order_id = p.order_id",
+        ),
+        (
+            "SELECT o.order_id, c.name FROM orders o, payments p, customers c",
+            "SELECT o.order_id, c.name FROM orders o JOIN payments p ON TRUE \
+             JOIN customers c ON TRUE",
+        ),
+        (
+            "SELECT order_id, name FROM orders, customers",
+            "SELECT order_id, name FROM orders JOIN customers ON TRUE",
+        ),
+    ];
+    for (comma, joined) in cases {
+        assert_eq!(lower_ok(comma), lower_ok(joined), "{comma}");
+    }
+}
+
+#[test]
+fn comma_separated_item_keeps_its_own_join_chain() {
+    let lowered = lower_ok(
+        "SELECT c.name, o.order_id, p.payment_id FROM customers c, orders o \
+         LEFT JOIN payments p ON p.order_id = o.order_id",
+    );
+    let RelationalExpression::Project { input, .. } = &lowered.plan else {
+        panic!("expected a projection, got {:?}", lowered.plan);
+    };
+    let RelationalExpression::Join { kind: JoinKind::Inner, right, .. } = input.as_ref() else {
+        panic!("expected the comma to become an inner join, got {input:?}");
+    };
+    assert!(
+        matches!(right.as_ref(), RelationalExpression::Join { kind: JoinKind::Left, .. }),
+        "expected the second item's LEFT JOIN to stay inside it, got {right:?}"
+    );
+    assert_eq!(
+        schema_summary(&lowered.output_schema.columns),
+        [
+            ("name", SqlType::Text, false),
+            ("order_id", SqlType::Int, false),
+            ("payment_id", SqlType::Int, true)
+        ]
+    );
+}
+
+#[test]
+fn comma_separated_items_cannot_reuse_a_scope_or_see_each_other_in_on() {
+    for (sql, scope) in [
+        ("SELECT o.order_id FROM orders o, payments o", "o"),
+        ("SELECT order_id FROM orders, orders", "orders"),
+    ] {
+        let (source, span) = lower_ir_err(sql);
+        let IrError::DuplicateTableScope(name) = source else {
+            panic!("expected DuplicateTableScope for `{sql}`, got {source:?}");
+        };
+        assert_eq!(name.name().as_str(), scope, "{sql}");
+        assert!(span.offset > sql.find(',').expect("comma"), "span {span:?} for `{sql}`");
+    }
+    let sql = "SELECT o.order_id FROM orders o, payments p \
+               JOIN customers c ON c.customer_id = o.customer_id";
+    let (source, _) = lower_ir_err(sql);
+    let IrError::UnknownColumn(column) = source else {
+        panic!("expected UnknownColumn, got {source:?}");
+    };
+    assert_eq!(column.to_string(), "o.customer_id");
 }
 
 #[test]
@@ -701,8 +792,115 @@ fn rejects_union_query() {
 }
 
 #[test]
-fn rejects_subqueries_in_from_and_where() {
-    assert_unsupported_with_span("SELECT sub.order_id FROM (SELECT order_id FROM orders) sub");
+fn subquery_in_from_lowers_like_a_cte_of_the_same_name() {
+    let cases = [
+        (
+            "SELECT sub.order_id FROM (SELECT order_id FROM orders WHERE amount > 0) sub",
+            "WITH sub AS (SELECT order_id FROM orders WHERE amount > 0) \
+             SELECT sub.order_id FROM sub",
+        ),
+        (
+            "SELECT t.customer_id, t.total FROM (SELECT customer_id, SUM(amount) AS total \
+             FROM orders GROUP BY customer_id) AS t WHERE t.total > 10",
+            "WITH t AS (SELECT customer_id, SUM(amount) AS total FROM orders \
+             GROUP BY customer_id) SELECT t.customer_id, t.total FROM t WHERE t.total > 10",
+        ),
+        (
+            "WITH paid AS (SELECT DISTINCT order_id FROM payments) \
+             SELECT s.order_id FROM (SELECT paid.order_id FROM paid) s",
+            "WITH paid AS (SELECT DISTINCT order_id FROM payments), \
+             s AS (SELECT paid.order_id FROM paid) SELECT s.order_id FROM s",
+        ),
+    ];
+    for (derived, cte) in cases {
+        let lowered = lower_ok(derived);
+        assert_eq!(lowered, lower_ok(cte), "{derived}");
+    }
+}
+
+#[test]
+fn subquery_in_from_joins_and_shadows_like_any_from_item() {
+    let lowered = lower_ok(
+        "SELECT o.order_id, s.paid FROM orders o \
+         LEFT JOIN (SELECT order_id, COUNT(*) AS paid FROM payments GROUP BY order_id) s \
+         ON s.order_id = o.order_id",
+    );
+    assert_eq!(
+        schema_summary(&lowered.output_schema.columns),
+        [("order_id", SqlType::Int, false), ("paid", SqlType::Int, true)]
+    );
+    let sql = "SELECT orders.order_id FROM (SELECT order_id FROM payments) orders";
+    assert_eq!(
+        lower_ok(sql),
+        lower_ok(
+            "WITH orders AS (SELECT order_id FROM payments) SELECT orders.order_id FROM orders"
+        )
+    );
+}
+
+#[test]
+fn rejects_subquery_in_from_without_alias_lateral_or_sibling_reference() {
+    for (sql, construct) in [
+        ("SELECT order_id FROM (SELECT order_id FROM orders)", "subquery in FROM without an alias"),
+        (
+            "SELECT o.order_id FROM orders o JOIN LATERAL \
+             (SELECT p.payment_id FROM payments p WHERE p.order_id = o.order_id) s ON TRUE",
+            "LATERAL subquery",
+        ),
+    ] {
+        let err = lower_err(sql);
+        let FrontendError::UnsupportedConstruct { construct: actual, span } = err else {
+            panic!("expected UnsupportedConstruct for `{sql}`, got {err:?}");
+        };
+        assert_eq!(actual, construct, "{sql}");
+        assert_span_in_bounds(sql, span.expect("span"));
+    }
+    let sql = "SELECT o.order_id FROM orders o, (SELECT o.amount FROM payments p) s";
+    let (source, _) = lower_ir_err(sql);
+    let IrError::UnknownColumn(column) = source else {
+        panic!("expected UnknownColumn, got {source:?}");
+    };
+    assert_eq!(column.to_string(), "o.amount");
+    let sql = "SELECT s.order_id FROM orders s, (SELECT order_id FROM payments) s";
+    let (source, _) = lower_ir_err(sql);
+    assert!(matches!(source, IrError::DuplicateTableScope(_)), "got {source:?}");
+}
+
+#[test]
+fn in_list_lowers_to_an_or_of_equalities() {
+    let cases = [
+        (
+            "SELECT order_id FROM orders WHERE order_id IN (1, 2, 3)",
+            "SELECT order_id FROM orders WHERE order_id = 1 OR order_id = 2 OR order_id = 3",
+        ),
+        (
+            "SELECT order_id FROM orders WHERE customer_id NOT IN (1, NULL)",
+            "SELECT order_id FROM orders WHERE NOT (customer_id = 1 OR customer_id = NULL)",
+        ),
+        (
+            "SELECT order_id FROM orders WHERE note IN ('a')",
+            "SELECT order_id FROM orders WHERE note = 'a'",
+        ),
+        (
+            "SELECT o.order_id FROM orders o JOIN payments p ON p.order_id IN (o.order_id, 0)",
+            "SELECT o.order_id FROM orders o JOIN payments p \
+             ON p.order_id = o.order_id OR p.order_id = 0",
+        ),
+    ];
+    for (in_list, expanded) in cases {
+        assert_eq!(lower_ok(in_list), lower_ok(expanded), "{in_list}");
+    }
+}
+
+#[test]
+fn rejects_in_list_item_of_another_type() {
+    let sql = "SELECT order_id FROM orders WHERE order_id IN (1, TRUE)";
+    let (source, _) = lower_ir_err(sql);
+    assert!(matches!(source, IrError::TypeMismatch { .. }), "got {source:?}");
+}
+
+#[test]
+fn rejects_subqueries_in_where() {
     assert_unsupported_with_span(
         "SELECT order_id FROM orders WHERE amount > (SELECT SUM(amount) AS total FROM payments)",
     );

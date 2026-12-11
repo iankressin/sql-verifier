@@ -1,5 +1,5 @@
 use sqlparser::ast::{
-    BinaryOperator, Expr, Function, Spanned, UnaryOperator, Value, ValueWithSpan,
+    BinaryOperator, Expr, Function, InTarget, Spanned, UnaryOperator, Value, ValueWithSpan,
 };
 use sqlparser::tokenizer::Span;
 use sqlws_ir::{
@@ -76,6 +76,10 @@ impl Lowerer<'_> {
             Expr::Between { expr: operand, negated, low, high } => {
                 let in_range = self.lower_between(operand, [low, high], span, cx)?;
                 Ok(negated_if(*negated, in_range))
+            }
+            Expr::In { expr: operand, target: InTarget::List(list), negated, global: false } => {
+                let in_list = self.lower_in_list(operand, list, span, cx)?;
+                Ok(negated_if(*negated, in_list))
             }
             Expr::Cast { .. } | Expr::TypedString(_) => self.lower_typed_constant(expr, cx),
             Expr::Function(func) => self.lower_function_expr(func, span, cx),
@@ -154,6 +158,32 @@ impl Lowerer<'_> {
             left: Box::new(at_least_low),
             right: Box::new(at_most_high),
         })
+    }
+
+    // SQL defines `x IN (a, b)` as `x = a OR x = b`: a NULL operand, or a NULL item when no
+    // other item matches, yields UNKNOWN, so `x NOT IN (1, NULL)` never keeps a row.
+    fn lower_in_list(
+        &self,
+        operand: &Expr,
+        list: &[Expr],
+        span: Span,
+        cx: &mut ExprCx<'_>,
+    ) -> Result<ScalarExpression> {
+        let operand = self.lower_operand(operand, cx)?;
+        let mut matches = Vec::with_capacity(list.len());
+        for item in list {
+            let item = self.lower_operand(item, cx)?;
+            let pair = [operand.clone(), item];
+            matches.push(self.lower_comparison(ComparisonOp::Eq, pair, span, cx.scope)?);
+        }
+        matches
+            .into_iter()
+            .reduce(|left, right| ScalarExpression::Binary {
+                op: BinaryOp::Or,
+                left: Box::new(left),
+                right: Box::new(right),
+            })
+            .ok_or_else(|| self.unsupported("empty IN list", span))
     }
 
     fn lower_function_expr(
