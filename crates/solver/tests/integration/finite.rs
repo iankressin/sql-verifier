@@ -12,9 +12,9 @@ use crate::oracle::assert_bag_eq;
 use crate::support::assert::assert_proven;
 use crate::support::case::{CallSpec, verified};
 use crate::support::dsl::{
-    agg_item, bin, bound, catalog, finite_axiom, finite_law, inputs, null_col, numeric_cell,
-    numeric_col, numeric_lit, numeric_typmod_col, proj_item, row, scan, spec, table_rows,
-    table_schema, ucol, uref,
+    agg_item, bin, bound, catalog, finite_axiom, finite_law, inputs, not_null_axiom, null_col,
+    numeric_cell, numeric_col, numeric_lit, numeric_typmod_col, proj_item, row, scan, spec,
+    table_rows, table_schema, ucol, uref,
 };
 
 type Dataset = BTreeMap<TableName, TableInstance>;
@@ -83,11 +83,22 @@ fn sum_of_x(group_by: &[&str]) -> RelationalExpression {
     }
 }
 
-fn x_minus_x() -> RelationalExpression {
+fn x_minus_x(input: RelationalExpression) -> RelationalExpression {
     RelationalExpression::Project {
-        input: Box::new(scan("t", None)),
+        input: Box::new(input),
         items: vec![proj_item(bin(BinaryOp::Sub, ucol("x"), ucol("x")), "total")],
     }
+}
+
+fn t_without_nan() -> RelationalExpression {
+    RelationalExpression::Filter {
+        input: Box::new(scan("t", None)),
+        predicate: bin(BinaryOp::Neq, ucol("x"), numeric_lit("NaN")),
+    }
+}
+
+fn x_never_null(law: &Call) -> CallSpec {
+    spec(kx_catalog(), vec![not_null_axiom("t", "x")], vec![law.clone()], 3)
 }
 
 #[test]
@@ -138,13 +149,19 @@ fn a_sum_is_finite_unless_it_is_null_or_a_special_value_reaches_it() {
 #[test]
 fn a_finite_axiom_on_the_input_proves_the_output() {
     let law = finite_law("total");
-    for plan in [sum_of_x(&["k"]), x_minus_x()] {
+    for plan in [sum_of_x(&["k"]), x_minus_x(scan("t", None))] {
         let with_axiom = spec(kx_catalog(), vec![finite_axiom("t", "x")], vec![law.clone()], 3);
         assert_proven(&plan, &with_axiom, &law, 3);
-        let without_axiom = spec(kx_catalog(), Vec::new(), vec![law.clone()], 3);
-        let witness = witness_of(&plan, &without_axiom);
-        assert!(witness.is_some(), "without the axiom, `finite(total)` must fail over {plan:#?}");
+        let witness = witness_of(&plan, &x_never_null(&law));
+        let total = witness.as_ref().and_then(|witness| witness.row.cells.last());
+        assert!(
+            total.is_some_and(|total| *total != CellValue::Null),
+            "a non-NULL `x` must still break `finite(total)` over {plan:#?}: {witness:?}"
+        );
     }
+    let nan = Witness { probe: 0, row: row([numeric_cell("NaN")]) };
+    let infinite_x = x_minus_x(t_without_nan());
+    assert_eq!(witness_of(&infinite_x, &x_never_null(&law)), Some(nan), "Infinity - Infinity");
 }
 
 #[test]
@@ -154,9 +171,5 @@ fn a_typmod_column_breaks_finite_only_with_nan() {
     let checked = spec(typmod, Vec::new(), vec![law.clone()], 2);
     let nan = Witness { probe: 0, row: row([numeric_cell("NaN")]) };
     assert_eq!(witness_of(&scan("t", None), &checked), Some(nan));
-    let not_nan = RelationalExpression::Filter {
-        input: Box::new(scan("t", None)),
-        predicate: bin(BinaryOp::Neq, ucol("x"), numeric_lit("NaN")),
-    };
-    assert_proven(&not_nan, &checked, &law, 2);
+    assert_proven(&t_without_nan(), &checked, &law, 2);
 }
