@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sqlws articles prototype</title>
+<meta name="claude:search" content="Prototype hub for the sqlws articles page. It opens one of three reading layouts for the project's articles, with a switcher bar to flip between them.">
+<style>
+body{margin:0;font:17px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:#111;color:#fff;display:grid;place-items:center;min-height:100vh;padding:24px}
+a{color:#ffd400}
+ul{padding-left:1.2em}
+</style>
+</head>
+<body>
+<main>
+<p>Prototype. Opening an articles variant…</p>
+<ul>
+<li><a href="a.html">A · Docs reader, three columns</a></li>
+<li><a href="b.html">B · Index, then focused reader</a></li>
+<li><a href="c.html">C · Handbook, one long page</a></li>
+<li><a href="../index.html">Landing page variants</a></li>
+</ul>
+</main>
+<script>
+{
+  const keys = ["A", "B", "C"];
+  const fromQuery = new URLSearchParams(location.search).get("variant");
+  let remembered = null;
+  try { remembered = sessionStorage.getItem("sqlws-proto-articles"); } catch (error) { void error; }
+  const pick = [fromQuery, remembered, "A"].map((v) => (v || "").toUpperCase()).find((v) => keys.includes(v));
+  const hash = location.hash && !/^#variant-/i.test(location.hash) ? location.hash : "";
+  location.replace(`${pick.toLowerCase()}.html${hash}`);
+}
+</script>
+</body>
+</html>

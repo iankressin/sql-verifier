@@ -1,0 +1,1141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spot the bug</title>
+<meta name="claude:search" content="Landing page variant D for sqlws, a static SQL verifier. It opens with a guessing game: read a SQL query and a law about its result, press Holds or Breaks, then see the counterexample tables or the proof. Ruled tables on stone and white, with brick-red verdict marks set in the margin like an editor's notes.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Schibsted+Grotesk:wght@400;500;600;700&display=swap">
+<style>
+*{box-sizing:border-box;min-width:0}
+:root{color-scheme:light dark;
+--bg:light-dark(#e7e4df,#171513);
+--panel:light-dark(#ffffff,#211e1b);
+--code-bg:light-dark(#f3f1ed,#1a1816);
+--ink:light-dark(#141210,#ece8e2);
+--muted:light-dark(#57524c,#aaa39a);
+--rule:light-dark(rgba(20,18,16,.15),rgba(236,232,226,.14));
+--rule-2:light-dark(rgba(20,18,16,.4),rgba(236,232,226,.38));
+--brick:light-dark(#c8371e,#ee6b50);
+--brick-fill:#c8371e;
+--brick-tint:light-dark(rgba(200,55,30,.1),rgba(238,107,80,.15));
+--on-ink:light-dark(#ffffff,#171513);
+--deep:light-dark(#141210,#0d0c0b);
+--deep-ink:#e7e4df;
+--deep-muted:#aaa39a;
+--sans:"Schibsted Grotesk","Helvetica Neue",Helvetica,Arial,system-ui,sans-serif;
+--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;
+--term:ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+html{-webkit-text-size-adjust:100%;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.55 var(--sans);overflow-x:clip;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+a{color:inherit;text-decoration-thickness:1px;text-underline-offset:3px}
+code,kbd,pre{font-family:var(--mono)}
+code,kbd,pre,code *,pre *{font-variant-ligatures:none!important}
+:focus-visible{outline:3px solid var(--brick);outline-offset:3px}
+button{font-family:inherit}
+h1,h2,h3{font-family:var(--sans);font-weight:700;letter-spacing:-.018em;line-height:1.05;margin:0}
+p{margin:0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.wrap{max-width:1240px;margin-inline:auto;padding-inline:clamp(16px,3.4vw,40px)}
+
+.strip{border-bottom:1px solid var(--ink)}
+.strip-in{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px 32px;padding-block:10px}
+.mark{font:700 27px/1 var(--sans);letter-spacing:-.04em}
+.def{font-size:15px;line-height:1.45;color:var(--muted);max-width:66ch}
+.links{display:flex;gap:4px}
+.links a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;font-weight:600;font-size:16px;text-decoration:none}
+.links a:hover{text-decoration:underline}
+
+.game{padding:40px 0 64px}
+.intro{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:12px 48px;align-items:end}
+h1{font-size:clamp(38px,4.6vw,52px)}
+.lede{font-size:18px;line-height:1.5;max-width:54ch}
+
+.sheet{background:var(--panel);border:1px solid var(--rule);margin-top:28px}
+.line{display:grid;grid-template-columns:minmax(0,1fr) 250px}
+.line+.line,.view>.line:first-child{border-top:1px solid var(--rule)}
+.c{padding:22px 30px}
+.m{padding:22px 24px;border-left:1px solid var(--rule)}
+.view[hidden],.line[hidden]{display:none}
+
+.count-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:15px;font-weight:600}
+.ticks{display:flex;gap:6px;list-style:none;margin:0;padding:0}
+.ticks li{width:14px;height:14px;border:1px solid var(--rule-2)}
+.ticks li.t-now{border:2px solid var(--ink)}
+.ticks li.t-right{background:var(--ink);border-color:var(--ink)}
+.ticks li.t-wrong{background:var(--brick);border-color:var(--brick)}
+.src{font-size:14px;font-weight:600;color:var(--brick);border:1px solid currentColor;padding:2px 8px;border-radius:2px}
+.law-q{margin-top:12px;font:700 clamp(23px,2.5vw,30px)/1.15 var(--sans);letter-spacing:-.015em;max-width:34ch}
+.law-q .tag{color:var(--brick)}
+.score-lbl{font-size:14px;color:var(--muted)}
+.score{font:700 26px/1.1 var(--sans);font-variant-numeric:tabular-nums;margin-top:4px}
+
+.q{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:20px 32px;align-items:start}
+.sql{margin:0;background:var(--code-bg);padding:16px 18px;overflow-x:auto;font:400 15px/1.65 var(--mono);color:var(--ink);border-radius:2px}
+.sql .ln{display:block;white-space:pre;padding-left:2ch;text-indent:-2ch}
+.sql-law{color:var(--brick);font-weight:600}
+.sql-kw{font-weight:600}
+.schema{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 14px;margin:0;font-size:15.5px;line-height:1.45}
+.schema dt{font-size:14px;color:var(--muted);padding-top:2px}
+.schema dd{margin:0}
+.sig{display:block;font:500 14.5px/1.5 var(--mono)}
+.ax{display:block;margin-top:6px}
+.ax-code{font:400 13px/1.4 var(--mono);color:var(--muted);overflow-wrap:anywhere}
+
+.guess{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;max-width:620px}
+.gbtn{appearance:none;border:0;border-radius:4px;min-height:74px;padding:0 22px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--ink);color:var(--on-ink);font:700 clamp(23px,2.4vw,29px)/1 var(--sans);letter-spacing:-.015em;cursor:pointer;transition:background-color .15s,color .15s}
+.gbtn kbd,.nbtn kbd{font:600 14px/1 var(--sans);border:1px solid currentColor;border-radius:3px;padding:5px 8px;opacity:.75}
+.gbtn:hover:not(:disabled){background:var(--brick-fill);color:#fff}
+.gbtn:disabled{cursor:default}
+.gbtn.faded{background:transparent;color:var(--muted);box-shadow:inset 0 0 0 1px var(--rule-2)}
+.gbtn.faded kbd,.gbtn.chosen kbd{visibility:hidden}
+.hint p{font-size:15px;line-height:1.45;color:var(--muted)}
+.hint p+p{margin-top:6px}
+.hint b{color:var(--ink)}
+.gm-you{font-size:15px;color:var(--muted)}
+.gm-you b{color:var(--ink)}
+.gm-res{margin-top:4px;display:flex;align-items:center;gap:8px;font:700 24px/1.1 var(--sans)}
+.gm-res.ok{color:var(--ink)}
+.gm-res.no{color:var(--brick)}
+.ic{width:24px;height:24px;flex:none;fill:none;stroke:currentColor;stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
+
+.ans-head{margin-bottom:18px;font-weight:700;font-size:18px}
+.ans-head.quiet{font-weight:500;font-size:16px;color:var(--muted)}
+.tables{display:flex;flex-wrap:wrap;gap:22px 36px;align-items:flex-start}
+.tbl-wrap{overflow-x:auto;max-width:100%}
+.rt{border-collapse:collapse;border-top:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+.rt caption{caption-side:top;text-align:left;padding:0 0 8px;font-weight:700;font-size:16px;white-space:nowrap}
+.cap-count{font-weight:400;color:var(--muted);font-size:14px;margin-left:10px}
+.rt th{padding:9px 18px;font-weight:600;font-size:14px;color:var(--muted);text-align:right;border-bottom:1px solid var(--ink);white-space:nowrap}
+.rt td{padding:11px 18px;text-align:right;font-size:16px;border-bottom:1px solid var(--rule);white-space:nowrap;font-variant-numeric:tabular-nums lining-nums}
+.rt tbody tr:last-child td{border-bottom:0}
+.rt td.null,.rt td.any,.rt td.none{color:var(--muted);font-style:italic}
+.rt td.none{text-align:left}
+.rt td.blank{border-bottom:1px dashed var(--rule-2)}
+.rt tr.hit td{background:var(--brick-tint);color:var(--brick);font-weight:700}
+.rt tr.hit td:first-child{box-shadow:inset 3px 0 0 var(--brick)}
+.rt.trace th:first-child,.rt.trace td:first-child{text-align:left}
+.rt tfoot td{border-top:3px double var(--ink);border-bottom:0;font-weight:700}
+.rt.summary{width:100%}
+.rt.summary th,.rt.summary td{text-align:left;white-space:normal;vertical-align:top}
+.rt.summary td code{font-size:14px;overflow-wrap:anywhere}
+.rt.summary td.num{font-weight:700}
+.rt.summary td.txt,.rt.exit td:last-child{font-variant-numeric:normal}
+.rt.summary .gm-res{margin:0;font-size:17px;gap:6px}
+.rt.summary .ic{width:18px;height:18px}
+.legend{display:flex;align-items:center;gap:8px;margin-top:16px;font-size:14px;color:var(--muted)}
+.legend i{width:18px;height:12px;background:var(--brick-tint);box-shadow:inset 3px 0 0 var(--brick)}
+.why{margin-top:20px;max-width:64ch;font-size:18px;line-height:1.5}
+
+.vmark{display:grid;gap:10px;justify-items:start}
+.circled{position:relative;display:inline-block;flex:none;white-space:nowrap;padding:12px 20px;color:var(--brick);font:700 30px/1 var(--sans);letter-spacing:-.015em}
+.circled svg{position:absolute;left:-8px;top:-5px;width:calc(100% + 16px);height:calc(100% + 10px);overflow:visible;fill:none;stroke:var(--brick);stroke-width:2.2;stroke-linecap:round}
+.ruled{display:inline-block;flex:none;white-space:nowrap;font:700 30px/1 var(--sans);letter-spacing:-.015em;padding:12px 2px 7px;border-bottom:5px double var(--ink)}
+.pending{display:grid;place-items:center;width:100px;height:58px;border:1.5px dashed var(--rule-2);border-radius:50%;color:var(--muted);font:700 24px/1 var(--sans)}
+.vm-line{font-weight:700;font-size:16px;line-height:1.35}
+.vm-label{font-size:14px;color:var(--muted);margin-top:4px}
+.vm-viol{font:600 14px/1.5 var(--mono);color:var(--brick)}
+.vm-viol span{display:block}
+.vm-small{font-size:14px;line-height:1.45;color:var(--muted)}
+
+.nrow{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px}
+.nbtn,.pbtn,.obtn{display:inline-flex;align-items:center;justify-content:center;gap:12px;min-height:52px;padding:0 22px;border-radius:4px;font:700 18px/1 var(--sans);text-decoration:none;cursor:pointer;transition:background-color .15s,color .15s}
+.nbtn,.pbtn{border:0;background:var(--ink);color:var(--on-ink)}
+.nbtn:hover,.pbtn:hover{background:var(--brick-fill);color:#fff}
+.obtn{border:1.5px solid var(--ink);background:transparent;color:var(--ink)}
+.obtn:hover{background:var(--ink);color:var(--on-ink)}
+.nrow-note{font-size:15px;color:var(--muted)}
+
+.end-title{font-size:clamp(30px,3.6vw,42px)}
+.end-text{margin-top:12px;font-size:18px;max-width:56ch}
+.end-table{margin-top:26px}
+.end-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
+
+.below{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.1fr);gap:24px 48px;margin-top:26px;align-items:start}
+.toy-note{font-size:15px;line-height:1.5;color:var(--muted);max-width:60ch}
+.toy-note b{color:var(--ink)}
+.words{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 22px;margin:0;border-top:1px solid var(--ink)}
+.words div{padding-top:12px}
+.words dt{font-weight:700;font-size:15px}
+.words dd{margin:2px 0 0;font-size:15px;line-height:1.45;color:var(--muted)}
+
+.sec{padding:76px 0}
+.sec.panel{background:var(--panel)}
+.sec-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:14px 48px;align-items:end;margin-bottom:36px}
+h2{font-size:clamp(32px,3.8vw,46px)}
+.sec-head p{font-size:18px;line-height:1.5;max-width:58ch}
+.sec-head code,.after code,.flags code{font-size:.88em;background:var(--code-bg);padding:1px 5px;border-radius:2px}
+
+.happened{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.1fr);gap:32px 56px;align-items:start}
+.happened-text p{font-size:18px;line-height:1.5;max-width:46ch}
+.happened-text p+p{margin-top:10px}
+.happened-text h2{margin-bottom:22px}
+.steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+.step{position:relative;padding:22px 22px 26px;display:grid;gap:14px;align-content:start}
+.step+.step{border-left:1px solid var(--rule)}
+.step:not(:last-child)::after{content:"";position:absolute;right:-8px;top:50%;width:14px;height:14px;background:var(--panel);border-top:2px solid var(--ink);border-right:2px solid var(--ink);transform:translateY(-50%) rotate(45deg);z-index:1}
+.step-title{font-weight:700;font-size:18px;line-height:1.25}
+.step-note{font-size:15px;line-height:1.45;color:var(--muted)}
+.step-sql{margin:0;background:var(--code-bg);padding:12px 14px;font:400 13px/1.6 var(--mono);overflow-x:auto;white-space:pre}
+.minis{display:flex;gap:12px;align-items:flex-start}
+.mini-col{display:grid;gap:6px;justify-items:center}
+.mini{display:block;width:44px;border-top:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+.mini b{display:block;height:9px;border-bottom:1px solid var(--ink)}
+.mini i{display:block;height:9px}
+.mini i+i{border-top:1px solid var(--rule-2)}
+.mini-lbl{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mini-cap{font-size:13px;color:var(--muted);margin-top:-8px}
+.outcome{display:grid;gap:6px;justify-items:start}
+.outcome .circled,.outcome .ruled{font-size:22px}
+.outcome .circled{padding:9px 15px}
+.outcome .ruled{padding:6px 2px 5px;border-bottom-width:4px}
+
+.real{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:28px 48px;align-items:start}
+.real .term{grid-column:1/-1}
+.real-code .code-box:first-child{margin-top:0}
+.real-text h2{margin-bottom:18px}
+.real-text>p{font-size:18px;line-height:1.5;max-width:52ch}
+.code-box{background:var(--panel);border:1px solid var(--rule);border-radius:3px;margin-top:18px}
+.code-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:4px 4px 4px 16px;border-bottom:1px solid var(--rule);font-size:14px;font-weight:600;color:var(--muted)}
+.code-box pre{margin:0;padding:16px 18px;overflow-x:auto;font:400 15px/1.6 var(--mono)}
+.code-box pre.sql{background:transparent;border-radius:0}
+.copy{min-height:44px;min-width:88px;padding:0 14px;border:1px solid var(--rule-2);border-radius:3px;background:transparent;color:var(--ink);font:600 15px/1 var(--sans);cursor:pointer}
+.copy:hover{border-color:var(--ink)}
+.real-verdict{display:flex;align-items:center;gap:24px;margin-top:26px;padding-left:8px}
+.real-verdict p{font-size:16px;line-height:1.45;max-width:40ch}
+.term{margin:0;background:var(--deep);color:var(--deep-ink);border-radius:4px;border:1px solid var(--rule);overflow:hidden}
+.term figcaption{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 18px;font-size:14px;color:var(--deep-muted);border-bottom:1px solid rgba(231,228,223,.14)}
+.term pre{margin:0;padding:18px 18px 22px;overflow:auto;max-height:600px;font:400 13.5px/1.45 var(--term);color:var(--deep-ink)}
+.t-fail{color:#ee6b50;font-weight:700}
+.t-viol{color:#f2b8a8}
+
+.tbl-scroll{overflow-x:auto}
+.big{width:100%;border-collapse:collapse;border-top:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+.big th{text-align:left;font-size:14px;font-weight:600;color:var(--muted);padding:12px 24px 12px 0;border-bottom:1px solid var(--ink);white-space:nowrap}
+.big td{padding:20px 28px 20px 0;border-bottom:1px solid var(--rule);vertical-align:top;line-height:1.45}
+.big tbody tr:last-child td{border-bottom:0}
+.big td.name{font-weight:700;font-size:19px;white-space:nowrap}
+.big td.ex code{font-size:15px;overflow-wrap:anywhere}
+.big td.plain{font-size:17px}
+.big th:last-child,.big td:last-child{padding-right:0}
+.after{margin-top:22px;font-size:16px;line-height:1.5;color:var(--muted);max-width:76ch}
+
+.ledger{border-top:2px solid var(--ink)}
+.lrow{display:grid;grid-template-columns:minmax(0,320px) minmax(0,1fr);gap:14px 48px;padding:28px 0;border-bottom:1px solid var(--rule)}
+.lrow:last-child{border-bottom:2px solid var(--ink)}
+.lrow h3{font-size:24px}
+.lrow-lbl p{margin-top:8px;font-size:16px;line-height:1.45;color:var(--muted);max-width:34ch}
+.lrow .code-box{margin-top:0}
+.flags{margin-top:12px;font-size:16px;line-height:1.5;color:var(--muted)}
+.rt.exit{width:100%;max-width:720px}
+.rt.exit th,.rt.exit td{text-align:left;white-space:normal}
+.rt.exit td:first-child{font:700 18px/1.3 var(--sans);width:70px}
+
+.foot{background:var(--deep);color:var(--deep-ink);padding:44px 0 124px}
+.foot-in{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 32px}
+.foot nav{display:flex;gap:4px;flex-wrap:wrap}
+.foot nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;font-weight:600;text-decoration:none;color:var(--deep-ink)}
+.foot nav a:hover{text-decoration:underline}
+.foot p{font-size:15px;color:var(--deep-muted)}
+.foot .mark{color:var(--deep-ink)}
+
+@media (prefers-reduced-motion:no-preference){
+html{scroll-behavior:smooth}
+.reveal{animation:rise .32s ease-out both}
+.reveal .circled path{stroke-dasharray:100;stroke-dashoffset:100;animation:draw .55s .12s ease-out forwards}
+}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes draw{to{stroke-dashoffset:0}}
+
+@media (min-width:1101px){
+.q .schema{grid-template-columns:minmax(0,1fr);gap:2px}
+.q .schema dd+dt{margin-top:10px}
+}
+@media (max-width:1100px){
+.line{grid-template-columns:minmax(0,1fr) 214px}
+.q{grid-template-columns:minmax(0,1fr)}
+.happened{grid-template-columns:minmax(0,1fr)}
+.real{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:900px){
+.strip-in{grid-template-columns:auto minmax(0,1fr);grid-template-areas:"mark links" "def def"}
+.strip-in .mark{grid-area:mark}
+.strip-in .links{grid-area:links;justify-self:end}
+.strip-in .def{grid-area:def;padding-bottom:4px}
+.intro{grid-template-columns:minmax(0,1fr)}
+.below{grid-template-columns:minmax(0,1fr)}
+.words{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sec-head{grid-template-columns:minmax(0,1fr)}
+.lrow{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:760px){
+body{font-size:16px}
+.game{padding:22px 0 48px}
+.lede{font-size:16.5px}
+.sheet{margin:20px -16px 0;border-inline:0}
+.line{grid-template-columns:minmax(0,1fr)}
+.c{padding:18px 16px}
+.m{border-left:0;padding:0 16px 18px}
+.m:empty{display:none}
+.head{grid-template-columns:minmax(0,1fr) auto}
+.head .m{padding:18px 16px 0 0}
+.answer .m{order:-1;padding:18px 16px 0}
+.law-q{margin-top:10px;font-size:23px}
+.score{font-size:22px}
+.gbtn{min-height:66px;padding:0 16px}
+.steps{grid-template-columns:minmax(0,1fr)}
+.step+.step{border-left:0;border-top:1px solid var(--rule)}
+.step:not(:last-child)::after{right:auto;left:50%;top:auto;bottom:-8px;transform:translateX(-50%) rotate(135deg)}
+.sec{padding:52px 0}
+.sec-head p,.happened-text p,.real-text>p{font-size:16.5px}
+}
+@media (max-width:900px){
+.stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.stack,.stack tbody,.stack tr,.stack td{display:block;width:100%}
+.stack tr{padding:14px 0;border-bottom:1px solid var(--rule)}
+.stack tbody tr:last-child{border-bottom:0}
+.stack td,.big.stack td{padding:3px 0;border:0;white-space:normal;text-align:left}
+.stack td::before{content:attr(data-label);display:block;font:600 13px/1.5 var(--sans);color:var(--muted);font-style:normal}
+.stack td.name::before{display:none}
+.rt.summary tr{display:grid;grid-template-columns:30px minmax(0,1fr) minmax(0,1fr);gap:4px 14px;padding:14px 0}
+.rt.summary td,.rt.summary td.txt{padding:0}
+.rt.summary td.num{grid-row:1/span 3;font-size:20px;line-height:1.2}
+.rt.summary td:nth-child(2),.rt.summary td:nth-child(3){grid-column:2/4}
+.rt.summary td:nth-child(-n+3)::before{display:none}
+.rt.summary td:nth-child(2){font-weight:600}
+}
+@media (max-width:760px){
+#end-mark{display:none}
+}
+@media (max-width:640px){
+.words{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:520px){
+.def{font-size:14px}
+.strip-in{padding-block:6px}
+.game{padding-top:18px}
+.c{padding:14px 14px}
+.m{padding:0 14px 14px}
+.head .m{padding:14px 14px 0 0}
+.answer .m{padding:14px 14px 0}
+.law-q{font-size:22px;margin-top:8px}
+.sql{font-size:13px;line-height:1.55;padding:12px 12px}
+.gbtn{min-height:60px}
+.sql .ln{white-space:pre-wrap;overflow-wrap:anywhere}
+.schema{font-size:15px}
+.sig{font-size:13.5px}
+.rt th{padding:8px 12px}
+.rt td{padding:10px 12px}
+.gbtn{font-size:23px}
+.tables{gap:18px 20px}
+}
+</style>
+</head>
+<body>
+<header class="strip">
+<div class="wrap strip-in">
+<span class="mark">sqlws</span>
+<p class="def">sqlws reads your SQL and a rule about its result, then finds a small database that breaks the rule, or proves none exists.</p>
+<nav class="links" aria-label="Site">
+<a href="../articles/index.html">Articles</a>
+<a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub</a>
+</nav>
+</div>
+</header>
+
+<main>
+<section class="game" id="play" aria-labelledby="game-title">
+<div class="wrap">
+<div class="intro">
+<h1 id="game-title">Spot the bug.</h1>
+<p class="lede">A law is a rule that a query's result must follow. Does it hold for every database, or can a small one break it?</p>
+</div>
+
+<article class="sheet" id="sheet" aria-label="Puzzle">
+<div class="line head">
+<div class="c">
+<div class="count-row">
+<span id="count">Puzzle 1 of 6</span>
+<ol class="ticks" id="ticks" aria-hidden="true"></ol>
+<span class="src" id="source" hidden>From the sqlws README</span>
+</div>
+<p class="law-q" id="law-q"></p>
+</div>
+<div class="m">
+<p class="score-lbl">Score</p>
+<p class="score" id="score">0 of 0</p>
+</div>
+</div>
+
+<div class="view" id="puzzle-view">
+<div class="line">
+<div class="c q">
+<pre class="sql" id="sql" aria-label="Query with its law"></pre>
+<dl class="schema" id="schema"></dl>
+</div>
+<div class="m"></div>
+</div>
+<div class="line">
+<div class="c">
+<div class="guess" role="group" aria-label="Your guess">
+<button type="button" class="gbtn" id="guess-holds" aria-keyshortcuts="H"><span>Holds</span><kbd>H</kbd></button>
+<button type="button" class="gbtn" id="guess-breaks" aria-keyshortcuts="B"><span>Breaks</span><kbd>B</kbd></button>
+</div>
+</div>
+<div class="m" id="guess-mark"></div>
+</div>
+<div class="line answer" id="answer-line">
+<div class="c" id="answer"></div>
+<div class="m" id="verdict-mark"></div>
+</div>
+<div class="line" id="next-line" hidden>
+<div class="c nrow">
+<button type="button" class="nbtn" id="next" aria-keyshortcuts="N"><span id="next-label">Next puzzle</span><kbd>N</kbd></button>
+</div>
+<div class="m"></div>
+</div>
+</div>
+
+<div class="view" id="end-view" hidden>
+<div class="line">
+<div class="c">
+<h2 class="end-title" id="end-title" tabindex="-1">You got 0 of 6 right.</h2>
+<p class="end-text">sqlws does this for every query you annotate. It prints the database that breaks a law, or proves the law up to a set number of rows per table.</p>
+<div class="tbl-scroll end-table">
+<table class="rt summary stack" id="summary">
+<caption>Your answers</caption>
+<thead><tr><th scope="col">Puzzle</th><th scope="col">Query</th><th scope="col">Law</th><th scope="col">Answer</th><th scope="col">You said</th></tr></thead>
+<tbody id="summary-body"></tbody>
+</table>
+</div>
+<div class="end-actions">
+<button type="button" class="pbtn" id="again">Play again</button>
+<a class="obtn" id="end-install" href="#get-started">Install</a>
+<a class="obtn" id="end-articles" href="../articles/index.html">Read the articles</a>
+</div>
+</div>
+<div class="m" id="end-mark"></div>
+</div>
+</div>
+</article>
+
+<p class="sr" id="announce" aria-live="polite"></p>
+
+<div class="below">
+<p class="toy-note"><b>How this page checks.</b> <span id="toy-note"></span> Puzzle 6 is copied from the sqlws README.</p>
+<dl class="words" aria-label="Words used here">
+<div><dt>Law</dt><dd>A rule about a query's result, written as a <code>-- @law</code> line.</dd></div>
+<div><dt>Axiom</dt><dd>A rule your database already enforces, such as a unique key.</dd></div>
+<div><dt>Counterexample</dt><dd>A small database that breaks a law.</dd></div>
+<div><dt>Bound</dt><dd>The most rows per table that get checked. The default is 3.</dd></div>
+</dl>
+</div>
+</div>
+</section>
+
+<section class="sec panel" id="what-happened" aria-labelledby="happened-title">
+<div class="wrap happened">
+<div class="happened-text">
+<h2 id="happened-title">What just happened</h2>
+<p>You read a query and a law, then guessed.</p>
+<p>sqlws reads the same query and law, plus your schema.</p>
+<p>It looks for a database that breaks the law: 1 row per table, then 2, up to the bound.</p>
+<p>It prints the first one it finds, or proves that none exists up to the bound.</p>
+</div>
+<ol class="steps" aria-label="How sqlws checks a law">
+<li class="step">
+<p class="step-title">Your query and a law</p>
+<pre class="step-sql"><span class="sql-law">-- @law unique(order_id)</span>
+<span class="sql-kw">SELECT</span> order_id, …
+<span class="sql-kw">FROM</span> orders</pre>
+<p class="step-note">Your schema.toml lists the tables and axioms.</p>
+</li>
+<li class="step">
+<p class="step-title">Every small database</p>
+<div class="minis" aria-hidden="true">
+<span class="mini-col"><span class="mini"><b></b></span><span class="mini-lbl">0</span></span>
+<span class="mini-col"><span class="mini"><b></b><i></i></span><span class="mini-lbl">1</span></span>
+<span class="mini-col"><span class="mini"><b></b><i></i><i></i></span><span class="mini-lbl">2</span></span>
+<span class="mini-col"><span class="mini"><b></b><i></i><i></i><i></i></span><span class="mini-lbl">3</span></span>
+</div>
+<p class="mini-cap">Rows per table</p>
+<p class="step-note">The Z3 solver covers every database with up to N rows per table, NULLs and duplicates included. N is 3 unless you set it.</p>
+</li>
+<li class="step">
+<p class="step-title">A break or a proof</p>
+<div class="outcome">
+<span class="circled"><span>Breaks</span><svg viewBox="0 0 200 80" preserveAspectRatio="none" aria-hidden="true"><path pathLength="100" vector-effect="non-scaling-stroke" d="M34 20C70 4 156 4 184 24C204 40 186 68 136 75C84 81 22 73 10 50C2 32 30 13 78 9"/></svg></span>
+<p class="step-note">Prints the tables that break it. Exit code 1.</p>
+</div>
+<div class="outcome">
+<span class="ruled">Holds</span>
+<p class="step-note">Proven up to N rows per table. Exit code 0.</p>
+</div>
+</li>
+</ol>
+</div>
+</section>
+
+<section class="sec" id="real-output" aria-labelledby="real-title">
+<div class="wrap real">
+<div class="real-text">
+<h2 id="real-title">Real output</h2>
+<p>This is sqlws on puzzle 1, copied from its README. It found a slightly different database than this page did. Any database that breaks the law is a valid answer.</p>
+<div class="real-verdict">
+<span class="circled"><span>Breaks</span><svg viewBox="0 0 200 80" preserveAspectRatio="none" aria-hidden="true"><path pathLength="100" vector-effect="non-scaling-stroke" d="M34 20C70 4 156 4 184 24C204 40 186 68 136 75C84 81 22 73 10 50C2 32 30 13 78 9"/></svg></span>
+<p id="real-explain"></p>
+</div>
+</div>
+<div class="real-code">
+<div class="code-box">
+<div class="code-bar"><span>order_revenue.sql</span></div>
+<pre class="sql" id="real-sql"></pre>
+</div>
+<div class="code-box">
+<div class="code-bar"><span>Command</span><button type="button" class="copy" id="copy-command" data-copy="command">Copy</button></div>
+<pre id="real-cmd"></pre>
+</div>
+</div>
+<figure class="term">
+<figcaption><span>Terminal output, copied from the README</span><span>Exit code 1</span></figcaption>
+<pre id="real-out" tabindex="0" role="region" aria-label="sqlws output"></pre>
+</figure>
+</div>
+</section>
+
+<section class="sec panel" id="laws" aria-labelledby="laws-title">
+<div class="wrap">
+<div class="sec-head">
+<h2 id="laws-title">Seven laws</h2>
+<p>Write each law as one comment line above your query, such as <code>-- @law unique(order_id)</code>. sqlws checks each law on its own.</p>
+</div>
+<div class="tbl-scroll">
+<table class="big stack" id="laws-table">
+<thead><tr><th scope="col">Law</th><th scope="col">Example</th><th scope="col">Plain meaning</th></tr></thead>
+<tbody id="laws-body"></tbody>
+</table>
+</div>
+<p class="after">Axioms describe what your database enforces. In schema.toml you can declare <code>unique</code>, <code>not_null</code> and <code>foreign_key</code>, plus <code>preserves_sum</code>, <code>preserves_count</code>, <code>no_overlap</code>, <code>at_most_once</code> and <code>at_least_once</code> over tables.</p>
+</div>
+</section>
+
+<section class="sec" id="get-started" aria-labelledby="start-title">
+<div class="wrap">
+<div class="sec-head">
+<h2 id="start-title">Get started</h2>
+<p>You need a schema file and a query with a law. No database server. No test data to write.</p>
+</div>
+<div class="ledger">
+<div class="lrow">
+<div class="lrow-lbl"><h3>Install</h3><p>Needs Rust 1.93 or newer.</p></div>
+<div class="code-box">
+<div class="code-bar"><span>Terminal</span><button type="button" class="copy" id="copy-install" data-copy="install">Copy</button></div>
+<pre id="code-install"></pre>
+</div>
+</div>
+<div class="lrow">
+<div class="lrow-lbl"><h3>Describe your tables</h3><p>Save this as schema.toml. It lists your tables, their column types, and the axioms your database enforces.</p></div>
+<div class="code-box">
+<div class="code-bar"><span>schema.toml</span><button type="button" class="copy" id="copy-schema" data-copy="schema">Copy</button></div>
+<pre id="code-schema"></pre>
+</div>
+</div>
+<div class="lrow">
+<div class="lrow-lbl"><h3>Run the check</h3><p>Put <code>-- @law</code> lines at the top of your .sql file, as in the puzzles. Then run:</p></div>
+<div>
+<div class="code-box">
+<div class="code-bar"><span>Terminal</span><button type="button" class="copy" id="copy-run" data-copy="run">Copy</button></div>
+<pre id="code-run"></pre>
+</div>
+<p class="flags">Add <code>--bound 5</code> to check up to 5 rows per table. Add <code>--format json</code> for JSON output.</p>
+</div>
+</div>
+<div class="lrow">
+<div class="lrow-lbl"><h3>Read the exit code</h3><p>Use it in CI to stop a merge when a law breaks.</p></div>
+<div class="tbl-scroll">
+<table class="rt exit">
+<thead><tr><th scope="col">Code</th><th scope="col">Meaning</th></tr></thead>
+<tbody id="exit-body"></tbody>
+</table>
+</div>
+</div>
+</div>
+</div>
+</section>
+</main>
+
+<footer class="foot">
+<div class="wrap foot-in">
+<span class="mark">sqlws</span>
+<nav aria-label="Footer">
+<a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub</a>
+<a href="../articles/index.html">Articles</a>
+</nav>
+<p>Open source. MIT or Apache-2.0.</p>
+</div>
+</footer>
+
+<script src="../shared/examples.js"></script>
+<script src="../shared/toy.js"></script>
+<script>
+{
+  const TOY = window.SQLWS_TOY;
+  const EX = window.SQLWS_EXAMPLES;
+  const BOUND = 3;
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const KEYWORDS = new Set(["SELECT", "DISTINCT", "FROM", "LEFT", "JOIN", "ON", "AS", "SUM", "WHERE"]);
+  const ORDER_COLUMNS = ["order_id", "amount"];
+  const PAYMENT_COLUMNS = ["payment_id", "order_id"];
+  const GUESS_LABEL = { holds: "Holds", breaks: "Breaks" };
+  const RING_PATH = "M34 20C70 4 156 4 184 24C204 40 186 68 136 75C84 81 22 73 10 50C2 32 30 13 78 9";
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const copyTimers = new Map();
+
+  const byId = (id) => document.getElementById(id);
+  const make = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const makeSvg = (tag, attrs) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value));
+    return node;
+  };
+  const number = (n) => n.toLocaleString("en-US");
+  const plural = (n, word) => `${number(n)} ${word}${n === 1 ? "" : "s"}`;
+  const fmt = TOY.format;
+  const softBreaks = (text) => text.replace(/([(.])/g, "$1\u200b").replace(/ = /g, " =\u00a0");
+  const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
+  const indexesWhere = (rows, test) => rows.flatMap((row, i) => (test(row) ? [i] : []));
+  const countBy = (rows, key) => {
+    const counts = new Map();
+    rows.forEach((row) => counts.set(row[key], (counts.get(row[key]) ?? 0) + 1));
+    return counts;
+  };
+
+  const icon = (kind) => {
+    const node = makeSvg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", class: "ic" });
+    node.append(makeSvg("path", { d: kind === "tick" ? "M4 12.5l5 5L20 6" : "M6 6l12 12M18 6L6 18" }));
+    return node;
+  };
+  const ring = (text) => {
+    const wrap = make("span", "circled");
+    wrap.append(make("span", "", text));
+    const art = makeSvg("svg", { viewBox: "0 0 200 80", preserveAspectRatio: "none", "aria-hidden": "true" });
+    art.append(makeSvg("path", { d: RING_PATH, pathLength: "100", "vector-effect": "non-scaling-stroke" }));
+    wrap.append(art);
+    return wrap;
+  };
+
+  const repeatedOrder = (result) => {
+    const counts = countBy(result.output, "order_id");
+    const entry = [...counts.entries()].find(([, n]) => n > 1);
+    return entry ? { id: entry[0], n: entry[1] } : null;
+  };
+  const droppedOrder = (result) => {
+    const counts = countBy(result.output, "order_id");
+    return result.db.orders.find((order) => !counts.has(order.order_id)) ?? null;
+  };
+  const timesWord = (n) => (n === 2 ? "twice" : `${n} times`);
+
+  const toyPuzzle = (query, law, axioms, why) => ({
+    kind: "toy",
+    query,
+    law,
+    axioms,
+    why,
+    short: TOY.QUERIES[query].short,
+    lawLabel: TOY.LAWS[law].label,
+    sql: `-- @law ${TOY.LAWS[law].label}\n${TOY.QUERIES[query].sql}`,
+    plain: TOY.LAWS[law].plain,
+    blanks: [
+      { name: "orders", columns: ORDER_COLUMNS },
+      { name: "payments", columns: PAYMENT_COLUMNS },
+      { name: "output", columns: TOY.QUERIES[query].columns },
+    ],
+  });
+
+  const PUZZLES = [
+    toyPuzzle("left_join", "preserves_sum", [], (result) => {
+      const repeated = repeatedOrder(result);
+      if (!repeated) return "One order has two payments, so the join repeats its row and counts its amount twice.";
+      return `Order ${fmt(repeated.id)} has ${repeated.n} payments, so the join repeats its row and counts its amount ${timesWord(repeated.n)}.`;
+    }),
+    toyPuzzle("sum_all", "not_null", [], () =>
+      "With zero orders, SUM has nothing to add, so it returns NULL, even though amount is NOT NULL."),
+    toyPuzzle("distinct_join", "preserves_sum", [], () =>
+      "order_id is unique, so the only repeated rows are copies of one order, and DISTINCT keeps exactly one of each."),
+    toyPuzzle("inner_join", "preserves_count", ["unique_payment_order", "payment_has_order"], (result) => {
+      const dropped = droppedOrder(result);
+      const tally = `${plural(result.db.orders.length, "order")} in, ${plural(result.output.length, "row")} out.`;
+      if (!dropped) return `An order with no payment is dropped by the inner join: ${tally}`;
+      return `Order ${fmt(dropped.order_id)} has no payment, so the inner join drops it: ${tally}`;
+    }),
+    toyPuzzle("left_join", "unique", ["unique_payment_order"], () =>
+      "Each order has at most one payment, so the join gives every order exactly one row."),
+    {
+      kind: "readme",
+      short: "Keep rows where quantity + 1 > quantity",
+      lawLabel: "preserves_sum(stock.quantity -> quantity)",
+      sql: "-- @law preserves_sum(stock.quantity -> quantity)\nSELECT item_id, quantity\nFROM stock\nWHERE quantity + 1 > quantity",
+      plain: "The total of quantity must not change",
+      blanks: [
+        { name: "stock", columns: ["item_id", "quantity"] },
+        { name: "output", columns: ["item_id", "quantity"] },
+      ],
+      answer: {
+        verdict: "fail",
+        tables: [
+          { name: "stock", columns: ["item_id", "quantity"], rows: [[{ text: "any", cls: "any" }, "NaN"]], hits: [0] },
+          { name: "output", columns: ["item_id", "quantity"], rows: [] },
+        ],
+        violation: ["Input total: NaN", "Output: no rows"],
+        found: "Answer copied from the sqlws README. This page's checker only knows orders and payments.",
+        why: "NaN + 1 is NaN, and NaN > NaN is false, so the row is filtered out and the total changes. With quantity as int, the law holds.",
+      },
+    },
+  ];
+
+  const state = { index: 0, answers: [] };
+
+  const hitsFor = (law, result, columns) => {
+    if (law === "not_null") return { orders: [], output: indexesWhere(result.output, (row) => row.total_amount === null) };
+    if (!columns.includes("order_id")) return { orders: [], output: [] };
+    const counts = countBy(result.output, "order_id");
+    return {
+      orders: law === "unique" ? [] : indexesWhere(result.db.orders, (order) => !counts.has(order.order_id)),
+      output: indexesWhere(result.output, (row) => counts.get(row.order_id) > 1),
+    };
+  };
+
+  const solve = (puzzle) => {
+    if (puzzle.kind === "readme") return puzzle.answer;
+    const result = TOY.search({ query: puzzle.query, law: puzzle.law, axioms: puzzle.axioms, bound: BOUND });
+    if (result.verdict === "pass") {
+      return { verdict: "pass", trace: result.trace, maxBound: result.maxBound, why: puzzle.why(result) };
+    }
+    const columns = TOY.QUERIES[puzzle.query].columns;
+    const hits = hitsFor(puzzle.law, result, columns);
+    return {
+      verdict: "fail",
+      tables: [
+        { name: "orders", columns: ORDER_COLUMNS, rows: result.db.orders.map((o) => [fmt(o.order_id), fmt(o.amount)]), hits: hits.orders },
+        { name: "payments", columns: PAYMENT_COLUMNS, rows: result.db.payments.map((p) => [fmt(p.payment_id), fmt(p.order_id)]), hits: [] },
+        { name: "output", columns, rows: result.output.map((row) => columns.map((c) => fmt(row[c]))), hits: hits.output },
+      ],
+      violation: result.violation.split(", "),
+      found: `This page found it at bound ${result.bound}, after checking ${plural(result.tried, "small database")}.`,
+      why: puzzle.why(result),
+    };
+  };
+
+  const renderSql = (target, text) => {
+    target.replaceChildren(...text.split("\n").map((line) => {
+      const span = make("span", "ln");
+      if (line.startsWith("--")) {
+        span.classList.add("sql-law");
+        span.textContent = line;
+        return span;
+      }
+      line.split(/\b([A-Z]+)\b/).forEach((part) => {
+        if (!part) return;
+        span.append(KEYWORDS.has(part) ? make("span", "sql-kw", part) : document.createTextNode(part));
+      });
+      return span;
+    }));
+  };
+
+  const cellOf = (value) => (typeof value === "string" ? { text: value, cls: value === "NULL" ? "null" : "" } : value);
+
+  const makeTable = ({ name, columns, rows = [], hits = [], blank = 0, className = "", showCount = true }) => {
+    const wrap = make("div", "tbl-wrap");
+    const table = make("table", `rt ${className}`.trim());
+    const caption = make("caption");
+    caption.append(make("span", "cap-name", name));
+    if (!blank && showCount) caption.append(make("span", "cap-count", plural(rows.length, "row")));
+    const headRow = make("tr");
+    columns.forEach((column) => {
+      const th = make("th", "", column);
+      th.scope = "col";
+      headRow.append(th);
+    });
+    const thead = make("thead");
+    thead.append(headRow);
+    const body = make("tbody");
+    if (blank) {
+      for (let i = 0; i < blank; i += 1) {
+        const tr = make("tr");
+        columns.forEach(() => tr.append(make("td", "blank", "\u00a0")));
+        body.append(tr);
+      }
+    } else if (rows.length === 0) {
+      const tr = make("tr");
+      const td = make("td", "none", "No rows");
+      td.colSpan = columns.length;
+      tr.append(td);
+      body.append(tr);
+    } else {
+      rows.forEach((row, i) => {
+        const tr = make("tr", hits.includes(i) ? "hit" : "");
+        row.map(cellOf).forEach((cell) => tr.append(make("td", cell.cls, cell.text)));
+        body.append(tr);
+      });
+    }
+    table.append(caption, thead, body);
+    wrap.append(table);
+    return wrap;
+  };
+
+  const traceTable = (trace) => {
+    const rows = trace.map((step) => [step.k === 1 ? "0 or 1" : String(step.k), number(step.tried), step.found ? "Yes" : "None"]);
+    const wrap = makeTable({
+      name: "Small databases this page checked",
+      columns: ["Rows in the largest table", "Databases", "Broke the law"],
+      rows,
+      className: "trace",
+      showCount: false,
+    });
+    const total = trace.reduce((sum, step) => sum + step.tried, 0);
+    const foot = make("tfoot");
+    const tr = make("tr");
+    ["Total", number(total), "None"].forEach((text) => tr.append(make("td", "", text)));
+    foot.append(tr);
+    wrap.querySelector("table").append(foot);
+    return wrap;
+  };
+
+  const whyLine = (text) => {
+    const p = make("p", "why");
+    p.append(make("b", "", "Why. "), text);
+    return p;
+  };
+
+  const breakAnswer = (answer) => {
+    const box = make("div", "reveal");
+    box.append(make("p", "ans-head", "Counterexample: a small database that breaks the law."));
+    const row = make("div", "tables");
+    answer.tables.forEach((table) => row.append(makeTable(table)));
+    const legend = make("p", "legend");
+    legend.append(make("i"), "Marked rows show the problem.");
+    box.append(row, legend, whyLine(answer.why));
+    return box;
+  };
+
+  const holdAnswer = (answer) => {
+    const box = make("div", "reveal");
+    box.append(make("p", "ans-head", `No counterexample with up to ${answer.maxBound} rows per table.`));
+    box.append(traceTable(answer.trace), whyLine(answer.why));
+    return box;
+  };
+
+  const breakMark = (answer) => {
+    const box = make("div", "vmark reveal");
+    const violation = make("p", "vm-viol");
+    answer.violation.forEach((line) => violation.append(make("span", "", softBreaks(line))));
+    box.append(ring("Breaks"), make("p", "vm-label", "Violation"), violation, make("p", "vm-small", answer.found));
+    return box;
+  };
+
+  const holdMark = (answer) => {
+    const box = make("div", "vmark reveal");
+    box.append(
+      make("span", "ruled", "Holds"),
+      make("p", "vm-line", `Proven up to ${answer.maxBound} rows per table.`),
+      make("p", "vm-small", "That limit is the bound."),
+    );
+    return box;
+  };
+
+  const guessMark = (choice, right) => {
+    const box = make("div", "reveal");
+    const you = make("p", "gm-you");
+    you.append("You said ", make("b", "", GUESS_LABEL[choice]), ".");
+    const verdict = make("p", right ? "gm-res ok" : "gm-res no");
+    verdict.append(icon(right ? "tick" : "cross"), right ? "Right" : "Not this time");
+    box.append(you, verdict);
+    return box;
+  };
+
+  const guessHint = () => {
+    const box = make("div", "hint");
+    const holds = make("p");
+    holds.append(make("b", "", "Holds"), ": no small database breaks the law.");
+    const breaks = make("p");
+    breaks.append(make("b", "", "Breaks"), ": at least one does.");
+    box.append(holds, breaks);
+    return box;
+  };
+
+  const verdictHint = () => {
+    const box = make("div", "vmark");
+    box.append(make("span", "pending", "?"), make("p", "vm-small", "The verdict goes here."));
+    return box;
+  };
+
+  const renderSchema = (puzzle) => {
+    const list = byId("schema");
+    list.replaceChildren();
+    const row = (label, ...nodes) => {
+      const dd = make("dd");
+      dd.append(...nodes);
+      list.append(make("dt", "", label), dd);
+    };
+    if (puzzle.kind === "readme") {
+      row("Table", make("code", "sig", "stock(item_id, quantity)"));
+      row("Types", "quantity is numeric(5,0).");
+      return;
+    }
+    row("Tables", make("code", "sig", "orders(order_id, amount)"), make("code", "sig", "payments(payment_id, order_id)"));
+    row("Columns", "All int and NOT NULL. orders.order_id and payments.payment_id are unique.");
+    if (puzzle.axioms.length === 0) return;
+    const extras = puzzle.axioms.map((id) => {
+      const line = make("span", "ax");
+      line.append(make("b", "", `${TOY.AXIOMS[id].plain}.`), " ", make("code", "ax-code", TOY.AXIOMS[id].label));
+      return line;
+    });
+    row("Axioms", "Extra rules the database enforces:", ...extras);
+  };
+
+  const scoreText = () => {
+    const answered = state.answers.filter(Boolean);
+    return `${answered.filter((a) => a.right).length} of ${answered.length}`;
+  };
+
+  const renderHead = () => {
+    const total = PUZZLES.length;
+    const finished = state.index >= total;
+    const puzzle = PUZZLES[state.index];
+    byId("count").textContent = finished ? `All ${total} puzzles done` : `Puzzle ${state.index + 1} of ${total}`;
+    byId("source").hidden = finished || puzzle.kind !== "readme";
+    const lawLine = byId("law-q");
+    lawLine.replaceChildren();
+    if (!finished) lawLine.append(make("span", "tag", "Law: "), `${lowerFirst(puzzle.plain)}.`);
+    lawLine.hidden = finished;
+    byId("ticks").replaceChildren(...PUZZLES.map((_, i) => {
+      const answer = state.answers[i];
+      if (answer) return make("li", answer.right ? "t-right" : "t-wrong");
+      return make("li", i === state.index ? "t-now" : "");
+    }));
+    byId("score").textContent = scoreText();
+  };
+
+  const renderPuzzle = () => {
+    const puzzle = PUZZLES[state.index];
+    byId("puzzle-view").hidden = false;
+    byId("end-view").hidden = true;
+    renderHead();
+    renderSql(byId("sql"), puzzle.sql);
+    renderSchema(puzzle);
+    [byId("guess-holds"), byId("guess-breaks")].forEach((button) => {
+      button.disabled = false;
+      button.classList.remove("chosen", "faded");
+    });
+    byId("guess-mark").replaceChildren(guessHint());
+    const answer = byId("answer");
+    const row = make("div", "tables");
+    puzzle.blanks.forEach((table) => row.append(makeTable({ ...table, blank: 2 })));
+    answer.replaceChildren(make("p", "ans-head quiet", "Guess first. Then the answer fills these tables."), row);
+    byId("verdict-mark").replaceChildren(verdictHint());
+    byId("next-line").hidden = true;
+    byId("next-label").textContent = state.index === PUZZLES.length - 1 ? "See your score" : "Next puzzle";
+  };
+
+  const behavior = () => (reducedMotion.matches ? "auto" : "smooth");
+
+  const bringIntoView = (node) => {
+    const top = node.getBoundingClientRect().top;
+    if (top > window.innerHeight * 0.6) window.scrollBy({ top: top - window.innerHeight * 0.22, behavior: behavior() });
+  };
+
+  const sheetIntoView = () => {
+    const top = byId("sheet").getBoundingClientRect().top;
+    if (top < 0) window.scrollBy({ top: top - 16, behavior: behavior() });
+  };
+
+  const sheetOnScreen = () => {
+    const box = byId("sheet").getBoundingClientRect();
+    return box.bottom > 0 && box.top < window.innerHeight;
+  };
+
+  const guess = (choice) => {
+    if (state.index >= PUZZLES.length || state.answers[state.index]) return;
+    const puzzle = PUZZLES[state.index];
+    const answer = solve(puzzle);
+    const verdict = answer.verdict === "fail" ? "breaks" : "holds";
+    const right = choice === verdict;
+    state.answers[state.index] = { choice, verdict, right };
+    const chosen = choice === "holds" ? byId("guess-holds") : byId("guess-breaks");
+    const other = choice === "holds" ? byId("guess-breaks") : byId("guess-holds");
+    chosen.classList.add("chosen");
+    other.classList.add("faded");
+    chosen.disabled = true;
+    other.disabled = true;
+    byId("guess-mark").replaceChildren(guessMark(choice, right));
+    byId("answer").replaceChildren(verdict === "breaks" ? breakAnswer(answer) : holdAnswer(answer));
+    byId("verdict-mark").replaceChildren(verdict === "breaks" ? breakMark(answer) : holdMark(answer));
+    byId("next-line").hidden = false;
+    renderHead();
+    byId("announce").textContent = `${right ? "Right" : "Not this time"}. The law ${verdict}. ${answer.why}`;
+    byId("next").focus({ preventScroll: true });
+    bringIntoView(byId("answer-line"));
+  };
+
+  const renderEnd = () => {
+    byId("puzzle-view").hidden = true;
+    byId("end-view").hidden = false;
+    renderHead();
+    const right = state.answers.filter((a) => a && a.right).length;
+    byId("end-title").textContent = `You got ${right} of ${PUZZLES.length} right.`;
+    byId("summary-body").replaceChildren(...PUZZLES.map((puzzle, i) => {
+      const answer = state.answers[i];
+      const tr = make("tr", answer.right ? "" : "miss");
+      const cell = (label, content, className) => {
+        const td = make("td", className);
+        td.dataset.label = label;
+        td.append(content);
+        return td;
+      };
+      const you = make("span", answer.right ? "gm-res ok" : "gm-res no");
+      you.append(icon(answer.right ? "tick" : "cross"), GUESS_LABEL[answer.choice]);
+      tr.append(
+        cell("Puzzle", String(i + 1), "num"),
+        cell("Query", puzzle.short, "txt"),
+        cell("Law", make("code", "", puzzle.lawLabel), "txt"),
+        cell("Answer", GUESS_LABEL[answer.verdict], "txt"),
+        cell("You said", you, "txt"),
+      );
+      return tr;
+    }));
+    const mark = make("div", "vmark reveal");
+    mark.append(make("p", "score-lbl", "Final score"), make("span", "ruled", `${right} of ${PUZZLES.length}`));
+    byId("end-mark").replaceChildren(mark);
+    byId("end-title").focus({ preventScroll: true });
+    sheetIntoView();
+  };
+
+  const next = () => {
+    if (state.index >= PUZZLES.length || !state.answers[state.index]) return;
+    state.index += 1;
+    if (state.index >= PUZZLES.length) {
+      renderEnd();
+      return;
+    }
+    renderPuzzle();
+    byId("guess-holds").focus({ preventScroll: true });
+    sheetIntoView();
+  };
+
+  const restart = () => {
+    state.index = 0;
+    state.answers = [];
+    renderPuzzle();
+    byId("guess-holds").focus({ preventScroll: true });
+    sheetIntoView();
+  };
+
+  const renderTerminal = (target, text) => {
+    target.replaceChildren(...text.split("\n").flatMap((line, i, all) => {
+      const parts = [];
+      if (line.startsWith("FAIL")) parts.push(make("span", "t-fail", "FAIL"), document.createTextNode(line.slice(4)));
+      else if (line.trim().startsWith("Violation:")) parts.push(make("span", "t-viol", line));
+      else parts.push(document.createTextNode(line));
+      if (i < all.length - 1) parts.push(document.createTextNode("\n"));
+      return parts;
+    }));
+  };
+
+  const renderStatic = () => {
+    const example = EX.EXAMPLES[0];
+    renderSql(byId("real-sql"), example.sql);
+    byId("real-cmd").textContent = example.command;
+    renderTerminal(byId("real-out"), example.output);
+    byId("real-explain").textContent = example.explain;
+    byId("toy-note").textContent = TOY.NOTE;
+    byId("code-install").textContent = EX.INSTALL;
+    byId("code-schema").textContent = TOY.SCHEMA_TOML;
+    byId("code-run").textContent = EX.COMMAND;
+    byId("laws-body").replaceChildren(...EX.LAWS.map((law) => {
+      const tr = make("tr");
+      const name = make("td", "name", law.name);
+      name.dataset.label = "Law";
+      const example = make("td", "ex");
+      example.dataset.label = "Example";
+      example.append(make("code", "", `-- @law ${law.example}`));
+      const plain = make("td", "plain", law.plain);
+      plain.dataset.label = "Plain meaning";
+      tr.append(name, example, plain);
+      return tr;
+    }));
+    byId("exit-body").replaceChildren(...EX.EXIT_CODES.map((exit) => {
+      const tr = make("tr");
+      tr.append(make("td", "", String(exit.code)), make("td", "", exit.meaning));
+      return tr;
+    }));
+  };
+
+  const copyText = {
+    install: EX.INSTALL,
+    schema: TOY.SCHEMA_TOML,
+    run: EX.COMMAND,
+    command: EX.EXAMPLES[0].command,
+  };
+
+  const selectCode = (button) => {
+    const pre = button.closest(".code-box")?.querySelector("pre");
+    const selection = window.getSelection();
+    if (!pre || !selection) return;
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+
+  const onCopy = async (button) => {
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(copyText[button.dataset.copy] ?? "");
+      copied = true;
+    } catch (error) {
+      copied = false;
+      selectCode(button);
+    }
+    button.textContent = copied ? "Copied" : "Press Ctrl+C";
+    clearTimeout(copyTimers.get(button.id));
+    copyTimers.set(button.id, setTimeout(() => {
+      button.textContent = "Copy";
+    }, 1800));
+  };
+
+  const onKey = (event) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]")) return;
+    if (!sheetOnScreen()) return;
+    const key = event.key.toLowerCase();
+    if (key === "h") guess("holds");
+    if (key === "b") guess("breaks");
+    if (key === "n") next();
+  };
+
+  byId("guess-holds").addEventListener("click", () => guess("holds"));
+  byId("guess-breaks").addEventListener("click", () => guess("breaks"));
+  byId("next").addEventListener("click", next);
+  byId("again").addEventListener("click", restart);
+  document.querySelectorAll("button[data-copy]").forEach((button) => {
+    button.addEventListener("click", () => onCopy(button));
+  });
+  window.addEventListener("keydown", onKey);
+
+  renderStatic();
+  renderPuzzle();
+}
+</script>
+<script src="../shared/switcher.js" data-group="landing" data-key="D"></script>
+</body>
+</html>

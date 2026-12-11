@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sqlws landing prototype</title>
+<meta name="claude:search" content="Prototype hub for the sqlws landing page. It opens one of four landing page variants for a static SQL verifier and a switcher bar to flip between them. Also links to the articles page variants.">
+<style>
+body{margin:0;font:17px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;background:#111;color:#fff;display:grid;place-items:center;min-height:100vh;padding:24px}
+a{color:#ffd400}
+ul{padding-left:1.2em}
+</style>
+</head>
+<body>
+<main>
+<p>Prototype. Opening a landing variant…</p>
+<ul>
+<li><a href="landing/a.html">A · Story scroll</a></li>
+<li><a href="landing/b.html">B · Playground first</a></li>
+<li><a href="landing/c.html">C · Step-through deck</a></li>
+<li><a href="landing/d.html">D · Spot the bug</a></li>
+<li><a href="articles/index.html">Articles page variants</a></li>
+</ul>
+</main>
+<script>
+{
+  const keys = ["A", "B", "C", "D"];
+  const fromQuery = new URLSearchParams(location.search).get("variant");
+  const fromHash = (location.hash.match(/^#variant-([a-d])$/i) || [])[1];
+  let remembered = null;
+  try { remembered = sessionStorage.getItem("sqlws-proto-landing"); } catch (error) { void error; }
+  const pick = [fromQuery, fromHash, remembered, "A"].map((v) => (v || "").toUpperCase()).find((v) => keys.includes(v));
+  location.replace(`landing/${pick.toLowerCase()}.html`);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sqlws guided tour</title>
+<meta name="claude:search" content="Landing page variant C for sqlws, a static SQL checker, told as a seven-stop guided tour. Each full-screen stop slides sideways with Next, the arrow keys or a route bar, and pairs one drawn picture with one small interaction: a join that doubles a total, a law typed onto a query, a search over small databases, a counterexample and a proof stamp. It looks like a pale map, with sea-blue fields, brown contour lines and a magenta route.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;700;800&family=Overpass+Mono:wght@400;600&display=swap">
+<style>
+*{box-sizing:border-box;min-width:0}
+:root{
+color-scheme:light dark;
+--land:light-dark(#fbfbf2,#0d1c24);
+--sea:light-dark(#bfe3ee,#133746);
+--sea-line:light-dark(#98cddd,#21526a);
+--card:light-dark(#fffffa,#0d1c24);
+--ink:light-dark(#13242e,#e7eee8);
+--ink-soft:light-dark(#3d5361,#a9bcc4);
+--edge:light-dark(#13242e,#8fa9b4);
+--contour:light-dark(#a8551b,#c47a3e);
+--contour-text:light-dark(#93460f,#e09455);
+--contour-faint:light-dark(rgba(168,85,27,.26),rgba(196,122,62,.28));
+--route:light-dark(#d6127e,#e0559a);
+--route-hover:light-dark(#b70f6b,#ea6fab);
+--route-text:light-dark(#b0106a,#ec7db5);
+--on-route:light-dark(#ffffff,#1a0610);
+--route-wash:light-dark(rgba(214,18,126,.12),rgba(224,85,154,.18));
+--shore:light-dark(#e4d0a4,#08151b);
+--pass:light-dark(#1f6f86,#7cc7dc);
+--rule:light-dark(rgba(19,36,46,.2),rgba(231,238,232,.2));
+--dot-empty:light-dark(rgba(19,36,46,.17),rgba(231,238,232,.17));
+--font-title:"Overpass","Red Hat Display",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+--font-body:"Overpass","Red Hat Text",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+--font-mono:"Overpass Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
+--font-box:ui-monospace,"SFMono-Regular",Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;
+--gutter:max(20px,calc((100vw - 1240px) / 2 + 20px));
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+html,body{height:100%}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:clip;background:var(--land);color:var(--ink);font:400 17px/1.5 var(--font-body);-webkit-font-smoothing:antialiased}
+a{color:var(--route-text);text-decoration-thickness:2px;text-underline-offset:3px}
+a:hover{color:var(--route)}
+code,pre{font-family:var(--font-mono)}
+code,pre,.data,.chip,.law-name,.callout-title,.scale-tick{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+button{font-family:inherit}
+:focus-visible{outline:3px solid var(--route);outline-offset:3px}
+h1:focus,h2:focus{outline:none}
+.defs{position:absolute;width:0;height:0;overflow:hidden}
+
+.bar{flex:none;position:relative;z-index:3;display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"brand route pager";align-items:center;column-gap:24px;padding:6px var(--gutter) 2px;background:var(--land);border-bottom:4px double var(--edge)}
+.brand{grid-area:brand;display:inline-flex;align-items:center;gap:9px;min-height:44px;color:var(--ink);text-decoration:none;font:800 24px/1 var(--font-title);letter-spacing:-.01em}
+.brand:hover{color:var(--ink)}
+.brand svg{width:20px;height:27px;flex:none}
+.here{grid-area:here;display:none}
+.route{grid-area:route;position:relative;justify-self:center;width:min(100%,760px)}
+.route-svg{position:absolute;left:0;top:0;width:100%;height:44px;overflow:visible;pointer-events:none}
+.route-todo{fill:none;stroke:var(--contour);stroke-width:2.2;stroke-dasharray:1 7;stroke-linecap:round}
+.route-done{fill:none;stroke:var(--route);stroke-width:4;stroke-linecap:round}
+#route-clip-rect{transition:width .45s ease}
+.stops{position:relative;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));list-style:none;margin:0;padding:0}
+.stop{display:flex;flex-direction:column;align-items:center;width:100%;min-height:44px;margin:0;padding:0 0 4px;border:0;border-radius:10px;background:none;color:var(--ink-soft);font:600 13px/1.15 var(--font-body);cursor:pointer}
+.stop-dot{display:grid;place-items:center;width:44px;height:44px}
+.stop-dot::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--land);border:2.5px solid var(--contour);transition:width .25s,height .25s,background-color .25s,border-color .25s}
+.stop.is-past .stop-dot::before{width:12px;height:12px;background:var(--route);border-color:var(--route)}
+.stop[aria-current=step] .stop-dot::before{width:22px;height:22px;background:var(--route);border:4px solid var(--land);box-shadow:0 0 0 2.5px var(--route)}
+.stop:hover .stop-dot::before{border-color:var(--route)}
+.stop-name{margin-top:-7px;white-space:nowrap}
+.stop[aria-current=step] .stop-name{color:var(--ink);font-weight:800}
+.pager{grid-area:pager;display:flex;gap:8px}
+.pager-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;min-height:44px;padding:3px 16px 0;border-radius:999px;border:2px solid var(--edge);background:var(--land);color:var(--ink);font:700 16px/1 var(--font-body);cursor:pointer}
+.pager-btn svg{width:18px;height:18px;margin-top:-3px;flex:none}
+.pager-btn:hover{background:var(--sea)}
+.pager-btn.is-next{background:var(--route);border-color:var(--route);color:var(--on-route)}
+.pager-btn.is-next:hover{background:var(--route-hover);border-color:var(--route-hover)}
+.pager-btn[aria-disabled=true]{opacity:.38;cursor:default}
+.pager-btn[aria-disabled=true]:hover{background:var(--land)}
+.pager-btn.is-next[aria-disabled=true]:hover{background:var(--route);border-color:var(--route)}
+
+.deck{flex:1 1 auto;min-height:0;position:relative;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
+.deck::-webkit-scrollbar{display:none}
+.slide{position:relative;flex:0 0 100%;width:100%;height:100%;overflow:hidden;scroll-snap-align:start;scroll-snap-stop:always;background:var(--land)}
+.terrain{position:absolute;inset:0;width:100%;height:100%;color:var(--contour-faint);pointer-events:none}
+.slide-body{position:relative;height:100%;overflow-x:hidden;overflow-y:auto;overscroll-behavior-y:contain}
+.slide-grid{min-height:100%;display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "pic" "rest";align-content:start}
+.copy-head{grid-area:head;padding:26px 20px 0}
+.copy-rest{grid-area:rest;padding:22px 20px 108px}
+.copy-head>*,.copy-rest>*{max-width:560px}
+.place{display:flex;align-items:center;gap:8px;margin:0 0 12px;font:700 15px/1.2 var(--font-body);color:var(--contour-text)}
+.place svg{width:15px;height:20px;flex:none}
+h1,h2{margin:0 0 14px;font:800 clamp(32px,1.7vw + 22px,48px)/1.05 var(--font-title);letter-spacing:-.018em;text-wrap:balance}
+.lede{margin:0 0 10px;font-size:17px;line-height:1.55;max-width:34em}
+.lede code,.small code,.status code{font-size:.9em;padding:1px 5px;border-radius:5px;background:var(--sea);color:var(--ink);white-space:nowrap}
+.links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;margin:16px 0 0;font-size:15px;color:var(--ink-soft)}
+.links a{display:inline-flex;align-items:center;min-height:32px}
+.small{margin:12px 0 0;font-size:15px;line-height:1.5;color:var(--ink-soft);max-width:36em}
+.status{margin:14px 0 0;min-height:3em;font-size:16px;line-height:1.5}
+.status b{font-weight:800}
+
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:20px 0 0}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:48px;padding:3px 22px 0;border-radius:999px;border:2px solid var(--edge);background:transparent;color:var(--ink);font:700 17px/1 var(--font-body);text-decoration:none;cursor:pointer}
+.btn:hover{background:var(--sea);color:var(--ink)}
+.btn svg{width:18px;height:18px;margin-top:-3px;flex:none}
+.btn.primary{background:var(--route);border-color:var(--route);color:var(--on-route)}
+.btn.primary:hover{background:var(--route-hover);border-color:var(--route-hover);color:var(--on-route)}
+.btn.ink{background:var(--ink);border-color:var(--ink);color:var(--land)}
+.btn.ink:hover{background:var(--ink-soft);border-color:var(--ink-soft);color:var(--land)}
+.next-row{margin-top:22px}
+
+.switch{display:inline-flex;align-items:center;gap:12px;min-height:50px;margin:18px 0 0;padding:6px 18px 6px 8px;border:2px solid var(--edge);border-radius:999px;background:var(--card);color:var(--ink);font:700 16px/1.25 var(--font-body);text-align:left;cursor:pointer}
+.switch:hover{background:var(--sea)}
+.switch-track{position:relative;flex:none;width:50px;height:30px;border-radius:999px;border:2px solid var(--edge);background:var(--dot-empty);transition:background-color .2s,border-color .2s}
+.switch-knob{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;border:2px solid var(--edge);background:var(--land);transition:transform .2s}
+.switch[aria-checked=true] .switch-track{background:var(--route);border-color:var(--route)}
+.switch[aria-checked=true] .switch-knob{transform:translateX(20px);border-color:var(--route)}
+.switch-text{padding-top:2px}
+
+.chips-label{margin:18px 0 8px;font-weight:700;font-size:16px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-height:44px;padding:2px 16px 0;border-radius:999px;border:2px solid var(--edge);background:var(--card);color:var(--ink);font:600 15px/1 var(--font-mono);cursor:pointer}
+.chip:hover{background:var(--sea)}
+.chip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--land)}
+
+.picture{grid-area:pic;position:relative;margin:20px 0 0;padding:50px 12px 50px;background:var(--sea);container-type:inline-size;display:flex;flex-direction:column;justify-content:center;gap:16px}
+.picture figcaption,.caption{position:relative;z-index:1;width:100%;max-width:640px;margin:0 auto;font-size:14px;line-height:1.45;color:var(--ink-soft)}
+.shore{position:absolute;pointer-events:none;overflow:visible}
+.shore-top,.shore-bottom{left:0;width:100%;height:40px}
+.shore-top{top:0}
+.shore-bottom{bottom:0;transform:scaleY(-1)}
+.shore-side{display:none;left:0;top:0;width:140px;height:100%}
+.compass{position:absolute;right:18px;top:16px;width:72px;height:72px;display:none}
+
+.plate{position:relative;width:100%;max-width:640px;margin:0 auto}
+.route-overlay{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:0}
+.route-overlay path{fill:none;stroke:var(--route);stroke-width:3.2;stroke-linecap:round;stroke-dasharray:9 8;marker-start:url(#route-end);marker-end:url(#route-end)}
+.card{position:relative;z-index:1;background:var(--card);color:var(--ink);border:2px solid var(--edge);border-radius:10px;box-shadow:6px 6px 0 var(--shore)}
+.card-title{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:8px 12px 5px;border-bottom:2px solid var(--edge);font:800 15px/1.2 var(--font-body)}
+.card-title .meta{font-weight:600;font-size:13px;color:var(--ink-soft);white-space:nowrap}
+.data{border-collapse:collapse;width:100%;font:400 14px/1.35 var(--font-mono)}
+.data th{padding:7px 12px 4px;text-align:left;font:600 13px/1.3 var(--font-mono);color:var(--ink-soft);white-space:nowrap}
+.data td{padding:6px 12px 5px;border-top:1px dashed var(--rule);white-space:nowrap;font-variant-numeric:tabular-nums}
+.data tr.is-dup td{background:var(--route-wash);color:var(--route-text);font-weight:600}
+.data tr.is-cause td:last-child{color:var(--route-text);font-weight:600}
+.data tr.row-new:not([hidden]) td{animation:row-in .5s ease-out}
+@keyframes row-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+
+.plate-start{display:grid}
+.signpost{position:relative;z-index:1;display:grid;justify-items:start;width:min(100%,480px)}
+.sign{position:relative;isolation:isolate;padding:12px 66px 16px 18px;max-width:100%}
+.sign-layer{position:absolute;inset:0;z-index:-1;clip-path:polygon(0 0,calc(100% - 46px) 0,100% 50%,calc(100% - 46px) 100%,0 100%)}
+.sign-shadow{background:var(--shore);transform:translate(7px,7px)}
+.sign-edge{background:var(--edge)}
+.sign-face{inset:3px;background:var(--card);clip-path:polygon(0 0,calc(100% - 44.5px) 0,100% 50%,calc(100% - 44.5px) 100%,0 100%)}
+.sign-file{display:block;margin:0 0 6px;font:800 14px/1.2 var(--font-body);color:var(--contour-text)}
+.sign pre{margin:0;font:400 14px/1.55 var(--font-mono);white-space:pre;overflow-x:auto}
+.post{width:16px;height:44px;margin-left:58px;background:var(--contour);border:2px solid var(--edge);border-top:0}
+.ground{position:relative;isolation:isolate;display:flex;align-items:center;gap:12px;margin:-6px 0 0 12px;padding:16px 26px 16px 22px}
+.ground .islet-shape{z-index:-1}
+.pin{position:relative;flex:none;width:20px;height:20px;border-radius:50%;background:var(--route);box-shadow:0 0 0 4px var(--land),0 0 0 6.5px var(--route)}
+.pin-label{font:800 15px/1.2 var(--font-body);padding-top:2px}
+.islets{position:relative;z-index:1;list-style:none;margin:16px 0 0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.islet{position:relative;isolation:isolate;display:flex;flex-direction:column;align-items:center;gap:6px;padding:20px 10px 22px;text-align:center}
+.islet-shape{position:absolute;inset:0;width:100%;height:100%;z-index:-1;overflow:visible}
+.islet-name{font:800 14px/1.2 var(--font-body);padding-top:2px}
+.thumbs{display:flex;flex-wrap:wrap;justify-content:center;gap:5px 8px;max-width:136px}
+.thumbs svg{width:28px;height:21px;color:var(--edge)}
+.finish{position:relative;z-index:1;display:flex;align-items:center;gap:10px;justify-self:end;margin:22px 4px 0 0;padding:8px 16px 6px 12px;background:var(--card);border:2px solid var(--edge);border-radius:999px;box-shadow:5px 5px 0 var(--shore);font:700 15px/1.25 var(--font-body)}
+.finish svg{width:22px;height:32px;flex:none;margin-top:-4px}
+
+.plate-flow{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"in" "join" "out";justify-items:center;row-gap:30px}
+.flow-in{grid-area:in;display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start;gap:16px}
+.flow-out{grid-area:out;display:flex;flex-direction:column;align-items:center;gap:16px}
+.plate-break{grid-template-areas:"in" "join" "out" "viol"}
+.junction{grid-area:join;position:relative;z-index:1;display:grid;place-content:center;width:98px;height:98px;border-radius:50%;background:var(--card);border:3px solid var(--edge);box-shadow:5px 5px 0 var(--shore);text-align:center;font:800 15px/1.1 var(--font-body)}
+.junction small{display:block;margin-top:3px;font:600 13px/1.1 var(--font-body);color:var(--ink-soft)}
+.total{position:relative;z-index:1;display:grid;justify-items:center;gap:2px;min-width:210px;padding:10px 18px 12px;background:var(--card);border:2px solid var(--edge);border-radius:10px;box-shadow:6px 6px 0 var(--shore);text-align:center}
+.total-label{font:700 14px/1.2 var(--font-body);color:var(--ink-soft)}
+.total-value{font:800 42px/1 var(--font-title);font-variant-numeric:tabular-nums;padding-top:4px}
+.total-check{font-size:14px;line-height:1.35;color:var(--ink-soft)}
+.total-tag{display:none;margin-top:4px;padding:3px 10px 1px;border-radius:999px;background:var(--route);color:var(--on-route);font:700 13px/1.3 var(--font-body)}
+.total.is-wrong{border-color:var(--route)}
+.total.is-wrong .total-value{color:var(--route-text)}
+.total.is-wrong .total-tag{display:inline-block}
+@container (min-width:580px){
+.plate-flow{grid-template-columns:auto minmax(64px,1fr) auto;grid-template-areas:"in join out";align-items:center;column-gap:10px}
+.plate-break{grid-template-areas:"in join out" "viol viol viol"}
+.flow-in{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:28px}
+}
+
+.plate-law{display:grid;gap:30px;padding-left:40px}
+.sheet pre{margin:0;padding:12px 16px 14px;font:400 14px/1.6 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.law-line{display:block;min-height:1.6em;margin:0 -16px 4px;padding:2px 16px;background:var(--route-wash);color:var(--route-text);font-weight:600}
+.caret{display:inline-block;width:2px;height:1.05em;margin-left:2px;vertical-align:-2px;background:var(--route);animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.flag{position:absolute;z-index:2;left:-34px;top:36px;width:30px;height:44px}
+.callout{justify-self:end;width:min(100%,470px);padding:12px 18px 14px}
+.callout p{margin:0}
+.callout-title{font:600 16px/1.3 var(--font-mono);color:var(--route-text);margin-bottom:8px!important}
+.callout-row{display:grid;gap:1px;margin-top:8px!important}
+.callout-key{font:700 13px/1.3 var(--font-body);color:var(--contour-text)}
+
+.plate-search{display:grid;gap:16px}
+.search-head{position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:14px 24px}
+.search-what{margin:0;font-size:15px;line-height:1.45}
+.search-what b{font-weight:800}
+.search-what code{font-size:14px;overflow-wrap:anywhere}
+.scale{position:relative;width:132px;padding-bottom:36px;flex:none}
+.scale-bar{display:grid;grid-template-columns:repeat(3,1fr);height:12px;border:2px solid var(--edge)}
+.scale-bar span{background:var(--card);transition:background-color .25s}
+.scale-bar span:nth-child(2){background:var(--edge)}
+.scale-bar span.is-on{background:var(--route)}
+.scale-tick{position:absolute;top:14px;transform:translateX(-50%);font:600 13px/1.2 var(--font-mono)}
+.scale-name{position:absolute;left:0;right:0;bottom:0;text-align:center;font-size:13px;color:var(--ink-soft);white-space:nowrap}
+.dot-key{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:var(--ink-soft);position:relative;z-index:1}
+.dot-key::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--ink);flex:none}
+.bands{position:relative;z-index:1;list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.band{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:10px 14px 10px;background:var(--card);border:2px solid var(--edge);border-radius:10px;box-shadow:6px 6px 0 var(--shore);transition:border-color .2s}
+.band.is-active{border-color:var(--route)}
+.band.is-found{border-color:var(--route)}
+.band-label{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}
+.band-label b{font:800 16px/1.2 var(--font-body)}
+.band-label span{font-size:14px;color:var(--ink-soft)}
+.field{--cell:14px;position:relative;height:28px;background-image:radial-gradient(circle,var(--dot-empty) 0 2px,transparent 2.6px);background-size:var(--cell) var(--cell)}
+.field-fill,.field-partial{position:absolute;left:0;top:0;width:100%;height:0;background-image:radial-gradient(circle,var(--ink) 0 4px,transparent 4.6px);background-size:var(--cell) var(--cell)}
+.field-partial{width:0;height:var(--cell)}
+.field-hit{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;color:var(--route)}
+.field-hit svg{width:100%;height:100%;display:block}
+.band.is-unreached .field{background-image:repeating-linear-gradient(135deg,var(--dot-empty) 0 2px,transparent 2px 10px);background-size:auto}
+.band-count{margin:0;font-size:14px;line-height:1.4;color:var(--ink-soft);min-height:1.4em}
+.band.is-found .band-count{color:var(--route-text);font-weight:700}
+@container (min-width:520px){
+.band{grid-template-columns:150px minmax(0,1fr);column-gap:14px;align-items:start}
+.band-label{display:grid;gap:0}
+.band-count{grid-column:2}
+}
+
+.x-legend{position:relative;z-index:1;display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:var(--ink-soft)}
+.x-legend svg,.data .x{width:24px;height:24px;color:var(--route);flex:none}
+.data td.has-x{position:relative}
+.data .x{position:absolute;right:-40px;top:50%;margin-top:-12px}
+.violation{grid-area:viol;position:relative;z-index:1;display:flex;gap:14px;align-items:flex-start;width:100%;max-width:560px;padding:14px 16px 12px;background:var(--card);border:2px solid var(--route);border-radius:10px;box-shadow:6px 6px 0 var(--shore)}
+.violation svg{width:36px;height:32px;flex:none}
+.violation p{margin:0}
+.violation b{font-weight:800}
+.violation code{display:block;margin-top:6px;font-size:13px;line-height:1.4;color:var(--ink-soft);overflow-wrap:anywhere}
+
+.plate-proof{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:26px}
+.toml-card{width:100%;max-width:360px}
+.toml{margin:0;padding:10px 14px 14px;font:400 14px/1.5 var(--font-mono);white-space:pre;overflow-x:auto}
+.toml-old{display:block;color:var(--ink-soft)}
+.toml-new{position:relative;display:block;margin:12px -6px 0;padding:8px 6px 6px;border:2px dashed var(--edge);border-radius:8px;transition:opacity .3s,background-color .3s,border-color .3s}
+.toml-new.is-off{opacity:.45}
+.toml-new.is-on{background:var(--route-wash);border-style:solid;border-color:var(--route)}
+.toml-tag{position:absolute;top:-12px;right:8px;padding:1px 9px 0;border-radius:999px;border:2px solid var(--edge);background:var(--card);color:var(--ink);font:700 13px/1.4 var(--font-body)}
+.toml-new.is-on .toml-tag{border-color:var(--route);background:var(--route);color:var(--on-route)}
+.stamp-wrap{display:grid;place-items:center;min-height:236px;position:relative;z-index:1}
+.stamp{--stamp:var(--route-text);display:grid;place-content:center;justify-items:center;gap:6px;width:212px;height:212px;border-radius:50%;border:7px double var(--stamp);outline:2px dashed var(--stamp);outline-offset:6px;background:var(--card);color:var(--stamp);text-align:center;transform:rotate(-9deg)}
+.stamp.is-pass{--stamp:var(--pass)}
+.stamp.is-running{--stamp:var(--ink-soft)}
+.stamp-word{font:800 54px/.9 var(--font-title);padding-top:6px}
+.stamp.is-running .stamp-word{font-size:30px}
+.stamp-line{max-width:150px;font:700 14px/1.25 var(--font-body)}
+.stamp.is-landing{animation:stamp-in .4s cubic-bezier(.2,1.5,.4,1)}
+@keyframes stamp-in{from{opacity:0;transform:rotate(-9deg) scale(1.5)}to{opacity:1;transform:rotate(-9deg) scale(1)}}
+.mini-bands{position:relative;z-index:1;width:100%;margin:0;padding:12px 16px 12px;background:var(--card);border:2px solid var(--edge);border-radius:10px;box-shadow:6px 6px 0 var(--shore)}
+.mini-title{margin:0 0 6px;font:800 15px/1.2 var(--font-body)}
+.mini-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.mini{display:grid;grid-template-columns:64px minmax(0,1fr) 12ch;align-items:center;gap:10px;font-size:14px}
+.mini b{font-weight:800}
+.mini-track{position:relative;height:12px;background-image:radial-gradient(circle,var(--dot-empty) 0 1.6px,transparent 2.1px);background-size:6px 12px}
+.mini-fill{position:absolute;left:0;top:0;bottom:0;width:0;background-image:radial-gradient(circle,var(--ink) 0 2.3px,transparent 2.8px);background-size:6px 12px;transition:width .55s ease-out}
+.mini-count{text-align:right;color:var(--ink-soft);white-space:nowrap;font-variant-numeric:tabular-nums}
+.mini.is-found .mini-count{color:var(--route-text);font-weight:700}
+@container (min-width:580px){
+.plate-proof{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:center}
+.mini-bands{grid-column:1 / -1}
+}
+
+.steps{display:grid;gap:12px;margin:16px 0 0}
+.step-name{display:block;margin:0 0 6px;font:800 16px/1.3 var(--font-body)}
+.step-name code{font-size:.9em}
+.code-box{display:flex;align-items:flex-start;gap:4px;background:var(--card);border:2px solid var(--edge);border-radius:10px;box-shadow:5px 5px 0 var(--shore)}
+.code-scroll{flex:1 1 auto;overflow-x:auto}
+.code-scroll pre{margin:0;padding:12px 14px 10px;font:400 13px/1.55 var(--font-mono);white-space:pre}
+.copy-btn{flex:none;min-width:84px;min-height:44px;margin:3px;padding:3px 14px 0;border-radius:8px;border:2px solid var(--edge);background:var(--land);color:var(--ink);font:700 15px/1 var(--font-body);cursor:pointer}
+.copy-btn:hover{background:var(--sea)}
+.copy-btn.is-done{background:var(--ink);border-color:var(--ink);color:var(--land)}
+.legend{position:relative;z-index:1;width:100%;max-width:520px;margin:0 auto;padding:18px 20px 16px;background:var(--card);border:2px solid var(--edge);border-radius:12px;box-shadow:6px 6px 0 var(--shore)}
+.legend-title{margin:0 0 14px;font:800 22px/1.15 var(--font-title)}
+.law-route{position:relative;list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.law-route::before{content:"";position:absolute;left:9px;top:12px;bottom:14px;border-left:3px dashed var(--route)}
+.law-stop{position:relative;display:grid;grid-template-columns:22px minmax(0,1fr);column-gap:12px;align-items:start}
+.law-dot{width:21px;height:21px;margin-top:1px;border-radius:50%;background:var(--card);border:4px solid var(--route)}
+.law-name{display:block;font:600 15px/1.35 var(--font-mono)}
+.law-plain{display:block;font-size:15px;line-height:1.4;color:var(--ink-soft)}
+
+details.real{margin:18px 0 0;border:2px solid var(--edge);border-radius:12px;background:var(--card);max-width:560px}
+details.real summary{display:flex;align-items:center;gap:10px;min-height:48px;padding:3px 16px 0;font:700 16px/1.2 var(--font-body);cursor:pointer;list-style:none}
+details.real summary::-webkit-details-marker{display:none}
+details.real summary::before{content:"";width:9px;height:9px;margin-top:-4px;border-right:2.5px solid currentColor;border-bottom:2.5px solid currentColor;transform:rotate(-45deg);transition:transform .2s;flex:none}
+details.real[open] summary::before{transform:rotate(45deg)}
+.real-note{margin:0;padding:0 16px 10px;font-size:15px;color:var(--ink-soft)}
+.real-scroll{overflow-x:auto;border-top:2px solid var(--edge)}
+.real-scroll pre{margin:0;padding:12px 16px 14px;font:400 13px/1.4 var(--font-box);white-space:pre}
+
+@media (min-width:960px){
+.slide-grid{grid-template-columns:minmax(0,44fr) minmax(0,56fr);grid-template-rows:minmax(28px,1fr) auto auto minmax(104px,1fr);grid-template-areas:". pic" "head pic" "rest pic" ". pic";align-content:stretch}
+.copy-head{padding:0 40px 0 var(--gutter)}
+.copy-rest{padding:22px 40px 0 var(--gutter)}
+.slide-grid::before{content:"";grid-area:pic;background:var(--sea)}
+.picture{align-self:start;position:sticky;top:0;min-height:var(--deck-h,calc(100dvh - 72px));margin:0;padding:36px var(--gutter) 104px 92px;background:transparent}
+.shore-top,.shore-bottom{display:none}
+.shore-side{display:block}
+.compass{display:block}
+#get-started .slide-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}
+@media (max-width:959px){
+#get-started .slide-grid{grid-template-areas:"head" "rest" "pic"}
+#get-started .copy-rest{padding-bottom:8px}
+#get-started .picture{padding-bottom:112px}
+}
+@media (max-width:899px){
+.bar{grid-template-areas:"brand here pager" "route route route";column-gap:12px;padding-top:4px}
+.here{display:block;overflow:hidden;font:700 15px/1.2 var(--font-body);color:var(--contour-text);white-space:nowrap;text-overflow:ellipsis;padding-top:2px}
+.stop-name{display:none}
+.route{width:100%}
+.pager-btn.is-prev{padding:0}
+.pager-btn.is-prev .pager-text{display:none}
+}
+@media (max-width:420px){
+.brand{font-size:21px}
+.sign{padding-right:56px}
+.sign pre{font-size:13px}
+.islets{gap:8px}
+.islet{padding:18px 6px 20px}
+.thumbs{gap:4px 5px}
+.data th,.data td{padding-left:8px;padding-right:8px}
+.data{font-size:13px}
+.card-title{padding-left:9px;padding-right:9px}
+.flow-in{gap:10px}
+}
+@media (prefers-reduced-motion:reduce){
+*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<svg class="defs" aria-hidden="true" focusable="false">
+<defs>
+<symbol id="hill-a" viewBox="0 0 400 400" overflow="visible"><path d="M405.6 205C408.7 222.1 406.2 242.7 399.2 258.8C392.2 274.8 376.7 289.3 363.5 301.6C350.3 313.8 334.4 322.6 319.9 332.2C305.4 341.7 292 351.6 276.4 358.8C260.9 366 243.8 373.5 226.7 375.6C209.6 377.7 190.5 375.5 174 371.4C157.4 367.3 141.9 358.9 127.3 351.2C112.7 343.6 99 335.2 86.4 325.4C73.8 315.7 60.9 305.1 51.7 292.6C42.4 280.1 35.7 265.2 30.9 250.6C26 236 24.8 220.8 22.6 205C20.4 189.2 17.5 173.1 17.8 155.8C18.1 138.5 17.4 117.9 24.2 101.2C31.1 84.5 43.6 66.1 59 55.4C74.4 44.8 97.4 39.4 116.6 37.2C135.9 35.1 156.7 39.7 174.6 42.5C192.4 45.3 208.1 49.7 223.6 54C239.2 58.4 253.9 62.3 267.9 68.4C281.9 74.6 295 82.3 307.6 90.8C320.3 99.4 331.9 109 344 120C356.1 130.9 370.2 142.1 380.4 156.3C390.7 170.5 402.4 187.9 405.6 205Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M390.5 200C392.7 215.2 388.7 233.4 381.6 247.4C374.5 261.3 359.6 273.2 347.6 283.6C335.6 294.1 322.2 301.6 309.7 310C297.2 318.4 286 327.6 272.6 334C259.2 340.5 244.1 347 229.3 348.6C214.4 350.2 197.8 347.5 183.5 343.8C169.2 340.1 156 332.7 143.3 326.1C130.6 319.6 118.4 313 107.2 304.7C96.1 296.5 84.5 287.4 76.2 276.6C67.9 265.9 62.2 252.8 57.6 240C53.1 227.3 51.4 214 48.9 200C46.3 186 42.5 171.4 42.4 155.8C42.2 140.3 41.6 121.4 48.1 106.8C54.7 92.2 67.3 76.6 81.7 68.1C96 59.7 117.3 56.9 134.4 56C151.6 55.1 169.3 60.1 184.5 62.7C199.8 65.4 212.7 68.6 226 71.9C239.3 75.2 252.1 77.8 264.4 82.6C276.7 87.3 288.3 93.4 299.9 100.4C311.5 107.4 322.5 115.2 333.9 124.4C345.4 133.7 359.1 143.5 368.6 156.1C378 168.7 388.3 184.8 390.5 200Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M373.9 195C375 208.3 369.9 223.9 362.8 235.7C355.8 247.5 342.1 256.9 331.6 265.6C321.1 274.3 310.2 280.7 299.7 288C289.2 295.3 280.2 303.8 268.9 309.4C257.5 315 244.5 320.4 231.8 321.6C219.2 322.8 205.1 319.8 193 316.5C180.9 313.2 169.9 307 159 301.7C148.1 296.3 137.4 291.3 127.6 284.5C117.9 277.7 107.7 270.1 100.4 260.9C93.2 251.7 88.3 240.5 84.1 229.5C79.8 218.5 77.8 207.2 75.1 195C72.3 182.8 68 169.7 67.7 156.1C67.4 142.4 67.2 125.6 73.5 113.2C79.8 100.9 92.3 88.3 105.4 82C118.6 75.6 137.5 74.9 152.3 75C167.2 75 181.6 79.8 194.3 82.1C207.1 84.3 217.5 86.2 228.7 88.5C239.8 90.7 250.7 92.1 261.4 95.6C272.1 99.1 282.4 103.8 292.8 109.3C303.3 114.8 313.6 121 324.1 128.8C334.7 136.6 347.6 145.1 355.9 156.2C364.2 167.2 372.7 181.7 373.9 195Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M355.6 190C355.8 201.2 349.8 214.2 343.2 223.8C336.5 233.4 324.5 240.6 315.7 247.7C306.8 254.8 298.4 260.2 290 266.4C281.6 272.6 274.4 280.2 265.2 284.9C255.9 289.6 244.8 293.9 234.4 294.7C223.9 295.5 212.4 292.5 202.4 289.7C192.4 286.9 183.5 282.1 174.3 277.9C165.2 273.7 156 270 147.7 264.6C139.3 259.2 130.6 252.9 124.4 245.3C118.2 237.7 114.2 228.3 110.4 219C106.5 209.8 104.2 200.4 101.5 190C98.8 179.6 94.4 168.2 94.2 156.6C94 145 94.4 130.5 100.4 120.5C106.3 110.5 118.3 101.1 129.9 96.6C141.5 92.1 157.8 93 170.1 93.6C182.4 94.2 193.7 98.4 203.9 100C214.2 101.7 222.3 102.3 231.5 103.6C240.7 104.9 249.8 105.3 258.9 107.6C268 110 276.9 113.5 286.1 117.7C295.3 122 304.9 126.7 314.2 133.2C323.5 139.7 335.1 147.1 342 156.5C348.9 166 355.4 178.8 355.6 190Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M335.7 185C335.1 194.1 329 204.2 323 211.7C317.1 219.2 307.3 224.4 300.2 230C293.2 235.6 287.2 240.1 280.8 245.2C274.3 250.3 268.9 256.8 261.6 260.6C254.3 264.4 245.3 267.5 237 268C228.7 268.5 219.7 265.7 211.7 263.5C203.8 261.3 196.7 257.8 189.4 254.7C182 251.6 174.3 249.1 167.5 245C160.6 240.8 153.5 235.7 148.4 229.6C143.3 223.6 140.1 216 136.8 208.5C133.5 201.1 131 193.5 128.6 185C126.1 176.5 122 166.9 122.1 157.5C122.1 148.1 123.2 136.3 128.6 128.7C134.1 121 144.9 114.4 154.7 111.5C164.5 108.6 177.6 110.5 187.4 111.3C197.1 112.1 205.4 115.4 213.3 116.4C221.1 117.4 227.3 116.9 234.6 117.4C241.8 117.8 249.3 117.5 256.8 119C264.3 120.4 271.8 122.9 279.6 126C287.4 129.2 295.8 132.8 303.6 138C311.4 143.2 321.3 149.5 326.6 157.3C332 165.1 336.3 175.9 335.7 185Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M314.6 180C313.5 186.9 307.8 194.2 302.9 199.7C298.1 205.1 290.7 208.7 285.6 212.8C280.4 217 276.6 220.6 272 224.5C267.4 228.5 263.5 233.6 258.1 236.5C252.7 239.3 245.8 241.4 239.6 241.6C233.5 241.9 226.8 239.6 220.9 238C215 236.4 209.8 234.1 204.2 232C198.5 229.9 192.5 228.4 187.2 225.4C182 222.3 176.6 218.5 172.6 213.9C168.7 209.3 166.2 203.6 163.6 197.9C160.9 192.3 158.6 186.5 156.6 180C154.5 173.5 151.2 165.9 151.5 158.8C151.7 151.7 153.4 142.9 158 137.5C162.7 132.1 171.8 128 179.4 126.4C187.1 124.7 196.8 126.9 204 127.7C211.1 128.4 216.7 130.5 222.3 130.9C228 131.3 232.4 130.1 237.8 130C243.3 129.8 249 129.2 254.9 129.9C260.7 130.7 266.6 132.3 272.8 134.6C279 136.8 285.9 139.4 292 143.4C298.1 147.4 305.7 152.5 309.4 158.6C313.2 164.7 315.6 173.1 314.6 180Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M292.5 175C291.3 179.6 286.8 184.3 283.4 187.8C279.9 191.3 275.2 193.4 271.9 196.2C268.6 198.9 266.5 201.6 263.6 204.3C260.7 207 258.2 210.6 254.6 212.5C251.1 214.4 246.5 215.6 242.4 215.7C238.3 215.8 234 214.1 230 213.1C226.1 212.1 222.6 210.9 218.8 209.7C215 208.4 210.7 207.6 207.1 205.6C203.5 203.7 199.9 201 197.2 197.9C194.5 194.9 192.8 191 190.9 187.2C189 183.3 187.1 179.4 185.7 175C184.3 170.6 182.1 165.3 182.4 160.6C182.8 155.8 184.6 150 188.1 146.7C191.6 143.4 198.3 141.3 203.5 140.6C208.8 139.8 215.1 141.7 219.7 142.2C224.3 142.7 227.5 143.7 231.1 143.6C234.7 143.6 237.6 142.2 241.2 141.8C244.8 141.3 248.9 140.6 252.9 141C257 141.3 261.2 142.3 265.5 143.7C269.9 145.1 274.8 146.9 279 149.6C283.1 152.4 288.2 156.1 290.5 160.3C292.7 164.5 293.7 170.4 292.5 175Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M270.1 170C269.2 172.3 266.7 174.5 264.9 176.2C263.1 177.9 260.9 178.9 259.3 180.2C257.8 181.6 257 183.1 255.7 184.5C254.3 185.9 253.1 187.8 251.3 188.7C249.5 189.7 247.2 190.1 245.1 190.1C243.1 190.1 241 189.3 239.1 188.9C237.1 188.4 235.3 188 233.3 187.4C231.4 186.9 229.2 186.5 227.3 185.6C225.5 184.6 223.6 183.2 222.2 181.7C220.9 180.1 220 178.2 219 176.2C218 174.3 216.9 172.3 216.2 170C215.5 167.7 214.4 165 214.7 162.6C215.1 160.3 216.3 157.5 218.3 156C220.3 154.5 223.8 153.8 226.5 153.6C229.2 153.4 232.2 154.4 234.4 154.7C236.6 154.9 237.9 155.1 239.6 154.9C241.3 154.6 242.8 153.7 244.6 153.3C246.5 152.9 248.6 152.4 250.7 152.5C252.8 152.6 255.1 153 257.3 153.7C259.6 154.5 262.2 155.4 264.3 156.8C266.4 158.3 268.9 160.3 269.9 162.5C270.8 164.7 270.9 167.7 270.1 170Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/></symbol>
+<symbol id="hill-b" viewBox="0 0 400 400" overflow="visible"><path d="M411.3 200C414.2 212.1 412.5 226.7 405.4 238.1C398.3 249.5 383.2 260.5 368.7 268.5C354.1 276.4 334.5 281.5 317.9 286C301.3 290.5 284.8 292.6 269 295.5C253.3 298.4 239.2 301 223.5 303.4C207.9 305.7 192.1 308.6 175.1 309.5C158.1 310.3 139.4 310.8 121.5 308.6C103.6 306.5 84.1 302.6 67.6 296.5C51.2 290.4 34.4 281.8 22.6 272C10.8 262.2 1.1 249.7 -3.1 237.7C-7.2 225.7 -6.4 211.8 -2.3 200C1.8 188.2 11.9 176.7 21.3 166.9C30.8 157 43.4 149.1 54.5 140.9C65.5 132.8 75.8 125.6 87.4 117.9C99 110.2 109.8 101.6 124 94.9C138.1 88.2 154.8 80.9 172.2 77.8C189.5 74.7 210.5 74 228.2 76.3C245.8 78.7 263.5 85.3 278.4 91.6C293.2 98 304.8 106.9 317.1 114.6C329.4 122.4 340.4 129.8 352.1 138.3C363.9 146.7 377.8 154.9 387.7 165.2C397.5 175.5 408.3 187.9 411.3 200Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M370.5 204C372.5 214.2 369.5 226.5 362.5 235.8C355.6 245.1 341.5 253.7 328.8 259.9C316 266.1 299.6 269.6 285.9 273.2C272.3 276.8 259.4 278.6 246.9 281.3C234.3 284 223.3 286.9 210.5 289.5C197.6 292 184.4 295.2 170 296.4C155.6 297.6 139.3 298.3 124 296.7C108.7 295 91.9 291.6 78 286.4C64.1 281.1 50.1 273.5 40.6 265.1C31.1 256.6 23.7 245.7 21.1 235.5C18.4 225.3 20.4 213.7 24.6 204C28.7 194.3 37.9 185.1 45.9 177.1C54 169.1 64 162.8 72.6 156C81.3 149.1 88.7 142.8 97.7 136C106.8 129.3 115.3 121.3 127 115.4C138.6 109.6 152.9 103.3 167.5 100.8C182.1 98.4 199.8 98.4 214.5 100.7C229.2 103 243.5 109.1 255.7 114.5C267.9 119.9 277.4 127.1 287.9 133.4C298.4 139.6 308.4 145.3 318.9 152.1C329.4 158.9 342.3 165.7 350.9 174.3C359.5 183 368.6 193.8 370.5 204Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M328 208C328.9 216.3 325.1 226.1 318.7 233.3C312.2 240.6 299.8 246.9 289.2 251.5C278.6 256.2 265.7 258.5 255.1 261.3C244.5 264 235.1 265.7 225.5 268.2C215.9 270.7 207.7 273.8 197.6 276.3C187.4 278.9 176.6 282.1 164.8 283.4C153.1 284.7 139.5 285.5 126.9 284.2C114.4 282.8 100.5 280 89.4 275.5C78.2 271.1 67.1 264.6 59.9 257.5C52.7 250.5 47.7 241.4 46.3 233.2C44.8 224.9 47.5 215.7 51.4 208C55.3 200.3 63.1 193.4 69.4 187.1C75.8 180.9 83.1 176 89.5 170.4C95.8 164.9 100.7 159.4 107.5 153.7C114.2 148 120.8 141 130 136.1C139.3 131.2 151.2 126.2 163 124.4C174.8 122.6 189.1 123.2 200.8 125.3C212.5 127.5 223.5 132.7 233.2 137.1C243 141.5 250.4 147 259.1 151.8C267.9 156.6 276.7 160.6 285.7 165.9C294.7 171.2 306 176.7 313 183.7C320.1 190.7 327.1 199.7 328 208Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M283.9 212C284 218.2 279.9 225.5 274.3 230.8C268.8 236 258.8 240.3 250.7 243.5C242.5 246.8 233.2 248.2 225.6 250.3C218 252.4 211.8 254 205 256.2C198.2 258.4 192.3 261.4 184.8 263.7C177.2 266 168.8 268.9 159.8 270C150.7 271.2 140.1 271.9 130.5 270.8C120.8 269.8 110.2 267.4 101.9 263.8C93.6 260.3 85.5 255.1 80.5 249.5C75.5 244 72.5 237 72 230.7C71.5 224.5 74.3 217.6 77.5 212C80.8 206.4 86.8 201.5 91.3 196.9C95.9 192.3 100.7 188.7 105 184.4C109.2 180.1 112.1 175.6 116.8 171C121.5 166.5 126.3 160.8 133.3 157.1C140.2 153.3 149.6 149.6 158.5 148.5C167.5 147.3 178.3 148.3 187.1 150.1C195.8 151.9 203.7 156.1 211 159.4C218.3 162.7 223.9 166.5 230.7 169.9C237.6 173.3 245 176 252.2 179.9C259.3 183.8 268.4 188 273.7 193.3C279 198.7 283.8 205.8 283.9 212Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M238.4 216C238 220.2 234.4 224.9 230.3 228.3C226.2 231.7 219.1 234.1 213.7 236.2C208.2 238.2 202.4 239 197.6 240.5C192.9 242 189.3 243.3 185 245.1C180.7 246.8 177 249.3 172 251.1C167 252.9 161.1 255 154.9 255.9C148.7 256.8 141.3 257.2 134.8 256.4C128.2 255.7 121.1 253.8 115.6 251.3C110.2 248.7 105 245 102 241.1C99 237.3 97.6 232.5 97.6 228.3C97.7 224.1 100 219.7 102.3 216C104.6 212.3 108.6 209.3 111.4 206.3C114.3 203.2 116.9 200.8 119.3 197.9C121.8 194.9 123.2 191.6 126.1 188.4C129 185.2 132.3 181.1 137 178.6C141.7 176.1 148.2 173.8 154.2 173.1C160.3 172.5 167.5 173.6 173.4 174.9C179.2 176.3 184.2 179.2 189.1 181.3C193.9 183.5 197.8 185.8 202.6 187.9C207.4 190 212.9 191.6 217.9 194.1C222.9 196.7 229.3 199.6 232.7 203.3C236.2 206.9 238.8 211.8 238.4 216Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M192.3 220C191.8 222.1 189.5 224.4 187.3 226C185 227.6 181.4 228.6 178.7 229.6C176 230.6 173.4 231 171.2 231.8C169 232.6 167.5 233.5 165.5 234.5C163.5 235.5 161.6 237 159.1 238C156.6 239 153.5 240.2 150.3 240.7C147.1 241.2 143.3 241.3 139.9 240.8C136.6 240.4 133 239.3 130.4 237.9C127.8 236.6 125.4 234.5 124.1 232.6C122.7 230.6 122.3 228.1 122.5 226C122.7 223.9 124.1 221.8 125.3 220C126.5 218.2 128.4 216.8 129.6 215.3C130.9 213.8 131.8 212.6 132.9 211C133.9 209.5 134.3 207.6 135.7 205.9C137.1 204.2 138.8 202.1 141.2 200.9C143.6 199.6 147 198.6 150.1 198.4C153.2 198.1 156.8 198.9 159.6 199.6C162.5 200.4 164.9 201.8 167.4 202.9C169.9 203.9 171.9 204.9 174.4 205.9C176.9 206.9 180 207.5 182.6 208.8C185.2 210.1 188.5 211.6 190.1 213.5C191.7 215.4 192.7 217.9 192.3 220Z" fill="none" stroke="currentColor" stroke-width="1.3" vector-effect="non-scaling-stroke"/></symbol>
+<symbol id="islet" viewBox="0 0 200 140" preserveAspectRatio="none" overflow="visible"><path d="M201.3 70C201.7 76.1 200 83.1 196.4 88.7C192.8 94.3 185.8 99.4 179.5 103.7C173.2 108 165.6 111.2 158.6 114.6C151.7 118.1 145.3 121.6 137.8 124.5C130.2 127.4 122.1 130.8 113.5 132.1C105 133.4 95 133.6 86.4 132.4C77.8 131.2 69.4 128 61.9 125.1C54.4 122.1 47.8 118.4 41.4 114.6C35 110.8 28.6 107 23.5 102.4C18.3 97.9 13.7 92.7 10.7 87.3C7.8 81.9 6.6 75.9 6 70C5.3 64.1 5.7 58.1 7.1 52C8.4 45.9 10.1 39.2 14.3 33.7C18.5 28.1 24.8 22.2 32.4 18.6C40 14.9 50.6 12.9 59.8 12C69 11 78.9 12.4 87.6 12.9C96.2 13.5 103.8 14.5 111.9 15.3C120 16.1 128.1 16.3 136.1 17.8C144.2 19.3 152.8 21.2 160 24.3C167.3 27.4 174 31.6 179.7 36.2C185.4 40.8 190.4 46.2 194 51.8C197.6 57.4 200.9 63.9 201.3 70Z" style="fill:var(--land);stroke:var(--contour)" stroke-width="1.6" vector-effect="non-scaling-stroke"/><path d="M187.3 68C187.4 72.7 185.4 78 182 82.2C178.7 86.4 172.4 89.9 167.2 93.1C161.9 96.3 156 98.5 150.6 101.2C145.1 103.9 140.4 106.9 134.5 109.3C128.6 111.6 121.9 114.4 115 115.4C108.1 116.4 99.9 116.2 93 115.2C86.1 114.1 79.6 111.5 73.6 109.2C67.6 106.9 62.3 104.3 57 101.5C51.8 98.7 46.3 96 42 92.6C37.7 89.3 33.8 85.3 31.3 81.2C28.8 77.1 27.8 72.5 27.2 68C26.5 63.5 26.5 58.8 27.5 54.1C28.5 49.4 29.7 44.1 33.3 39.9C36.9 35.7 42.6 31.3 49.1 28.8C55.6 26.3 64.7 25.4 72.2 25C79.8 24.6 87.5 26 94.3 26.4C101.2 26.8 106.9 27.3 113.4 27.6C119.9 28 126.6 27.6 133.2 28.5C139.8 29.3 147.1 30.7 153.1 32.9C159.2 35.2 164.8 38.5 169.5 42C174.3 45.5 178.6 49.6 181.6 53.9C184.5 58.3 187.2 63.3 187.3 68Z" fill="none" style="stroke:var(--contour-faint)" stroke-width="1.3" vector-effect="non-scaling-stroke"/><path d="M165.2 66C164.6 69 162.4 72.1 160 74.8C157.6 77.5 154.2 79.8 151 81.9C147.8 84.1 144.2 85.9 140.5 87.6C136.8 89.4 133 91 128.8 92.2C124.6 93.5 120 94.6 115.3 95.2C110.6 95.7 105.4 95.8 100.7 95.4C96 95 91.1 93.9 87 92.6C82.8 91.3 79 89.4 75.6 87.6C72.2 85.7 69.2 83.6 66.4 81.4C63.6 79.2 60.9 76.9 58.7 74.4C56.5 71.8 54.2 69 53.2 66C52.2 63 51.6 59.6 52.6 56.6C53.5 53.6 55.8 50.3 59 47.8C62.2 45.4 67 43.2 71.7 41.8C76.4 40.5 82.1 39.9 87.1 39.5C92 39.2 96.9 39.6 101.5 39.8C106 40 110 40.4 114.3 40.8C118.6 41.1 122.7 41.2 127.3 41.7C131.8 42.1 136.9 42.5 141.5 43.7C146.1 44.8 151.3 46.4 155 48.6C158.7 50.7 162.1 53.6 163.8 56.5C165.5 59.5 165.9 63 165.2 66Z" fill="none" style="stroke:var(--contour-faint)" stroke-width="1.3" vector-effect="non-scaling-stroke"/></symbol>
+<symbol id="pin" viewBox="0 0 24 32"><path d="M12 1.5C6.2 1.5 1.8 6 1.8 11.6 1.8 19.2 12 30.5 12 30.5s10.2-11.3 10.2-18.9C22.2 6 17.8 1.5 12 1.5z" style="fill:var(--route)"/><circle cx="12" cy="11.6" r="4.2" style="fill:var(--land)"/></symbol>
+<symbol id="flag" viewBox="0 0 30 44"><path d="M6 3v37" fill="none" style="stroke:var(--edge)" stroke-width="2.8" stroke-linecap="round"/><path d="M7.5 4H27l-6 7.5 6 7.5H7.5z" style="fill:var(--route)"/><ellipse cx="6" cy="41" rx="5" ry="2" style="fill:var(--edge)"/></symbol>
+<symbol id="x-mark" viewBox="0 0 28 28"><path d="M6 6l16 16M22 6 6 22" fill="none" stroke="currentColor" stroke-width="4.4" stroke-linecap="round"/></symbol>
+<symbol id="warn" viewBox="0 0 36 32"><path d="M18 2.5 34 29.5H2z" style="fill:var(--route);stroke:var(--route)" stroke-width="2" stroke-linejoin="round"/><path d="M18 11v9.5" style="stroke:var(--on-route)" stroke-width="3.4" stroke-linecap="round"/><circle cx="18" cy="25" r="2" style="fill:var(--on-route)"/></symbol>
+<symbol id="arrow-right" viewBox="0 0 20 20"><path d="M3 10h13M11 4.5 16.5 10 11 15.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="arrow-left" viewBox="0 0 20 20"><path d="M17 10H4M9 4.5 3.5 10 9 15.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="arrow-out" viewBox="0 0 20 20"><path d="M5.5 14.5 14.5 5.5M7 5.5h7.5V13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="compass" viewBox="0 0 72 72"><circle cx="36" cy="40" r="23" fill="none" style="stroke:var(--edge)" stroke-width="1.6"/><circle cx="36" cy="40" r="18" fill="none" style="stroke:var(--edge)" stroke-width="1" stroke-dasharray="2 3"/><path d="M12 40 36 35.5 60 40 36 44.5z" style="fill:var(--card);stroke:var(--edge)" stroke-width="1.2"/><path d="M36 15 41 40 36 65 31 40z" style="fill:var(--card);stroke:var(--edge)" stroke-width="1.4"/><path d="M36 15 41 40H31z" style="fill:var(--route)"/><text x="36" y="11" text-anchor="middle" style="fill:var(--ink);font:800 13px var(--font-body)">N</text></symbol>
+<symbol id="db-1" viewBox="0 0 30 22"><rect x="1" y="1" width="12" height="20" rx="2" style="fill:var(--card)" stroke="currentColor" stroke-width="1.5"/><rect x="17" y="1" width="12" height="20" rx="2" style="fill:var(--card)" stroke="currentColor" stroke-width="1.5"/><path d="M1 6.5h12M17 6.5h12M4 11h6M20 11h6" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+<symbol id="db-2" viewBox="0 0 30 22"><rect x="1" y="1" width="12" height="20" rx="2" style="fill:var(--card)" stroke="currentColor" stroke-width="1.5"/><rect x="17" y="1" width="12" height="20" rx="2" style="fill:var(--card)" stroke="currentColor" stroke-width="1.5"/><path d="M1 6.5h12M17 6.5h12M4 11h6M4 15h6M20 11h6M20 15h6" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+<symbol id="db-3" viewBox="0 0 30 22"><rect x="1" y="1" width="12" height="20" rx="2" style="fill:var(--card)" stroke="currentColor" stroke-width="1.5"/><rect x="17" y="1" width="12" height="20" rx="2" style="fill:var(--card)" stroke="currentColor" stroke-width="1.5"/><path d="M1 6.5h12M17 6.5h12M4 10.5h6M4 14h6M4 17.5h6M20 10.5h6M20 14h6M20 17.5h6" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+<marker id="route-end" viewBox="0 0 12 12" refX="6" refY="6" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse"><circle cx="6" cy="6" r="4" style="fill:var(--card);stroke:var(--route)" stroke-width="2.2"/></marker>
+<symbol id="shore-side" viewBox="0 0 140 800" preserveAspectRatio="none" overflow="visible"><path style="fill:var(--land)" d="M0 0H30C46 70 14 130 30 210C46 290 12 350 28 430C44 510 10 570 26 650C42 730 20 770 30 800H0Z"/><path style="fill:none;stroke:var(--contour)" stroke-width="1.6" vector-effect="non-scaling-stroke" d="M30 0C46 70 14 130 30 210C46 290 12 350 28 430C44 510 10 570 26 650C42 730 20 770 30 800"/><path style="fill:none;stroke:var(--sea-line)" stroke-width="1.5" vector-effect="non-scaling-stroke" d="M56 0C72 70 40 130 56 210C72 290 38 350 54 430C70 510 36 570 52 650C68 730 46 770 56 800"/><path style="fill:none;stroke:var(--sea-line)" stroke-width="1.5" opacity=".55" vector-effect="non-scaling-stroke" d="M86 0C102 70 70 130 86 210C102 290 68 350 84 430C100 510 66 570 82 650C98 730 76 770 86 800"/></symbol>
+<symbol id="shore-top" viewBox="0 0 800 40" preserveAspectRatio="none" overflow="visible"><path style="fill:var(--land)" d="M0 0V12C70 26 150 2 250 14C350 26 430 4 530 13C630 24 710 6 800 14V0Z"/><path style="fill:none;stroke:var(--contour)" stroke-width="1.6" vector-effect="non-scaling-stroke" d="M0 12C70 26 150 2 250 14C350 26 430 4 530 13C630 24 710 6 800 14"/><path style="fill:none;stroke:var(--sea-line)" stroke-width="1.5" vector-effect="non-scaling-stroke" d="M0 25C70 39 150 15 250 27C350 39 430 17 530 26C630 37 710 19 800 27"/></symbol>
+</defs>
+</svg>
+
+<header class="bar">
+<a class="brand" href="#start" id="brand-link"><svg aria-hidden="true" focusable="false"><use href="#pin"/></svg>sqlws</a>
+<p class="here" id="bar-here" aria-hidden="true">Start</p>
+<nav class="route" aria-label="Tour stops">
+<svg class="route-svg" viewBox="0 0 700 44" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+<defs><clipPath id="route-clip" clipPathUnits="userSpaceOnUse"><rect id="route-clip-rect" x="0" y="0" width="50" height="44"/></clipPath></defs>
+<path class="route-todo" vector-effect="non-scaling-stroke" d="M50 22C83 12 117 12 150 22C183 32 217 32 250 22C283 12 317 12 350 22C383 32 417 32 450 22C483 12 517 12 550 22C583 32 617 32 650 22"/>
+<path class="route-done" vector-effect="non-scaling-stroke" clip-path="url(#route-clip)" d="M50 22C83 12 117 12 150 22C183 32 217 32 250 22C283 12 317 12 350 22C383 32 417 32 450 22C483 12 517 12 550 22C583 32 617 32 650 22"/>
+</svg>
+<ol class="stops">
+<li><button type="button" class="stop" id="stop-start" data-slide="start" data-name="Start" aria-label="sqlws checks your SQL against every small database."><span class="stop-dot" aria-hidden="true"></span><span class="stop-name" aria-hidden="true">Start</span></button></li>
+<li><button type="button" class="stop" id="stop-surprise" data-slide="surprise" data-name="The surprise" aria-label="Your query looks fine. Until the data surprises you."><span class="stop-dot" aria-hidden="true"></span><span class="stop-name" aria-hidden="true">Surprise</span></button></li>
+<li><button type="button" class="stop" id="stop-law" data-slide="law" data-name="The law" aria-label="So write the rule down. We call it a law."><span class="stop-dot" aria-hidden="true"></span><span class="stop-name" aria-hidden="true">Law</span></button></li>
+<li><button type="button" class="stop" id="stop-search" data-slide="search" data-name="The search" aria-label="sqlws tries every database up to N rows per table."><span class="stop-dot" aria-hidden="true"></span><span class="stop-name" aria-hidden="true">Search</span></button></li>
+<li><button type="button" class="stop" id="stop-break" data-slide="break" data-name="The break" aria-label="It shows you the one that breaks."><span class="stop-dot" aria-hidden="true"></span><span class="stop-name" aria-hidden="true">Break</span></button></li>
+<li><button type="button" class="stop" id="stop-proof" data-slide="proof" data-name="The proof" aria-label="Or proves there is none."><span class="stop-dot" aria-hidden="true"></span><span class="stop-name" aria-hidden="true">Proof</span></button></li>
+<li><button type="button" class="stop" id="stop-get-started" data-slide="get-started" data-name="Get started" aria-label="Try it on your queries."><span class="stop-dot" aria-hidden="true"></span><span class="stop-name" aria-hidden="true">Get started</span></button></li>
+</ol>
+</nav>
+<div class="pager">
+<button type="button" class="pager-btn is-prev" id="prev-slide" aria-label="Previous stop"><svg aria-hidden="true" focusable="false"><use href="#arrow-left"/></svg><span class="pager-text">Back</span></button>
+<button type="button" class="pager-btn is-next" id="next-slide" aria-label="Next stop"><span class="pager-text">Next</span><svg aria-hidden="true" focusable="false"><use href="#arrow-right"/></svg></button>
+</div>
+</header>
+
+<main class="deck" id="deck" aria-label="Guided tour of sqlws">
+
+<section class="slide" id="start" aria-labelledby="start-title" aria-roledescription="slide">
+<svg class="terrain" viewBox="0 0 1600 1000" preserveAspectRatio="xMinYMid slice" aria-hidden="true" focusable="false"><use href="#hill-a" x="-210" y="540" width="720" height="720"/><use href="#hill-b" x="330" y="-170" width="560" height="380"/></svg>
+<div class="slide-body"><div class="slide-grid">
+<div class="copy-head">
+<p class="place"><svg aria-hidden="true" focusable="false"><use href="#pin"/></svg>Start</p>
+<h1 id="start-title" tabindex="-1">sqlws checks your SQL against every small database.</h1>
+<p class="lede">sqlws is an open-source tool that checks a SQL query without running it. It needs only the query and your schema: no database server and no test data.</p>
+<div class="actions">
+<button type="button" class="btn primary" id="start-tour" data-go="surprise">Start the tour<svg aria-hidden="true" focusable="false"><use href="#arrow-right"/></svg></button>
+<a class="btn" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub<svg aria-hidden="true" focusable="false"><use href="#arrow-out"/></svg></a>
+</div>
+</div>
+<figure class="picture" aria-labelledby="start-cap">
+<svg class="shore shore-top" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-bottom" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-side" aria-hidden="true" focusable="false"><use href="#shore-side"/></svg>
+<svg class="compass" aria-hidden="true" focusable="false"><use href="#compass"/></svg>
+<div class="plate plate-start" id="plate-start">
+<svg class="route-overlay" aria-hidden="true" focusable="false"><path data-from="start-pin" data-to="islet-1"/><path data-from="islet-1" data-to="islet-2"/><path data-from="islet-2" data-to="islet-3"/><path data-from="islet-3" data-to="finish-flag" data-from-at="bottom" data-to-at="top"/></svg>
+<div class="signpost">
+<div class="sign"><span class="sign-layer sign-shadow" aria-hidden="true"></span><span class="sign-layer sign-edge" aria-hidden="true"></span><span class="sign-layer sign-face" aria-hidden="true"></span>
+<span class="sign-file">order_revenue.sql</span>
+<pre><code>SELECT o.order_id,
+       o.amount AS total_amount
+FROM orders o
+LEFT JOIN payments p
+  ON o.order_id = p.order_id</code></pre>
+</div>
+<div class="post" aria-hidden="true"></div>
+<div class="ground" id="start-ground"><svg class="islet-shape" aria-hidden="true" focusable="false" preserveAspectRatio="none"><use href="#islet"/></svg><span class="pin" id="start-pin" aria-hidden="true"></span><span class="pin-label">Start: your query</span></div>
+</div>
+<ol class="islets" aria-label="Small databases">
+<li class="islet" id="islet-1"><svg class="islet-shape" aria-hidden="true" focusable="false" preserveAspectRatio="none"><use href="#islet"/></svg><span class="islet-name">Up to 1 row</span><span class="thumbs" aria-hidden="true"><svg><use href="#db-1"/></svg><svg><use href="#db-1"/></svg></span></li>
+<li class="islet" id="islet-2"><svg class="islet-shape" aria-hidden="true" focusable="false" preserveAspectRatio="none"><use href="#islet"/></svg><span class="islet-name">Up to 2 rows</span><span class="thumbs" aria-hidden="true"><svg><use href="#db-2"/></svg><svg><use href="#db-1"/></svg><svg><use href="#db-2"/></svg><svg><use href="#db-2"/></svg></span></li>
+<li class="islet" id="islet-3"><svg class="islet-shape" aria-hidden="true" focusable="false" preserveAspectRatio="none"><use href="#islet"/></svg><span class="islet-name">Up to 3 rows</span><span class="thumbs" aria-hidden="true"><svg><use href="#db-3"/></svg><svg><use href="#db-2"/></svg><svg><use href="#db-3"/></svg><svg><use href="#db-1"/></svg><svg><use href="#db-3"/></svg><svg><use href="#db-3"/></svg></span></li>
+</ol>
+<div class="finish" id="finish-flag"><svg aria-hidden="true" focusable="false"><use href="#flag"/></svg>A proof, or a database that breaks it</div>
+</div>
+<figcaption id="start-cap">Your query is the start. On the way, sqlws visits every small database: up to 1 row per table, then 2, then 3.</figcaption>
+</figure>
+<div class="copy-rest">
+<p class="links"><a href="../articles/index.html">Read the articles</a><a href="#get-started">Skip to install</a><span>Open source, MIT or Apache-2.0</span></p>
+</div>
+</div></div>
+</section>
+
+<section class="slide" id="surprise" aria-labelledby="surprise-title" aria-roledescription="slide">
+<svg class="terrain" viewBox="0 0 1600 1000" preserveAspectRatio="xMinYMid slice" aria-hidden="true" focusable="false"><use href="#hill-b" x="-140" y="-110" width="660" height="430"/><use href="#hill-a" x="280" y="650" width="540" height="540"/></svg>
+<div class="slide-body"><div class="slide-grid">
+<div class="copy-head">
+<p class="place"><svg aria-hidden="true" focusable="false"><use href="#pin"/></svg>The surprise</p>
+<h2 id="surprise-title" tabindex="-1">Your query looks fine. Until the data surprises you.</h2>
+<p class="lede">In your tests, each order has one payment. Real data is not always so tidy.</p>
+</div>
+<figure class="picture" aria-labelledby="surprise-cap">
+<svg class="shore shore-top" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-bottom" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-side" aria-hidden="true" focusable="false"><use href="#shore-side"/></svg>
+<div class="plate plate-flow" id="plate-surprise">
+<svg class="route-overlay" aria-hidden="true" focusable="false"><path data-from="s-orders" data-to="s-join"/><path data-from="s-payments" data-to="s-join"/><path data-from="s-join" data-to="s-output"/></svg>
+<div class="flow-in">
+<div class="card" id="s-orders"><div class="card-title">orders<span class="meta" id="s-orders-meta">1 row</span></div>
+<table class="data"><thead><tr><th scope="col">order_id</th><th scope="col">amount</th></tr></thead><tbody><tr><td>7</td><td>120</td></tr></tbody></table></div>
+<div class="card" id="s-payments"><div class="card-title">payments<span class="meta" id="s-payments-meta">1 row</span></div>
+<table class="data"><thead><tr><th scope="col">payment_id</th><th scope="col">order_id</th></tr></thead><tbody><tr><td>31</td><td>7</td></tr><tr class="row-new is-cause" id="s-extra-payment" hidden><td>32</td><td>7</td></tr></tbody></table></div>
+</div>
+<div class="junction" id="s-join">LEFT JOIN<small>your query</small></div>
+<div class="flow-out">
+<div class="card" id="s-output"><div class="card-title">Query output<span class="meta" id="s-output-meta">1 row</span></div>
+<table class="data"><thead><tr><th scope="col">order_id</th><th scope="col">total_amount</th></tr></thead><tbody><tr><td>7</td><td>120</td></tr><tr class="row-new is-dup" id="s-extra-output" hidden><td>7</td><td>120</td></tr></tbody></table></div>
+<div class="total" id="s-total"><span class="total-label">Total of total_amount</span><span class="total-value" id="s-total-value">120</span><span class="total-check">The orders add up to 120.</span><span class="total-tag">Counted twice</span></div>
+</div>
+</div>
+<figcaption id="surprise-cap">Illustrative values. The query is the LEFT JOIN from the start.</figcaption>
+</figure>
+<div class="copy-rest">
+<button type="button" class="switch" id="second-payment" role="switch" aria-checked="false"><span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span><span class="switch-text">Add a second payment for order 7</span></button>
+<p class="status" id="surprise-status" aria-live="polite">One payment per order. The total is 120, the same as the orders.</p>
+<div class="next-row"><button type="button" class="btn primary" data-go="law">Next: write the rule down<svg aria-hidden="true" focusable="false"><use href="#arrow-right"/></svg></button></div>
+</div>
+</div></div>
+</section>
+
+<section class="slide" id="law" aria-labelledby="law-title" aria-roledescription="slide">
+<svg class="terrain" viewBox="0 0 1600 1000" preserveAspectRatio="xMinYMid slice" aria-hidden="true" focusable="false"><use href="#hill-a" x="-280" y="-230" width="760" height="760"/><use href="#hill-b" x="180" y="720" width="600" height="400"/></svg>
+<div class="slide-body"><div class="slide-grid">
+<div class="copy-head">
+<p class="place"><svg aria-hidden="true" focusable="false"><use href="#pin"/></svg>The law</p>
+<h2 id="law-title" tabindex="-1">So write the rule down. We call it a law.</h2>
+<p class="lede">A law is a rule that the query result must always follow. You write it in a <code>-- @law</code> comment above the query.</p>
+</div>
+<figure class="picture" aria-labelledby="law-cap">
+<svg class="shore shore-top" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-bottom" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-side" aria-hidden="true" focusable="false"><use href="#shore-side"/></svg>
+<div class="plate plate-law" id="plate-law">
+<svg class="route-overlay" aria-hidden="true" focusable="false"><path data-from="law-flag" data-to="law-callout" data-from-at="bottom" data-to-at="left" data-reach="40"/></svg>
+<div class="card sheet" id="law-sheet"><div class="card-title">order_revenue.sql<span class="meta">your query file</span></div>
+<pre><code><span class="law-line"><span id="law-typed">-- @law preserves_sum(orders.amount -&gt; total_amount)</span><span class="caret" aria-hidden="true"></span></span>SELECT o.order_id,
+       o.amount AS total_amount
+FROM orders o
+LEFT JOIN payments p
+  ON o.order_id = p.order_id</code></pre>
+<svg class="flag" id="law-flag" aria-hidden="true" focusable="false"><use href="#flag"/></svg>
+</div>
+<div class="card callout" id="law-callout" aria-live="polite">
+<p class="callout-title" id="law-name">preserves_sum</p>
+<p class="callout-row"><span class="callout-key">In plain words</span><span id="law-plain">The query keeps the total of a column. Nothing is lost or counted twice.</span></p>
+<p class="callout-row"><span class="callout-key">For this query</span><span id="law-here">The total of amount must not change.</span></p>
+</div>
+</div>
+<figcaption id="law-cap">The law is a SQL comment, so the query still runs as before.</figcaption>
+</figure>
+<div class="copy-rest">
+<p class="chips-label" id="law-pick-label">Pick a law:</p>
+<div class="chips" role="group" aria-labelledby="law-pick-label">
+<button type="button" class="chip" id="law-pick-preserves_sum" data-law="preserves_sum" aria-pressed="true">preserves_sum</button>
+<button type="button" class="chip" id="law-pick-unique" data-law="unique" aria-pressed="false">unique</button>
+<button type="button" class="chip" id="law-pick-not_null" data-law="not_null" aria-pressed="false">not_null</button>
+</div>
+<div class="next-row"><button type="button" class="btn primary" data-go="search">Next: check the law<svg aria-hidden="true" focusable="false"><use href="#arrow-right"/></svg></button></div>
+</div>
+</div></div>
+</section>
+
+<section class="slide" id="search" aria-labelledby="search-title" aria-roledescription="slide">
+<svg class="terrain" viewBox="0 0 1600 1000" preserveAspectRatio="xMinYMid slice" aria-hidden="true" focusable="false"><use href="#hill-b" x="-90" y="580" width="720" height="480"/><use href="#hill-a" x="400" y="-240" width="500" height="500"/></svg>
+<div class="slide-body"><div class="slide-grid">
+<div class="copy-head">
+<p class="place"><svg aria-hidden="true" focusable="false"><use href="#pin"/></svg>The search</p>
+<h2 id="search-title" tabindex="-1">sqlws tries every database up to N rows per table.</h2>
+<p class="lede">N is the bound: the most rows per table that sqlws tries. Bound 2 means 0, 1 or 2 rows in each table, so empty tables count too. The default bound is 3.</p>
+</div>
+<figure class="picture" aria-labelledby="search-cap">
+<svg class="shore shore-top" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-bottom" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-side" aria-hidden="true" focusable="false"><use href="#shore-side"/></svg>
+<div class="plate plate-search" id="plate-search">
+<div class="search-head">
+<p class="search-what"><b>Query:</b> the LEFT JOIN<br><b>Law:</b> <code>preserves_sum(orders.amount -&gt; total_amount)</code></p>
+<div class="scale" aria-hidden="true">
+<div class="scale-bar" id="search-scale"><span></span><span></span><span></span></div>
+<span class="scale-tick" style="left:0">0</span><span class="scale-tick" style="left:33.33%">1</span><span class="scale-tick" style="left:66.66%">2</span><span class="scale-tick" style="left:100%">3</span>
+<span class="scale-name">rows per table</span>
+</div>
+</div>
+<p class="dot-key">One dot is one small database the search checked.</p>
+<ol class="bands">
+<li class="band" id="band-1"><p class="band-label"><b>Bound 1</b><span>up to 1 row per table</span></p><div class="field" id="field-1"><div class="field-fill"></div><div class="field-partial"></div><span class="field-hit" hidden><svg aria-hidden="true" focusable="false"><use href="#x-mark"/></svg></span></div><p class="band-count" id="band-count-1">Not searched yet.</p></li>
+<li class="band" id="band-2"><p class="band-label"><b>Bound 2</b><span>up to 2 rows per table</span></p><div class="field" id="field-2"><div class="field-fill"></div><div class="field-partial"></div><span class="field-hit" hidden><svg aria-hidden="true" focusable="false"><use href="#x-mark"/></svg></span></div><p class="band-count" id="band-count-2">Not searched yet.</p></li>
+<li class="band" id="band-3"><p class="band-label"><b>Bound 3</b><span>up to 3 rows per table</span></p><div class="field" id="field-3"><div class="field-fill"></div><div class="field-partial"></div><span class="field-hit" hidden><svg aria-hidden="true" focusable="false"><use href="#x-mark"/></svg></span></div><p class="band-count" id="band-count-3">Not searched yet.</p></li>
+</ol>
+</div>
+<figcaption id="search-cap"></figcaption>
+</figure>
+<div class="copy-rest">
+<div class="actions"><button type="button" class="btn ink" id="run-search">Run the search</button></div>
+<p class="status" id="search-status" aria-live="polite">Press the button to watch a small version of the search.</p>
+<div class="next-row"><button type="button" class="btn primary" data-go="break">Next: see what broke<svg aria-hidden="true" focusable="false"><use href="#arrow-right"/></svg></button></div>
+</div>
+</div></div>
+</section>
+
+<section class="slide" id="break" aria-labelledby="break-title" aria-roledescription="slide">
+<svg class="terrain" viewBox="0 0 1600 1000" preserveAspectRatio="xMinYMid slice" aria-hidden="true" focusable="false"><use href="#hill-a" x="40" y="620" width="620" height="620"/><use href="#hill-b" x="-220" y="20" width="540" height="350"/></svg>
+<div class="slide-body"><div class="slide-grid">
+<div class="copy-head">
+<p class="place"><svg aria-hidden="true" focusable="false"><use href="#pin"/></svg>The break</p>
+<h2 id="break-title" tabindex="-1">It shows you the one that breaks.</h2>
+<p class="lede">A counterexample is a small database that breaks the law. Here, one order has two payments, so the join repeats the order row.</p>
+</div>
+<figure class="picture" aria-labelledby="break-cap">
+<svg class="shore shore-top" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-bottom" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-side" aria-hidden="true" focusable="false"><use href="#shore-side"/></svg>
+<div class="plate plate-flow plate-break" id="plate-break">
+<svg class="route-overlay" aria-hidden="true" focusable="false"><path data-from="b-orders" data-to="b-join"/><path data-from="b-payments" data-to="b-join"/><path data-from="b-join" data-to="b-output"/></svg>
+<div class="flow-in">
+<div class="card" id="b-orders"><div class="card-title">orders<span class="meta" id="b-orders-meta"></span></div><table class="data" id="b-orders-table"></table></div>
+<div class="card" id="b-payments"><div class="card-title">payments<span class="meta" id="b-payments-meta"></span></div><table class="data" id="b-payments-table"></table></div>
+</div>
+<div class="junction" id="b-join">LEFT JOIN<small>your query</small></div>
+<div class="flow-out">
+<div class="card" id="b-output"><div class="card-title">Query output<span class="meta" id="b-output-meta"></span></div><table class="data" id="b-output-table"></table></div>
+<p class="x-legend"><svg aria-hidden="true" focusable="false"><use href="#x-mark"/></svg>The same order row, counted twice.</p>
+</div>
+<div class="violation" id="b-violation"><svg aria-hidden="true" focusable="false"><use href="#warn"/></svg><p><b>The law breaks.</b> <span id="b-violation-plain"></span><code id="b-violation-text"></code></p></div>
+</div>
+<figcaption id="break-cap"></figcaption>
+</figure>
+<div class="copy-rest">
+<details class="real" id="real-output">
+<summary>Real CLI output</summary>
+<p class="real-note">This is the README run of <code>sqlws check</code> on the same query. sqlws found a database with one more order, and the same bug.</p>
+<div class="real-scroll" tabindex="0" role="region" aria-label="Real CLI output"><pre id="real-output-text"></pre></div>
+</details>
+<div class="next-row"><button type="button" class="btn primary" data-go="proof">Next: or get a proof<svg aria-hidden="true" focusable="false"><use href="#arrow-right"/></svg></button></div>
+</div>
+</div></div>
+</section>
+
+<section class="slide" id="proof" aria-labelledby="proof-title" aria-roledescription="slide">
+<svg class="terrain" viewBox="0 0 1600 1000" preserveAspectRatio="xMinYMid slice" aria-hidden="true" focusable="false"><use href="#hill-b" x="260" y="560" width="680" height="440"/><use href="#hill-a" x="-250" y="-150" width="620" height="620"/></svg>
+<div class="slide-body"><div class="slide-grid">
+<div class="copy-head">
+<p class="place"><svg aria-hidden="true" focusable="false"><use href="#pin"/></svg>The proof</p>
+<h2 id="proof-title" tabindex="-1">Or proves there is none.</h2>
+<p class="lede">An axiom is a rule your database already enforces, like a unique key. Add it to <code>schema.toml</code>, and sqlws only tries databases that follow it.</p>
+</div>
+<figure class="picture" aria-labelledby="proof-cap">
+<svg class="shore shore-top" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-bottom" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-side" aria-hidden="true" focusable="false"><use href="#shore-side"/></svg>
+<div class="plate plate-proof" id="plate-proof">
+<div class="card toml-card"><div class="card-title">schema.toml<span class="meta">end of file</span></div>
+<pre class="toml"><code><span class="toml-old">…
+[[axioms]]
+kind = "unique"
+table = "payments"
+columns = ["payment_id"]</span><span class="toml-new is-off" id="proof-axiom"><span class="toml-tag" id="proof-axiom-tag">Not added</span><span id="proof-axiom-text"></span></span></code></pre>
+</div>
+<div class="stamp-wrap"><div class="stamp" id="proof-stamp" role="img" aria-label="FAIL: counterexample at bound 2"><span class="stamp-word" id="proof-stamp-word" aria-hidden="true">FAIL</span><span class="stamp-line" id="proof-stamp-line" aria-hidden="true">Counterexample at bound 2</span></div></div>
+<div class="mini-bands"><p class="mini-title">Databases checked</p>
+<ol class="mini-list">
+<li class="mini" id="mini-1"><b>Bound 1</b><span class="mini-track"><span class="mini-fill"></span></span><span class="mini-count"></span></li>
+<li class="mini" id="mini-2"><b>Bound 2</b><span class="mini-track"><span class="mini-fill"></span></span><span class="mini-count"></span></li>
+<li class="mini" id="mini-3"><b>Bound 3</b><span class="mini-track"><span class="mini-fill"></span></span><span class="mini-count"></span></li>
+</ol></div>
+</div>
+<figcaption id="proof-cap"></figcaption>
+</figure>
+<div class="copy-rest">
+<button type="button" class="switch" id="axiom-switch" role="switch" aria-checked="false"><span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span><span class="switch-text" id="axiom-switch-text">Each order has at most one payment</span></button>
+<p class="status" id="proof-status" aria-live="polite"></p>
+<p class="small">A pass does not cover tables with more than 3 rows. Raise the bound with <code>--bound</code> to look further.</p>
+<p class="small">Only add an axiom your database really enforces. If an order can have two payments, the join is the bug.</p>
+<div class="next-row"><button type="button" class="btn primary" data-go="get-started">Next: try it yourself<svg aria-hidden="true" focusable="false"><use href="#arrow-right"/></svg></button></div>
+</div>
+</div></div>
+</section>
+
+<section class="slide" id="get-started" aria-labelledby="get-started-title" aria-roledescription="slide">
+<svg class="terrain" viewBox="0 0 1600 1000" preserveAspectRatio="xMinYMid slice" aria-hidden="true" focusable="false"><use href="#hill-a" x="-220" y="500" width="760" height="760"/><use href="#hill-b" x="340" y="-150" width="520" height="360"/></svg>
+<div class="slide-body"><div class="slide-grid">
+<div class="copy-head">
+<p class="place"><svg aria-hidden="true" focusable="false"><use href="#pin"/></svg>Get started</p>
+<h2 id="get-started-title" tabindex="-1">Try it on your queries.</h2>
+<p class="lede">sqlws runs on your own machine. It needs Rust 1.93 or newer.</p>
+</div>
+<figure class="picture" aria-labelledby="laws-cap">
+<svg class="shore shore-top" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-bottom" aria-hidden="true" focusable="false"><use href="#shore-top"/></svg>
+<svg class="shore shore-side" aria-hidden="true" focusable="false"><use href="#shore-side"/></svg>
+<div class="plate">
+<div class="legend"><p class="legend-title">Laws you can write</p><ol class="law-route" id="law-route"></ol></div>
+</div>
+<figcaption id="laws-cap">Put each law on its own <code>-- @law</code> line above your query.</figcaption>
+</figure>
+<div class="copy-rest">
+<div class="steps">
+<div class="step"><span class="step-name">Install</span><div class="code-box"><div class="code-scroll" tabindex="0" role="region" aria-label="Install command"><pre id="code-install"></pre></div><button type="button" class="copy-btn" id="copy-install" data-copy="code-install">Copy</button></div></div>
+<div class="step"><span class="step-name">Describe your tables in <code>schema.toml</code></span><div class="code-box"><div class="code-scroll" tabindex="0" role="region" aria-label="schema.toml example"><pre id="code-schema"></pre></div><button type="button" class="copy-btn" id="copy-schema" data-copy="code-schema">Copy</button></div></div>
+<div class="step"><span class="step-name">Add a <code>-- @law</code> line to your query, then run</span><div class="code-box"><div class="code-scroll" tabindex="0" role="region" aria-label="Run command"><pre id="code-run"></pre></div><button type="button" class="copy-btn" id="copy-run" data-copy="code-run">Copy</button></div></div>
+</div>
+<div class="actions">
+<a class="btn primary" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub<svg aria-hidden="true" focusable="false"><use href="#arrow-out"/></svg></a>
+<a class="btn" href="../articles/index.html">Articles</a>
+</div>
+</div>
+</div></div>
+</section>
+
+</main>
+
+<script src="../shared/examples.js"></script>
+<script src="../shared/toy.js"></script>
+<script>
+{
+  const EX = window.SQLWS_EXAMPLES;
+  const TOY = window.SQLWS_TOY;
+  const deck = document.getElementById("deck");
+  const slides = Array.from(deck.querySelectorAll(".slide"));
+  const stopButtons = Array.from(document.querySelectorAll(".stop"));
+  const prevButton = document.getElementById("prev-slide");
+  const nextButton = document.getElementById("next-slide");
+  const hereLabel = document.getElementById("bar-here");
+  const routeClip = document.getElementById("route-clip-rect");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const moves = () => !reducedMotion.matches;
+  const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, moves() ? ms : 0); });
+
+  let current = -1;
+  let pendingTarget = null;
+  let pendingTimer = 0;
+
+  const indexOfId = (id) => slides.findIndex((slide) => slide.id === id);
+  const slideFromHash = () => indexOfId(location.hash.slice(1));
+
+  const writeHash = (id) => {
+    if (location.hash === `#${id}`) return;
+    try {
+      history.replaceState(null, "", `#${id}`);
+    } catch (error) {
+      void error;
+    }
+  };
+
+  const setCurrent = (index) => {
+    if (index === current || index < 0) return;
+    current = index;
+    stopButtons.forEach((button, i) => {
+      button.classList.toggle("is-past", i < index);
+      if (i === index) button.setAttribute("aria-current", "step");
+      else button.removeAttribute("aria-current");
+    });
+    const reach = 50 + index * 100;
+    routeClip.setAttribute("width", String(reach));
+    routeClip.style.width = `${reach}px`;
+    hereLabel.textContent = stopButtons[index].dataset.name;
+    prevButton.setAttribute("aria-disabled", String(index === 0));
+    nextButton.setAttribute("aria-disabled", String(index === slides.length - 1));
+    writeHash(slides[index].id);
+  };
+
+  const goTo = (index, options = {}) => {
+    const target = Math.max(0, Math.min(slides.length - 1, index));
+    const slide = slides[target];
+    pendingTarget = target;
+    clearTimeout(pendingTimer);
+    pendingTimer = setTimeout(() => { pendingTarget = null; }, 1400);
+    const behavior = options.instant || !moves() ? "auto" : "smooth";
+    deck.scrollTo({ left: slide.offsetLeft, behavior });
+    setCurrent(target);
+    if (options.focus) slide.querySelector("h1, h2")?.focus({ preventScroll: true });
+  };
+
+  const navigate = (index) => {
+    if (index < 0 || index >= slides.length) return;
+    const fromInsideSlide = slides.some((slide) => slide.contains(document.activeElement));
+    goTo(index, { focus: fromInsideSlide });
+  };
+
+  const syncFromScroll = () => {
+    const width = deck.clientWidth || 1;
+    setCurrent(Math.max(0, Math.min(slides.length - 1, Math.round(deck.scrollLeft / width))));
+  };
+
+  const slideObserver = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (!entry.isIntersecting || entry.intersectionRatio < 0.6) return;
+      const index = slides.indexOf(entry.target);
+      if (pendingTarget !== null && index !== pendingTarget) return;
+      if (index === pendingTarget) pendingTarget = null;
+      setCurrent(index);
+    });
+  }, { root: deck, threshold: [0.6, 0.98] });
+
+  deck.addEventListener("scrollend", () => {
+    pendingTarget = null;
+    syncFromScroll();
+  });
+
+  prevButton.addEventListener("click", () => navigate(current - 1));
+  nextButton.addEventListener("click", () => navigate(current + 1));
+  stopButtons.forEach((button) => {
+    button.addEventListener("click", () => navigate(indexOfId(button.dataset.slide)));
+  });
+  document.querySelectorAll("[data-go]").forEach((button) => {
+    button.addEventListener("click", () => navigate(indexOfId(button.dataset.go)));
+  });
+
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest?.('a[href^="#"]');
+    if (!link) return;
+    const index = indexOfId(link.getAttribute("href").slice(1));
+    if (index < 0) return;
+    event.preventDefault();
+    navigate(index);
+  });
+
+  window.addEventListener("hashchange", () => {
+    const index = slideFromHash();
+    if (index >= 0 && index !== current) goTo(index);
+  });
+
+  const scrollableCode = (element) => {
+    const box = element?.closest?.(".code-scroll, .real-scroll");
+    return box && box.scrollWidth > box.clientWidth + 1 ? box : null;
+  };
+
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const step = event.key === "ArrowRight" ? 1 : -1;
+    const box = scrollableCode(document.activeElement);
+    if (box) {
+      event.preventDefault();
+      box.scrollBy({ left: step * 48 });
+      return;
+    }
+    const target = current + step;
+    if (target < 0 || target >= slides.length) return;
+    event.preventDefault();
+    navigate(target);
+  });
+
+  window.addEventListener("resize", () => {
+    if (current < 0) return;
+    deck.scrollTo({ left: slides[current].offsetLeft, behavior: "auto" });
+  });
+
+  const SIDES = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
+  const edgePoint = (rect, origin, side) => ({
+    x: rect.left - origin.left + (rect.width * (1 + SIDES[side][0])) / 2,
+    y: rect.top - origin.top + (rect.height * (1 + SIDES[side][1])) / 2,
+    n: SIDES[side],
+  });
+  const pickSides = (a, b) => {
+    const dx = b.left + b.width / 2 - (a.left + a.width / 2);
+    const dy = b.top + b.height / 2 - (a.top + a.height / 2);
+    if (Math.abs(dx) * 0.8 > Math.abs(dy)) return dx > 0 ? ["right", "left"] : ["left", "right"];
+    return dy > 0 ? ["bottom", "top"] : ["top", "bottom"];
+  };
+  const fixed = (value) => value.toFixed(1);
+
+  const drawPlateRoutes = (plate) => {
+    const svg = plate.querySelector(".route-overlay");
+    if (!svg) return;
+    const origin = plate.getBoundingClientRect();
+    svg.setAttribute("viewBox", `0 0 ${fixed(Math.max(1, origin.width))} ${fixed(Math.max(1, origin.height))}`);
+    svg.querySelectorAll("path[data-from]").forEach((path) => {
+      const from = document.getElementById(path.dataset.from);
+      const to = document.getElementById(path.dataset.to);
+      if (!from || !to) return;
+      const a = from.getBoundingClientRect();
+      const b = to.getBoundingClientRect();
+      const [sideA, sideB] = pickSides(a, b);
+      const p = edgePoint(a, origin, path.dataset.fromAt || sideA);
+      const q = edgePoint(b, origin, path.dataset.toAt || sideB);
+      const reach = Number(path.dataset.reach) || Math.max(22, Math.min(120, Math.hypot(q.x - p.x, q.y - p.y) * 0.45));
+      path.setAttribute("d", `M${fixed(p.x)} ${fixed(p.y)}C${fixed(p.x + p.n[0] * reach)} ${fixed(p.y + p.n[1] * reach)} ${fixed(q.x + q.n[0] * reach)} ${fixed(q.y + q.n[1] * reach)} ${fixed(q.x)} ${fixed(q.y)}`);
+    });
+  };
+
+  const plates = Array.from(document.querySelectorAll(".plate"));
+  const drawAllRoutes = () => plates.forEach(drawPlateRoutes);
+  const plateResizeObserver = new ResizeObserver((entries) => {
+    const touched = new Set(entries.map((entry) => entry.target.closest(".plate")).filter(Boolean));
+    touched.forEach(drawPlateRoutes);
+  });
+  plates.forEach((plate) => {
+    plateResizeObserver.observe(plate);
+    plate.querySelectorAll(".card, .junction, .islet, .ground, .finish, .flag").forEach((element) => plateResizeObserver.observe(element));
+  });
+
+  const sumOf = (rows, key) => rows.reduce((total, row) => total + (row[key] ?? 0), 0);
+  const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const rowWord = (n) => counted(n, "row", "rows");
+
+  const surpriseSwitch = document.getElementById("second-payment");
+  const extraPayment = document.getElementById("s-extra-payment");
+  const extraOutput = document.getElementById("s-extra-output");
+  const totalBox = document.getElementById("s-total");
+  const totalValue = document.getElementById("s-total-value");
+  const surpriseStatus = document.getElementById("surprise-status");
+  const paymentsMeta = document.getElementById("s-payments-meta");
+  const outputMeta = document.getElementById("s-output-meta");
+  let surpriseToken = 0;
+  let shownTotal = 120;
+
+  const countTo = (element, from, to, ms, token, tokenNow) => new Promise((resolve) => {
+    if (!moves()) {
+      element.textContent = String(to);
+      resolve();
+      return;
+    }
+    const start = performance.now();
+    const tick = (now) => {
+      if (token !== tokenNow()) {
+        resolve();
+        return;
+      }
+      const t = Math.min(1, (now - start) / ms);
+      const eased = 1 - (1 - t) ** 3;
+      element.textContent = String(Math.round(from + (to - from) * eased));
+      if (t < 1) requestAnimationFrame(tick);
+      else resolve();
+    };
+    requestAnimationFrame(tick);
+  });
+
+  surpriseSwitch.addEventListener("click", async () => {
+    const on = surpriseSwitch.getAttribute("aria-checked") !== "true";
+    surpriseSwitch.setAttribute("aria-checked", String(on));
+    const token = ++surpriseToken;
+    const tokenNow = () => surpriseToken;
+    if (!on) {
+      extraOutput.hidden = true;
+      extraPayment.hidden = true;
+      paymentsMeta.textContent = rowWord(1);
+      outputMeta.textContent = rowWord(1);
+      totalBox.classList.remove("is-wrong");
+      surpriseStatus.textContent = "One payment per order. The total is 120, the same as the orders.";
+      await countTo(totalValue, shownTotal, 120, 400, token, tokenNow);
+      if (token === surpriseToken) shownTotal = 120;
+      return;
+    }
+    extraPayment.hidden = false;
+    paymentsMeta.textContent = rowWord(2);
+    await wait(420);
+    if (token !== surpriseToken) return;
+    extraOutput.hidden = false;
+    outputMeta.textContent = rowWord(2);
+    await wait(320);
+    if (token !== surpriseToken) return;
+    totalBox.classList.add("is-wrong");
+    surpriseStatus.textContent = "Order 7 now shows up twice in the output. The total doubles to 240, but the orders still add up to 120.";
+    await countTo(totalValue, shownTotal, 240, 700, token, tokenNow);
+    if (token === surpriseToken) shownTotal = 240;
+  });
+
+  const lawTyped = document.getElementById("law-typed");
+  const lawName = document.getElementById("law-name");
+  const lawPlain = document.getElementById("law-plain");
+  const lawHere = document.getElementById("law-here");
+  const lawChips = Array.from(document.querySelectorAll("[data-law]"));
+  let typeTimer = 0;
+
+  const showLaw = (id, animate) => {
+    const info = EX.LAWS.find((law) => law.name === id);
+    const toyLaw = TOY.LAWS[id];
+    if (!info || !toyLaw) return;
+    lawChips.forEach((chip) => chip.setAttribute("aria-pressed", String(chip.dataset.law === id)));
+    lawName.textContent = info.example;
+    lawPlain.textContent = info.plain;
+    lawHere.textContent = `${toyLaw.plain}.`;
+    const line = `-- @law ${info.example}`;
+    clearInterval(typeTimer);
+    if (!animate || !moves()) {
+      lawTyped.textContent = line;
+      return;
+    }
+    let length = "-- @law ".length;
+    lawTyped.textContent = line.slice(0, length);
+    typeTimer = setInterval(() => {
+      length += 1;
+      lawTyped.textContent = line.slice(0, length);
+      if (length >= line.length) clearInterval(typeTimer);
+    }, 26);
+  };
+
+  lawChips.forEach((chip) => chip.addEventListener("click", () => showLaw(chip.dataset.law, true)));
+  showLaw("preserves_sum", false);
+
+  const failRun = TOY.search({ query: "left_join", law: "preserves_sum", bound: 3 });
+  const passRun = TOY.search({ query: "left_join", law: "preserves_sum", axioms: ["unique_payment_order"], bound: 3 });
+  const traceAt = (run, k) => run.trace.find((step) => step.k === k);
+
+  document.getElementById("search-cap").textContent = `How this page searches: ${TOY.NOTE}`;
+  document.getElementById("proof-cap").textContent = `The counts come from this page's small search. ${TOY.NOTE}`;
+
+  const scaleSegments = Array.from(document.querySelectorAll("#search-scale span"));
+  const setScale = (k) => scaleSegments.forEach((segment, i) => segment.classList.toggle("is-on", i < k));
+  const cellSize = () => (window.innerWidth < 420 ? 12 : 14);
+
+  const searchFields = [1, 2, 3].map((k) => {
+    const band = document.getElementById(`band-${k}`);
+    const field = document.getElementById(`field-${k}`);
+    const step = traceAt(failRun, k);
+    return {
+      k,
+      band,
+      el: field,
+      fill: field.querySelector(".field-fill"),
+      partial: field.querySelector(".field-partial"),
+      hit: field.querySelector(".field-hit"),
+      countEl: document.getElementById(`band-count-${k}`),
+      total: step ? step.tried : 0,
+      count: 0,
+      hitAt: -1,
+    };
+  });
+
+  const paintField = (field) => {
+    const cell = cellSize();
+    field.el.style.setProperty("--cell", `${cell}px`);
+    const perRow = Math.max(1, Math.floor(field.el.clientWidth / cell));
+    const rows = Math.floor(field.count / perRow);
+    const rest = field.count % perRow;
+    const reserve = Math.max(2, Math.ceil(Math.max(field.total, field.count) / perRow));
+    field.el.style.height = `${reserve * cell}px`;
+    field.fill.style.height = `${rows * cell}px`;
+    field.partial.style.top = `${rows * cell}px`;
+    field.partial.style.width = `${rest * cell}px`;
+    field.hit.hidden = field.hitAt < 0;
+    if (field.hitAt < 0) return;
+    field.hit.style.left = `${(field.hitAt % perRow) * cell + cell / 2}px`;
+    field.hit.style.top = `${Math.floor(field.hitAt / perRow) * cell + cell / 2}px`;
+  };
+
+  searchFields.forEach(paintField);
+  window.addEventListener("resize", () => searchFields.forEach(paintField));
+
+  let searchToken = 0;
+  const fillField = (field, target, token) => new Promise((resolve) => {
+    const ms = Math.min(1300, 300 + target * 9);
+    if (!moves()) {
+      field.count = target;
+      paintField(field);
+      resolve();
+      return;
+    }
+    const start = performance.now();
+    const tick = (now) => {
+      if (token !== searchToken) {
+        resolve();
+        return;
+      }
+      const t = Math.min(1, (now - start) / ms);
+      field.count = Math.round(target * t);
+      paintField(field);
+      if (t < 1) requestAnimationFrame(tick);
+      else resolve();
+    };
+    requestAnimationFrame(tick);
+  });
+
+  const runSearchButton = document.getElementById("run-search");
+  const searchStatus = document.getElementById("search-status");
+
+  const runSearch = async () => {
+    const token = ++searchToken;
+    runSearchButton.textContent = "Searching…";
+    searchStatus.textContent = "Searching. Bound 1 first, then 2, then 3.";
+    searchFields.forEach((field) => {
+      field.count = 0;
+      field.hitAt = -1;
+      field.band.classList.remove("is-active", "is-found", "is-unreached");
+      field.countEl.textContent = "Waiting.";
+      paintField(field);
+    });
+    setScale(0);
+    for (const field of searchFields) {
+      const step = traceAt(failRun, field.k);
+      if (!step) {
+        field.band.classList.add("is-unreached");
+        field.countEl.textContent = "Not reached. The search stops at the first bound that breaks the law.";
+        continue;
+      }
+      setScale(field.k);
+      field.band.classList.add("is-active");
+      field.countEl.textContent = "Checking…";
+      await fillField(field, step.tried, token);
+      if (token !== searchToken) return;
+      field.band.classList.remove("is-active");
+      if (step.found) {
+        field.hitAt = step.tried - 1;
+        paintField(field);
+        field.band.classList.add("is-found");
+        field.countEl.textContent = `${step.tried} checked. The last one breaks the law.`;
+      } else {
+        field.countEl.textContent = `${step.tried} checked. None breaks the law.`;
+      }
+      await wait(250);
+      if (token !== searchToken) return;
+    }
+    runSearchButton.textContent = "Run it again";
+    if (failRun.verdict !== "fail") return;
+    searchStatus.textContent = `Found one at bound ${failRun.bound}: ${counted(failRun.db.orders.length, "order", "orders")} and ${counted(failRun.db.payments.length, "payment", "payments")}. The next stop shows it.`;
+  };
+  runSearchButton.addEventListener("click", runSearch);
+
+  const renderTable = (table, columns, rows, markRow) => {
+    const head = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    columns.forEach((name) => {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = name;
+      headRow.append(th);
+    });
+    head.append(headRow);
+    const body = document.createElement("tbody");
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      columns.forEach((name) => {
+        const td = document.createElement("td");
+        td.textContent = TOY.format(row[name]);
+        tr.append(td);
+      });
+      if (markRow) markRow(tr, row);
+      body.append(tr);
+    });
+    table.replaceChildren(head, body);
+  };
+
+  const xTemplate = document.querySelector(".x-legend svg");
+  const makeX = () => {
+    const svg = xTemplate.cloneNode(true);
+    svg.setAttribute("class", "x");
+    return svg;
+  };
+
+  const renderBreak = () => {
+    if (failRun.verdict !== "fail") return;
+    const outputColumns = TOY.QUERIES.left_join.columns;
+    const seen = new Set();
+    const repeatedOrders = new Set();
+    const marks = failRun.output.map((row) => {
+      const key = outputColumns.map((name) => TOY.format(row[name])).join("|");
+      const repeat = seen.has(key);
+      seen.add(key);
+      if (repeat) repeatedOrders.add(row.order_id);
+      return repeat;
+    });
+    let rowIndex = 0;
+    renderTable(document.getElementById("b-output-table"), outputColumns, failRun.output, (tr) => {
+      if (marks[rowIndex]) {
+        tr.classList.add("is-dup");
+        const last = tr.lastElementChild;
+        last.classList.add("has-x");
+        last.append(makeX());
+      }
+      rowIndex += 1;
+    });
+    renderTable(document.getElementById("b-orders-table"), TOY.TABLES.orders.columns, failRun.db.orders);
+    renderTable(document.getElementById("b-payments-table"), TOY.TABLES.payments.columns, failRun.db.payments, (tr, row) => {
+      if (repeatedOrders.has(row.order_id)) tr.classList.add("is-cause");
+    });
+    document.getElementById("b-orders-meta").textContent = rowWord(failRun.db.orders.length);
+    document.getElementById("b-payments-meta").textContent = rowWord(failRun.db.payments.length);
+    document.getElementById("b-output-meta").textContent = rowWord(failRun.output.length);
+    const outputSum = sumOf(failRun.output, "total_amount");
+    const inputSum = sumOf(failRun.db.orders, "amount");
+    document.getElementById("b-violation-plain").textContent = `The output adds up to ${outputSum}, but the orders add up to ${inputSum}.`;
+    document.getElementById("b-violation-text").textContent = `Violation: ${failRun.violation}`;
+    document.getElementById("break-cap").textContent = `Found by this page's small search on the last stop, at bound ${failRun.bound}. It uses only the values -1, 0 and 1. sqlws itself asks the Z3 solver.`;
+  };
+  renderBreak();
+  document.getElementById("real-output-text").textContent = EX.EXAMPLES[0].output;
+
+  const axiom = TOY.AXIOMS.unique_payment_order;
+  const axiomSwitch = document.getElementById("axiom-switch");
+  const axiomBlock = document.getElementById("proof-axiom");
+  const axiomTag = document.getElementById("proof-axiom-tag");
+  const proofStamp = document.getElementById("proof-stamp");
+  const stampWord = document.getElementById("proof-stamp-word");
+  const stampLine = document.getElementById("proof-stamp-line");
+  const proofStatus = document.getElementById("proof-status");
+  document.getElementById("axiom-switch-text").textContent = axiom.plain;
+  document.getElementById("proof-axiom-text").textContent = axiom.toml;
+
+  const miniRows = [1, 2, 3].map((k) => {
+    const row = document.getElementById(`mini-${k}`);
+    return { k, row, fill: row.querySelector(".mini-fill"), count: row.querySelector(".mini-count") };
+  });
+  const maxTried = Math.max(1, ...passRun.trace.map((step) => step.tried), ...failRun.trace.map((step) => step.tried));
+
+  const setMini = (mini, run) => {
+    const step = traceAt(run, mini.k);
+    mini.row.classList.toggle("is-found", Boolean(step?.found));
+    if (!step) {
+      mini.fill.style.width = "0%";
+      mini.count.textContent = "not reached";
+      return;
+    }
+    mini.fill.style.width = `${Math.max(1.5, (step.tried / maxTried) * 100)}%`;
+    mini.count.textContent = step.found ? `breaks at ${step.tried}` : `${step.tried} checked`;
+  };
+
+  const stampFor = (run) => {
+    if (run.verdict === "pass") {
+      return { word: "PASS", line: `Proven up to ${run.bound} rows per table`, className: "is-pass" };
+    }
+    return { word: "FAIL", line: `Counterexample at bound ${run.bound}`, className: "is-fail" };
+  };
+
+  const setStamp = (state, landing) => {
+    proofStamp.classList.remove("is-pass", "is-fail", "is-running", "is-landing");
+    proofStamp.classList.add(state.className);
+    stampWord.textContent = state.word;
+    stampLine.textContent = state.line;
+    proofStamp.setAttribute("aria-label", `${state.word}: ${state.line}`);
+    if (!landing || !moves()) return;
+    void proofStamp.offsetWidth;
+    proofStamp.classList.add("is-landing");
+  };
+
+  const proofText = (run) => {
+    if (run.verdict === "pass") return `Proven up to ${run.bound} rows per table. No database that follows the axiom breaks the law.`;
+    return `Without the axiom, a database with two payments for one order breaks the law at bound ${run.bound}.`;
+  };
+
+  const settleProof = (run) => {
+    miniRows.forEach((mini) => setMini(mini, run));
+    setStamp(stampFor(run), false);
+    proofStatus.textContent = proofText(run);
+  };
+  settleProof(failRun);
+
+  let proofToken = 0;
+  axiomSwitch.addEventListener("click", async () => {
+    const on = axiomSwitch.getAttribute("aria-checked") !== "true";
+    axiomSwitch.setAttribute("aria-checked", String(on));
+    axiomBlock.classList.toggle("is-on", on);
+    axiomBlock.classList.toggle("is-off", !on);
+    axiomTag.textContent = on ? "Added" : "Not added";
+    const run = on ? passRun : failRun;
+    const token = ++proofToken;
+    setStamp({ word: "Checking", line: "Re-running the search", className: "is-running" }, false);
+    proofStatus.textContent = on ? "Re-running with the axiom…" : "Re-running without the axiom…";
+    miniRows.forEach((mini) => {
+      mini.fill.style.width = "0%";
+      mini.count.textContent = "";
+      mini.row.classList.remove("is-found");
+    });
+    for (const mini of miniRows) {
+      await wait(160);
+      if (token !== proofToken) return;
+      setMini(mini, run);
+      await wait(420);
+      if (token !== proofToken) return;
+    }
+    setStamp(stampFor(run), true);
+    proofStatus.textContent = proofText(run);
+  });
+
+  document.getElementById("code-install").textContent = EX.INSTALL;
+  document.getElementById("code-schema").textContent = TOY.SCHEMA_TOML.split("\n\n")[0];
+  document.getElementById("code-run").textContent = EX.COMMAND;
+
+  const lawRoute = document.getElementById("law-route");
+  EX.LAWS.forEach((law) => {
+    const item = document.createElement("li");
+    item.className = "law-stop";
+    const dot = document.createElement("span");
+    dot.className = "law-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    const name = document.createElement("span");
+    name.className = "law-name";
+    name.textContent = law.name;
+    const plain = document.createElement("span");
+    plain.className = "law-plain";
+    plain.textContent = law.plain;
+    text.append(name, plain);
+    item.append(dot, text);
+    lawRoute.append(item);
+  });
+
+  document.querySelectorAll("[data-copy]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const source = document.getElementById(button.dataset.copy);
+      try {
+        await navigator.clipboard.writeText(source.textContent);
+        button.textContent = "Copied";
+        button.classList.add("is-done");
+      } catch (error) {
+        void error;
+        button.textContent = "Select it";
+      }
+      setTimeout(() => {
+        button.textContent = "Copy";
+        button.classList.remove("is-done");
+      }, 1600);
+    });
+  });
+
+  const setDeckHeight = () => document.documentElement.style.setProperty("--deck-h", `${deck.clientHeight}px`);
+  setDeckHeight();
+  window.addEventListener("resize", setDeckHeight);
+
+  const initial = slideFromHash();
+  goTo(initial >= 0 ? initial : 0, { instant: true });
+  slides.forEach((slide) => slideObserver.observe(slide));
+  drawAllRoutes();
+  window.addEventListener("load", drawAllRoutes);
+  document.fonts?.ready?.then(drawAllRoutes);
+}
+</script>
+<script src="../shared/switcher.js" data-group="landing" data-key="C"></script>
+</body>
+</html>

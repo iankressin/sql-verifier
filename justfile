@@ -73,3 +73,6 @@ laws-isolation:
     fi
 
 check: fmt-check lint docs test policy
+
+prototype-site port="8000":
+    python3 -m http.server {{port}} --directory site/prototype
