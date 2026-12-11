@@ -4,294 +4,320 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sqlws articles</title>
-<meta name="claude:search" content="The sqlws articles page, variant B. It opens on a calm index of plain-language articles about the SQL verifier, with search, tag filters, reading times and read marks. Choosing an article switches to a distraction-free reader with a slim sticky bar, a reading progress line, a contents popover, text size controls and a next-up link. White page, Caslon titles, deep teal links.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Libre+Caslon+Text:ital,wght@0,400;1,400&display=swap">
+<meta name="claude:search" content="The sqlws articles page, variant B, in the asof and blockjuice family style. A dark index with a giant condensed mono title, a lavender article count, a real counterexample instrument panel, search, tag chips and numbered entries with their section lists. Choosing an article opens a focused reader with a slim bar, a lavender progress line, a contents popover and text size controls.">
+<link rel="stylesheet" href="../shared/family.css">
 <style>
 *{box-sizing:border-box;min-width:0}
 :root{
-  color-scheme:light dark;
-  --bg:light-dark(#ffffff,#0d1416);
-  --ink:light-dark(#14161a,#e6ebee);
-  --muted:light-dark(#4f5862,#a7b3ba);
-  --teal:light-dark(#0b5d63,#5fb7bd);
-  --on-teal:light-dark(#ffffff,#0d1416);
-  --rule:light-dark(#d9dcdf,#26343a);
-  --rule-strong:light-dark(#b8bec4,#3b4c53);
-  --code-bg:light-dark(#f4f6f7,#131d21);
-  --field:light-dark(#edf3f3,#122024);
-  --hit:light-dark(#cfe6e7,#1f4246);
-  --tip-bg:light-dark(#e9f3f3,#112529);
-  --warn-bg:light-dark(#fbf4e4,#241f13);
-  --warn-ink:light-dark(#6a4800,#e8c97f);
-  --shadow:light-dark(rgba(16,32,38,.14),rgba(0,0,0,.5));
-  --font-title:"Libre Caslon Text","Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
-  --font-ui:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
-  --font-code:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
-  --gutter:clamp(16px,4vw,40px);
-  --edge:max(var(--gutter),calc((100vw - 1240px) / 2 + var(--gutter)));
-  --bar:60px;
+  --prose:#d8d7e0;
+  --warn-wash:rgba(245,192,122,.09);
+  --glass:rgba(19,19,23,.62);
+  --hit-strong:rgba(201,178,255,.24);
+  --edge:max(var(--pad),calc((100vw - 1240px) / 2));
   --scale:1;
 }
-:root[data-theme=light]{color-scheme:light}
-:root[data-theme=dark]{color-scheme:dark}
 @media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 [hidden]{display:none !important}
-body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.6 var(--font-ui);overflow-x:clip;padding-bottom:96px;-webkit-text-size-adjust:100%;text-rendering:optimizeLegibility}
-a{color:var(--teal);text-decoration-thickness:1px;text-underline-offset:3px}
-a:hover{text-decoration-thickness:2px}
-:focus-visible{outline:2px solid var(--teal);outline-offset:3px;border-radius:4px}
+body{padding-bottom:96px}
+a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:3px}
+a:hover{color:var(--accent-hover)}
 [tabindex="-1"]:focus{outline:none}
 button{font:inherit;color:inherit}
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
-.skip{position:absolute;left:16px;top:-80px;z-index:50;padding:12px 16px;background:var(--ink);color:var(--bg);border-radius:8px;font-weight:600;text-decoration:none}
-.skip:focus{top:12px}
+.skip{position:absolute;left:16px;top:-80px;z-index:60;padding:12px 16px;border-radius:4px;background:var(--accent);color:var(--on-accent);font:500 12.5px var(--mono);text-decoration:none}
+.skip:focus{top:8px}
 .wrap{padding-inline:var(--edge)}
-code,pre,kbd,.cx-t{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.cap{font:400 11.5px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint)}
+.wordmark{display:inline-flex;align-items:center;min-height:44px;font:600 17px/1 var(--mono);letter-spacing:-.01em;color:var(--ink);text-decoration:none}
+.wordmark:hover{color:var(--ink)}
+.wordmark .bar{margin:0 .06em;font-weight:300;color:var(--accent)}
 
-.site-head{position:absolute;top:0;left:0;right:0;z-index:5}
-.head-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:64px}
-.head-link{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 4px;color:var(--ink);font-size:15px;font-weight:500;text-decoration:none;border-radius:8px}
-.head-link:hover{color:var(--teal);text-decoration:underline}
+.site-nav{position:sticky;top:0;z-index:30;background:var(--ground);border-bottom:1px solid var(--line)}
+.nav-row{display:flex;align-items:center;gap:8px 22px;min-height:var(--top)}
+.nav-links{display:flex;align-items:center;gap:4px 22px;margin-left:auto}
+.nav-link{display:inline-flex;align-items:center;min-height:44px;font:400 12.5px/1 var(--mono);color:var(--ink-dim);text-decoration:none;white-space:nowrap}
+.nav-link:hover{color:var(--ink)}
+.nav-link[aria-current=page]{color:var(--ink)}
+.read-chip{display:inline-flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--line-2);border-radius:4px;font:400 11.5px/1 var(--mono);color:var(--ink-dim);white-space:nowrap}
+.read-chip::before{content:"";width:8px;height:8px;background:var(--ink-faint)}
+.read-chip.has-read{color:var(--ink)}
+.read-chip.has-read::before{background:var(--pass)}
+@media (max-width:760px){.nav-current,.read-chip{display:none}.nav-links{gap:4px 16px}}
 
-.hero{display:grid;grid-template-columns:minmax(0,1fr);border-bottom:1px solid var(--rule)}
-.hero-text{padding:96px var(--gutter) 40px}
-.hero h1{margin:0;font:400 clamp(40px,6vw,52px)/1.05 var(--font-title);letter-spacing:-.01em}
-.lede{margin:16px 0 0;max-width:40ch;font-size:19px;line-height:1.5;color:var(--muted)}
-.start{position:relative;margin-top:36px;padding-top:24px;border-top:1px solid var(--rule);max-width:34rem}
-.start-label{margin:0;font:600 15px/1.3 var(--font-ui);color:var(--teal)}
-.start-note{margin:4px 0 0;font-size:15px;color:var(--muted)}
-.start-title{margin:14px 0 0;font:400 clamp(26px,3vw,32px)/1.12 var(--font-title)}
+.hero{display:grid;grid-template-areas:"text" "panel" "foot";gap:40px;padding-top:clamp(40px,6vw,80px);padding-bottom:56px;border-bottom:1px solid var(--line)}
+@media (min-width:1024px){.hero{grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);grid-template-areas:"text panel" "foot panel";column-gap:56px;row-gap:36px;align-items:start}}
+.hero-text{grid-area:text}
+.hero-figure{grid-area:panel;margin:0}
+.hero-foot{grid-area:foot}
+.idx-title{margin:20px 0 0;font-size:clamp(60px,8.6vw,120px);line-height:.92;text-transform:uppercase}
+.idx-title::after{content:"";display:inline-block;width:.1em;height:.1em;margin-left:.08em;background:var(--accent);vertical-align:top;transform:translateY(.1em)}
+.lede{margin:24px 0 0;max-width:36ch;font-size:19px;line-height:1.55;color:var(--ink-dim)}
+.hero-foot{display:grid;gap:28px;padding-top:28px;border-top:1px solid var(--line)}
+@media (min-width:600px){.hero-foot{grid-template-columns:auto minmax(0,1fr);gap:44px}}
+.stat-num{display:block;font-size:clamp(68px,8vw,96px);line-height:.86;color:var(--accent)}
+.stat-cap{display:block;margin-top:12px}
+.start{position:relative;display:grid;gap:12px;align-content:start}
+.start-title{margin:0;font-size:clamp(24px,2.5vw,30px);line-height:1.08}
 .start-title a{color:var(--ink);text-decoration:none}
-.start-title a::after{content:"";position:absolute;inset:0;border-radius:8px}
-.start:hover .start-title a{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:5px}
-.start-summary{margin:10px 0 0;color:var(--muted);max-width:52ch}
-.start-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:18px 0 0;font-size:15px;color:var(--muted)}
-.start-cta{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 18px;border-radius:999px;background:var(--teal);color:var(--on-teal);font-weight:600}
-.start:hover .start-cta{text-decoration:underline;text-underline-offset:3px}
-.read-mark{display:inline-flex;align-items:center;gap:6px;color:var(--teal);font-weight:600}
-.read-mark svg{flex:none}
+.start-title a::after{content:"";position:absolute;inset:-8px;border-radius:6px}
+.start:hover .start-title a{color:var(--accent-hover)}
+.start-summary{margin:0;max-width:46ch;color:var(--ink-dim)}
+.start-meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin:6px 0 0}
+.start-minutes{font:400 12px/1 var(--mono);color:var(--ink-faint)}
+.start:hover .start-cta{background:var(--accent-hover)}
 
-.hero-figure{margin:0;background:var(--field);padding:32px var(--gutter) 28px;display:flex;flex-direction:column;justify-content:center;gap:18px}
-.cx{display:grid;gap:14px;width:100%;max-width:600px}
-.cx-file{background:var(--bg);border:1px solid var(--rule);border-radius:10px;overflow:hidden}
-.cx-file-head{display:flex;justify-content:space-between;gap:12px;margin:0;padding:8px 14px;border-bottom:1px solid var(--rule);font-size:13px;color:var(--muted)}
-.cx-sql{margin:0;padding:12px 14px;font:13px/1.55 var(--font-code);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
-.cx-law{color:var(--teal);font-weight:500}
-.cx-callout{margin:0;padding:8px 14px 10px;border-top:1px solid var(--rule);font-size:14px;line-height:1.45;color:var(--muted)}
-.cx-callout strong{color:var(--ink);font-weight:600}
-.cx-row{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 14px}
+.cx{overflow:hidden}
+.cx-top{display:flex;align-items:stretch;justify-content:space-between;border-bottom:1px solid var(--line)}
+.cx-top .f-tabs{border-bottom:0}
+.cx-tag-slot{display:flex;align-items:center;padding:0 12px}
+.cx-sql{margin:0;padding:16px 18px;background:var(--well);font:400 13px/1.7 var(--mono);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.cx-cmd{margin:0;padding:11px 18px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);font:400 12px/1.5 var(--mono);color:var(--ink-dim);overflow-wrap:anywhere}
+.cx-law-note{margin:0;padding:12px 18px;border-top:1px solid var(--line);font-size:14.5px;line-height:1.5;color:var(--ink-dim)}
+.cx-law-note strong{color:var(--ink);font-weight:500}
+.cx-law-note code{font-size:12.5px;color:var(--pass)}
+.cx-body{display:grid;gap:20px;padding:18px}
+.cx-row{display:flex;flex-wrap:wrap;align-items:flex-start;gap:14px 18px}
 .cx-scroll{overflow-x:auto;max-width:100%}
-.cx-t{border-collapse:separate;border-spacing:0;font:13px/1.3 var(--font-code);font-variant-numeric:tabular-nums;background:var(--bg);border:1px solid var(--rule);border-radius:8px}
-.cx-t caption{caption-side:top;text-align:left;padding:0 0 6px;font:600 14px/1.3 var(--font-ui);color:var(--ink)}
-.cx-t th{padding:6px 10px;font-weight:500;color:var(--muted);text-align:right;border-bottom:1px solid var(--rule-strong)}
-.cx-t td{padding:5px 10px;text-align:right;border-top:1px solid var(--rule)}
-.cx-t tbody tr:first-child td{border-top:0}
-.cx-t tr.hit td{background:var(--hit)}
-.cx-note{flex:1 1 150px;display:flex;gap:8px;margin:0;font-size:14px;line-height:1.45;color:var(--ink)}
-.cx-swatch{flex:none;width:14px;height:14px;margin-top:3px;border-radius:3px;background:var(--hit);border:1px solid var(--teal)}
-.cx-step{margin:0;font-size:14px;color:var(--muted)}
-.cx-verdict{flex:1 1 200px;display:grid;gap:8px;align-content:start}
-.cx-badge{justify-self:start;margin:0;padding:3px 10px;border-radius:6px;background:var(--ink);color:var(--bg);font:700 14px/1.4 var(--font-ui)}
-.cx-verdict-text{margin:0;font-size:14px;line-height:1.5;color:var(--ink)}
-.cx-verdict-text code{font:13px var(--font-code)}
-.hero-figure figcaption{max-width:600px;font-size:14px;line-height:1.5;color:var(--muted)}
-@media (min-width:560px){.cx-note,.cx-verdict{margin-top:26px}}
+.cx-t{border-collapse:collapse;font:400 12.5px/1.3 var(--mono);font-variant-numeric:tabular-nums}
+.cx-t caption{caption-side:top;padding:0 0 8px;text-align:left;font:400 11px/1.3 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint)}
+.cx-t th{padding:6px 12px;text-align:right;font-weight:400;color:var(--ink-faint);border-bottom:1px solid var(--line-2)}
+.cx-t td{padding:6px 12px;text-align:right;color:var(--ink);border-bottom:1px solid var(--line)}
+.cx-t tr.hit td{background:var(--fail-wash)}
+.cx-t tr.hit td:first-child{box-shadow:inset 2px 0 0 var(--fail)}
+.cx-note{flex:1 1 150px;display:flex;gap:10px;margin:0;font:400 12px/1.55 var(--mono);color:var(--ink-dim)}
+.cx-note::before{content:"";flex:none;width:9px;height:9px;margin-top:4px;background:var(--fail);box-shadow:0 0 12px rgba(255,122,142,.55)}
+.cx-verdict{flex:1 1 190px;display:grid;gap:10px;align-content:start}
+.cx-verdict-text{margin:0;font-size:14.5px;line-height:1.55;color:var(--ink-dim)}
+.cx-verdict-text b{color:var(--ink);font-weight:500}
+@media (min-width:560px){.cx-note,.cx-verdict{margin-top:27px}}
+.cx-status .st-fail{color:var(--fail)}
+.cx-status .st-fail::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;background:var(--fail);box-shadow:0 0 10px rgba(255,122,142,.6)}
+.hero-figure figcaption{margin-top:12px;font-size:14.5px;line-height:1.5;color:var(--ink-dim)}
 
-@media (min-width:960px){
-  .hero{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
-  .hero-text{padding:104px 56px 48px var(--edge)}
-  .hero-figure{padding:80px var(--edge) 32px 48px}
-}
-
-.list-area{padding-top:40px}
-.controls{display:grid;gap:18px}
-@media (min-width:860px){.controls{grid-template-columns:minmax(0,22rem) minmax(0,1fr);align-items:end;gap:32px}}
-.search-label{display:block;margin:0 0 8px;font-size:15px;font-weight:600}
+.list-area{padding-top:56px}
+.controls{display:grid;gap:18px;margin-top:22px}
+@media (min-width:860px){.controls{grid-template-columns:minmax(0,24rem) minmax(0,1fr);align-items:end;gap:28px}}
+.search-label{display:block;margin:0 0 8px}
 .search-box{position:relative}
-.search-box svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
-.search-box input{width:100%;height:48px;padding:0 48px 0 42px;border:1px solid var(--rule-strong);border-radius:10px;background:var(--bg);color:var(--ink);font:16px var(--font-ui);-webkit-appearance:none;appearance:none}
-.search-box input::placeholder{color:var(--muted);opacity:1}
-.search-box input:focus-visible{outline:2px solid var(--teal);outline-offset:1px;border-color:var(--teal)}
+.search-box svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--ink-faint);pointer-events:none}
+.search-box input{width:100%;height:48px;padding:0 48px 0 42px;border:1px solid var(--line-2);border-radius:4px;background:var(--well);color:var(--ink);font:16px var(--body);-webkit-appearance:none;appearance:none}
+.search-box input::placeholder{color:var(--ink-faint);opacity:1}
+.search-box input:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
 .search-box input::-webkit-search-cancel-button{display:none}
-.search-key{position:absolute;right:12px;top:50%;transform:translateY(-50%);display:grid;place-items:center;min-width:24px;height:24px;padding:0 6px;border:1px solid var(--rule-strong);border-radius:6px;font:500 13px var(--font-ui);color:var(--muted);pointer-events:none}
+.search-key{position:absolute;right:12px;top:50%;transform:translateY(-50%);pointer-events:none}
 .search-box input:focus ~ .search-key,.search-box input:not(:placeholder-shown) ~ .search-key{display:none}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
-.chip{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border:1px solid var(--rule-strong);border-radius:999px;background:var(--bg);color:var(--ink);font:500 15px var(--font-ui);cursor:pointer}
-.chip:hover{border-color:var(--teal)}
-.chip-count{color:var(--muted);font-variant-numeric:tabular-nums}
-.chip[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:var(--on-teal)}
-.chip[aria-pressed=true] .chip-count{color:inherit}
-.result-line{margin:28px 0 0;font-size:15px;color:var(--muted)}
-.rows{list-style:none;margin:10px 0 0;padding:0;border-top:1px solid var(--ink)}
-.row{position:relative;display:grid;gap:12px;padding:26px 0 28px;border-bottom:1px solid var(--rule)}
-@media (min-width:760px){.row{grid-template-columns:minmax(0,1fr) 11rem;gap:48px}}
-.row-title{margin:0;font:400 clamp(24px,2.8vw,30px)/1.15 var(--font-title);max-width:32ch}
-.row-title a{color:var(--ink);text-decoration:none}
-.row-title a::after{content:"";position:absolute;inset:0}
-.row:hover .row-title a{color:var(--teal);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:5px}
-.row-title a:focus-visible{outline:none}
-.row-title a:focus-visible::after{outline:2px solid var(--teal);outline-offset:4px;border-radius:6px}
-.row-summary{margin:10px 0 0;max-width:62ch;color:var(--muted)}
-.row-summary a,.row-snippet a{position:relative;z-index:1}
-.row-snippet{margin:10px 0 0;max-width:62ch;font-size:15px;color:var(--muted)}
-mark{background:var(--hit);color:var(--ink);border-radius:3px;padding:0 2px}
-.row-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin:0;font-size:15px;color:var(--muted)}
-@media (min-width:760px){.row-meta{flex-direction:column;align-items:flex-end;text-align:right;padding-top:6px}}
-.row code,.start code,.next-title code{font-family:var(--font-code);font-size:.84em}
-.empty{padding:40px 0 24px;border-top:1px solid var(--ink);margin-top:10px}
-.empty-text{margin:0;font:400 26px/1.25 var(--font-title)}
-.empty-hint{margin:10px 0 0;color:var(--muted)}
-.text-button{display:inline-flex;align-items:center;min-height:44px;margin-top:12px;padding:0 18px;border:1px solid var(--rule-strong);border-radius:999px;background:var(--bg);color:var(--teal);font-weight:600;cursor:pointer}
-.text-button:hover{border-color:var(--teal)}
+.chips .f-chip{min-height:44px}
+.chip-count{color:var(--ink-faint);font-variant-numeric:tabular-nums}
+.f-chip[aria-pressed=true] .chip-count{color:inherit}
+.result-line{margin:26px 0 0;font:400 12px/1.5 var(--mono);color:var(--ink-faint)}
+.entries{display:grid;gap:20px;list-style:none;margin:14px 0 0;padding:0}
+.entry{padding:22px clamp(18px,2.4vw,30px) 26px;border:1px solid var(--line);border-radius:10px;background:var(--glass)}
+.entry:hover{border-color:var(--line-2)}
+.entry-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 18px;padding-bottom:16px;border-bottom:1px dashed var(--line-2)}
+.entry-num{font-size:34px;line-height:1;color:var(--accent)}
+.entry-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:0;font:400 11.5px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-dim)}
+.entry-tag{display:inline-flex;align-items:center;gap:8px}
+.entry-tag::before{content:"";width:7px;height:7px;background:var(--accent)}
+.entry-grid{display:grid;gap:24px;padding-top:22px}
+@media (min-width:900px){.entry-grid{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:52px}}
+.entry-main{position:relative;display:flex;flex-direction:column;gap:12px}
+.entry-title{margin:0;font-size:clamp(26px,3.2vw,40px);line-height:1.04}
+.entry-title a{color:var(--ink);text-decoration:none}
+.entry-title a::after{content:"";position:absolute;inset:-6px;border-radius:6px}
+.entry-main:hover .entry-title a{color:var(--accent-hover)}
+.entry-title a:focus-visible{outline:none}
+.entry-title a:focus-visible::after{outline:2px solid var(--accent);outline-offset:2px}
+.entry-summary{margin:0;max-width:56ch;font-size:17px;line-height:1.6;color:var(--ink-dim)}
+.entry-snippet{margin:0;max-width:60ch;font-size:15px;line-height:1.55;color:var(--ink-dim)}
+.entry-summary a,.entry-snippet a{position:relative;z-index:1}
+mark{background:var(--hit-strong);color:var(--ink);border-radius:2px;padding:0 2px}
+.entry-read{display:inline-flex;gap:10px;margin-top:auto;padding-top:10px;font:500 12px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink)}
+.entry-main:hover .entry-read{color:var(--accent)}
+.sections{list-style:none;margin:10px 0 0;padding:0;border-top:1px solid var(--line)}
+.sections a{display:grid;grid-template-columns:2.6em minmax(0,1fr);align-items:center;min-height:44px;padding:6px 8px 6px 0;border-bottom:1px solid var(--line);font:400 12.5px/1.45 var(--mono);color:var(--ink);text-decoration:none}
+.sections a:hover{background:var(--accent-wash);color:var(--ink)}
+.sections .num{color:var(--accent)}
+.entry code,.start code,.next-title code{font-size:.84em}
+.empty{margin-top:14px;padding:28px;border:1px dashed var(--line-2);border-radius:10px}
+.empty-text{margin:0;font-size:clamp(24px,3vw,32px);line-height:1.1}
+.empty-hint{margin:10px 0 0;color:var(--ink-dim)}
+.empty .f-btn{margin-top:16px}
 
-.site-foot{margin-top:72px;border-top:1px solid var(--rule)}
-.foot-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;padding-block:20px;font-size:15px;color:var(--muted)}
+.site-foot{margin-top:96px;border-top:1px solid var(--line)}
+.foot-mark{display:block;margin:0;padding-top:56px;font-size:clamp(88px,21vw,300px);line-height:.82;color:var(--ink);text-transform:uppercase}
+.foot-mark::after{content:"";display:inline-block;width:.09em;height:.09em;margin-left:.06em;background:var(--accent)}
+body[data-view=reader] .foot-mark{display:none}
+.foot-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;margin-top:40px;padding-block:20px;border-top:1px solid var(--line);font:400 12px/1.6 var(--mono);color:var(--ink-faint)}
+body[data-view=reader] .foot-row{margin-top:0;border-top:0}
 .foot-row p{margin:0}
-.foot-links{display:flex;flex-wrap:wrap;gap:4px 20px}
-.foot-links a{display:inline-flex;align-items:center;min-height:44px}
+.foot-links{display:flex;flex-wrap:wrap;gap:4px 22px}
+.foot-links a{display:inline-flex;align-items:center;min-height:44px;color:var(--ink-dim);text-decoration:none}
+.foot-links a:hover{color:var(--accent)}
 
-.read-bar{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--rule)}
-.bar-row{display:flex;align-items:center;gap:8px;max-width:1240px;min-height:var(--bar);margin-inline:auto;padding:0 clamp(8px,3vw,32px)}
-.bar-back{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:44px;padding:0 10px;border-radius:8px;color:var(--ink);font-size:15px;font-weight:500;text-decoration:none;white-space:nowrap}
-.bar-back:hover{background:var(--code-bg);color:var(--teal)}
-.bar-title{flex:1 1 auto;margin:0;padding:0 12px;text-align:center;font:400 17px/1.2 var(--font-title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .2s ease}
+.read-bar{position:sticky;top:0;z-index:30;background:var(--ground);border-bottom:1px solid var(--line)}
+.bar-row{display:flex;align-items:center;gap:6px;min-height:var(--top);padding-inline:clamp(8px,2.4vw,32px)}
+.bar-mark{margin-right:10px;padding-right:18px;border-right:1px solid var(--line);min-height:28px}
+.bar-back{display:inline-flex;align-items:center;gap:8px;flex:none;min-height:44px;padding:0 10px;border-radius:4px;font:400 12px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink);text-decoration:none;white-space:nowrap}
+.bar-back:hover{color:var(--accent);background:var(--accent-wash)}
+.bar-title{flex:1 1 auto;margin:0;padding:0 14px;text-align:center;font:400 12.5px/1.2 var(--mono);color:var(--ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .2s var(--ease)}
 .read-bar.has-title .bar-title{opacity:1}
-.bar-tools{display:flex;align-items:center;gap:2px;flex:none;margin-left:auto}
-.tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:44px;min-height:44px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--ink);font:500 15px var(--font-ui);cursor:pointer}
-.tool:hover{background:var(--code-bg)}
-.tool[aria-expanded=true]{background:var(--code-bg);color:var(--teal)}
-.tool[aria-disabled=true]{color:var(--muted);opacity:.45;cursor:default}
-.tool[aria-disabled=true]:hover{background:transparent}
-.size-group{display:flex;align-items:center;margin-left:6px;padding-left:6px;border-left:1px solid var(--rule)}
-.size-small{font-size:14px;padding:0 10px}
-.size-large{font-size:19px;padding:0 10px}
-.progress{position:absolute;left:0;right:0;bottom:-1px;height:3px}
-.progress span{display:block;height:100%;background:var(--teal);transform-origin:0 50%;transform:scaleX(0)}
+.bar-tools{display:flex;align-items:center;gap:4px;flex:none;margin-left:auto}
+.tool{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 12px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--ink-dim);font:400 12px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;cursor:pointer}
+.tool:hover{color:var(--ink);border-color:var(--line-2)}
+.tool[aria-expanded=true]{color:var(--accent);border-color:var(--accent);background:var(--accent-wash)}
+.tool[aria-disabled=true]{opacity:.4;cursor:default}
+.tool[aria-disabled=true]:hover{border-color:transparent;color:var(--ink-dim)}
+.size-group{display:flex;align-items:center;gap:2px;margin-left:6px;padding-left:8px;border-left:1px solid var(--line)}
+.size-small{font-size:11.5px;letter-spacing:0;padding:0 10px}
+.size-large{font-size:15px;letter-spacing:0;padding:0 10px}
+.progress{position:absolute;left:0;right:0;bottom:-1px;height:2px}
+.progress span{display:block;height:100%;background:var(--accent);box-shadow:0 0 10px rgba(201,178,255,.55);transform-origin:0 50%;transform:scaleX(0)}
 .toc-wrap{position:relative}
-.toc-pop{position:absolute;top:calc(100% + 10px);right:0;width:min(22rem,calc(100vw - 32px));max-height:min(70vh,32rem);overflow:auto;padding:8px;background:var(--bg);border:1px solid var(--rule-strong);border-radius:12px;box-shadow:0 14px 40px var(--shadow)}
-.toc-head{margin:6px 12px 6px;font-size:14px;color:var(--muted)}
-.toc-pop ol{list-style:none;margin:0;padding:0}
-.toc-pop a{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;border-radius:8px;color:var(--ink);font-size:16px;line-height:1.3;text-decoration:none}
-.toc-pop a::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:transparent}
-.toc-pop a:hover{background:var(--code-bg)}
-.toc-pop a[aria-current=true]{color:var(--teal);font-weight:600;background:var(--tip-bg)}
-.toc-pop a[aria-current=true]::before{background:var(--teal)}
+.toc-pop{position:absolute;top:calc(100% + 10px);right:0;width:min(24rem,calc(100vw - 32px));max-height:min(70vh,34rem);overflow:auto;background:var(--bg);border:1px solid var(--line-2);border-radius:6px;box-shadow:0 18px 48px rgba(0,0,0,.55)}
+.toc-head{display:flex;justify-content:space-between;gap:12px;margin:0;padding:12px 14px;border-bottom:1px solid var(--line)}
+.toc-pop ol{list-style:none;margin:0;padding:6px}
+.toc-pop a{display:grid;grid-template-columns:2.4em minmax(0,1fr);align-items:center;min-height:44px;padding:8px 10px;border-radius:4px;font:400 12.5px/1.4 var(--mono);color:var(--ink);text-decoration:none}
+.toc-pop a .num{color:var(--ink-faint)}
+.toc-pop a:hover{background:var(--bg-2)}
+.toc-pop a[aria-current=true]{color:var(--accent);background:var(--accent-wash);box-shadow:inset 2px 0 0 var(--accent)}
+.toc-pop a[aria-current=true] .num{color:var(--accent)}
+@media (max-width:899px){.bar-mark{display:none}}
 @media (max-width:640px){
   .bar-title{display:none}
-  .toc-pop{position:fixed;top:calc(var(--bar) + 8px);left:16px;right:16px;width:auto}
-  .bar-back{padding:0 8px}
-  .tool{padding:0 10px}
+  .toc-pop{position:fixed;top:calc(var(--top) + 8px);left:12px;right:12px;width:auto}
+  .bar-back{padding:0 8px;letter-spacing:.08em}
+  .tool{padding:0 9px;letter-spacing:.06em}
+}
+@media (max-width:400px){
+  .bar-row{gap:2px;padding-inline:6px}
+  .bar-back,.tool{letter-spacing:0}
+  .size-group{margin-left:2px;padding-left:4px}
 }
 
-.reader-view{--base:18px;font-size:calc(var(--base) * var(--scale))}
-@media (max-width:599px){.reader-view{--base:17px}}
-.reader-wrap{padding:clamp(32px,6vw,64px) var(--gutter) 0}
-.col{max-width:68ch;margin-inline:auto}
-.art-head{padding-bottom:8px}
-.art-tags{margin:0 0 14px;font-size:15px;font-weight:600;color:var(--teal)}
-.art-head h1{margin:0;font:400 2.45em/1.1 var(--font-title);letter-spacing:-.01em;text-wrap:balance}
-@media (max-width:599px){.art-head h1{font-size:2.15em}}
-.art-summary{margin:18px 0 0;font-size:1.17em;line-height:1.45;color:var(--muted)}
-.art-meta{display:flex;flex-wrap:wrap;gap:4px 16px;margin:16px 0 0;font-size:15px;color:var(--muted)}
-.tldr{margin:28px 0 0;padding:20px 24px 22px;border-radius:12px;background:var(--field)}
-.tldr-title{margin:0;font-size:.85em;font-weight:600;color:var(--teal)}
-.tldr ul{margin:10px 0 0;padding-left:1.2em}
-.tldr li{line-height:1.55}
-.tldr li + li{margin-top:.4em}
-.tldr li::marker{color:var(--teal)}
+.reader-view{--base:19px;font-size:calc(var(--base) * var(--scale))}
+@media (max-width:599px){.reader-view{--base:18px}}
+.reader-wrap{padding:clamp(36px,6vw,72px) var(--pad) 0}
+.col{max-width:calc(680px * var(--scale));margin-inline:auto}
+.art-tags{margin:0;flex-wrap:wrap}
+.art-head h1{margin:20px 0 0;font-size:clamp(36px,2.8em,62px);line-height:1.02;text-wrap:balance}
+.art-head h1::after{content:"";display:inline-block;width:.13em;height:.13em;margin-left:.08em;background:var(--accent)}
+.art-head h1 code{font-size:.9em}
+.art-summary{margin:22px 0 0;font-size:1.2em;line-height:1.45;color:var(--ink)}
+.art-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:18px 0 0;font:400 12px/1.4 var(--mono);color:var(--ink-faint)}
+.tldr{margin:30px 0 0;overflow:hidden}
+.tldr-top{display:flex;align-items:stretch;justify-content:space-between;border-bottom:1px solid var(--line)}
+.tldr-top .f-tabs{border-bottom:0}
+.tldr ul{list-style:none;margin:0;padding:16px 20px 18px}
+.tldr li{position:relative;padding-left:22px;font-size:.92em;line-height:1.6;color:var(--ink)}
+.tldr li::before{content:"";position:absolute;left:0;top:.62em;width:7px;height:7px;background:var(--accent)}
+.tldr li + li{margin-top:.5em}
 
-.prose{margin-top:40px;line-height:1.65;hyphens:manual;overflow-wrap:break-word}
+.prose{margin-top:44px;color:var(--prose);line-height:1.7;hyphens:manual;overflow-wrap:break-word;counter-reset:sec}
 .prose > *{margin:0}
-.prose > * + *{margin-top:1em}
-.prose > h2{margin-top:2.2em;font:400 1.6em/1.2 var(--font-title);letter-spacing:-.005em}
-.prose > h3{margin-top:1.9em;font:600 1.12em/1.35 var(--font-ui)}
-.prose > h2 + *{margin-top:.6em}
+.prose > * + *{margin-top:1.05em}
+.prose > h2{counter-increment:sec;margin-top:2.4em;font-family:var(--display);font-weight:800;font-stretch:75%;font-size:1.62em;line-height:1.08;letter-spacing:-.015em;color:var(--ink)}
+.prose > h2::before{content:counter(sec,decimal-leading-zero) " /" / "";display:block;margin-bottom:.8em;font:400 12px/1 var(--mono);letter-spacing:.12em;color:var(--accent)}
+.prose > h3{margin-top:1.9em;font:600 1.1em/1.35 var(--body);color:var(--ink)}
+.prose > h2 + *{margin-top:.7em}
 .prose > h3 + *{margin-top:.45em}
-.prose h2,.prose h3{scroll-margin-top:calc(var(--bar) + 24px)}
-.prose ul,.prose ol{padding-left:1.4em}
-.prose li + li{margin-top:.5em}
-.prose li::marker{color:var(--muted)}
-.prose strong{font-weight:600}
-.prose :not(pre) > code,.tldr code,.art-summary code,.art-head h1 code,.note code{font-family:var(--font-code);font-size:.86em;background:var(--code-bg);border-radius:5px;padding:.08em .32em;overflow-wrap:anywhere}
-.art-head h1 code{background:none;padding:0}
-.heading-link{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:44px;margin:-10px 0 -10px 6px;padding:0 10px;vertical-align:middle;border:0;border-radius:8px;background:transparent;color:var(--muted);font:500 18px/1 var(--font-ui);cursor:pointer;opacity:0;transition:opacity .15s ease}
-.heading-link:hover{background:var(--code-bg);color:var(--teal)}
+.prose h2,.prose h3{scroll-margin-top:calc(var(--top) + 28px)}
+.prose strong{color:var(--ink);font-weight:600}
+.prose em{color:var(--ink)}
+.prose ul,.prose ol{padding-left:1.3em}
+.prose li + li{margin-top:.45em}
+.prose ul li::marker{color:var(--ink-faint)}
+.prose ol li::marker{color:var(--accent);font-family:var(--mono);font-size:.78em}
+.prose :not(pre) > code,.tldr code,.art-summary code,.prose .note code{padding:.12em .36em;border:1px solid var(--line);border-radius:4px;background:var(--bg-2);color:var(--ink);font-size:.78em;overflow-wrap:anywhere}
+.heading-link{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:44px;margin:-10px 0 -10px 6px;padding:0 10px;vertical-align:middle;border:0;border-radius:4px;background:transparent;color:var(--ink-faint);font:400 14px/1 var(--mono);font-stretch:100%;letter-spacing:0;cursor:pointer;opacity:0;transition:opacity .15s var(--ease)}
+.heading-link:hover{color:var(--accent);background:var(--accent-wash)}
 .prose h2:hover .heading-link,.prose h3:hover .heading-link,.heading-link:focus-visible,.heading-link.is-flashing{opacity:1}
-@media (hover:none){.heading-link{opacity:.6}}
+@media (hover:none){.heading-link{opacity:.7}}
 .prose figure.code{margin-inline:0}
-.prose figure.code figcaption{margin:0 0 8px;font-size:.85em;line-height:1.45;color:var(--muted)}
-.code-box{border:1px solid var(--rule);border-radius:10px;background:var(--code-bg);overflow:hidden}
-.code-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 4px 2px 16px;border-bottom:1px solid var(--rule)}
-.code-lang{font-size:14px;font-weight:500;color:var(--muted)}
-.copy-code{min-height:44px;padding:0 14px;border:0;border-radius:8px;background:transparent;color:var(--teal);font:600 14px var(--font-ui);cursor:pointer}
-.copy-code:hover{background:var(--bg)}
-.prose pre{margin:0;padding:14px 16px 16px;overflow-x:auto;font:calc(15px * var(--scale))/1.5 var(--font-code);tab-size:2}
-.prose pre code{font:inherit;background:none;padding:0}
-.prose .table-scroll{overflow-x:auto}
-.prose table{width:100%;border-collapse:collapse;font-size:.9em;line-height:1.45;font-variant-numeric:tabular-nums}
-.prose th{padding:10px 16px 10px 0;text-align:left;font-weight:600;vertical-align:bottom;border-bottom:1px solid var(--rule-strong)}
-.prose td{padding:10px 16px 10px 0;vertical-align:top;border-bottom:1px solid var(--rule)}
-.prose .note{padding:18px 22px;border-radius:12px;background:var(--code-bg)}
-.prose .note-tip{background:var(--tip-bg)}
-.prose .note-warn{background:var(--warn-bg)}
-.prose .note-title{display:block;margin-bottom:.3em;font-weight:600}
-.prose .note-tip .note-title{color:var(--teal)}
-.prose .note-warn .note-title{color:var(--warn-ink)}
-.prose .note p{margin:0}
-.prose blockquote{margin-inline:0;padding:0 0 0 1.4em;font:italic 400 1.1em/1.55 var(--font-title)}
+.prose figure.code figcaption{margin:0 0 10px;font:400 11.5px/1.5 var(--mono);color:var(--ink-faint)}
+.code-box{border:1px solid var(--line);border-radius:6px;background:var(--bg);overflow:hidden}
+.code-bar{display:flex;align-items:stretch;justify-content:space-between;border-bottom:1px solid var(--line)}
+.code-bar .f-tabs{border-bottom:0}
+.code-tools{display:flex;align-items:center;gap:8px;padding-right:4px}
+.copy-code{min-height:44px;padding:0 12px;border:0;border-radius:4px;background:transparent;color:var(--ink-dim);font:400 11.5px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;cursor:pointer}
+.copy-code:hover{color:var(--accent);background:var(--accent-wash)}
+.prose pre{margin:0;padding:16px 18px 18px;overflow-x:auto;background:var(--well);font:400 calc(13.5px * var(--scale))/1.7 var(--mono);color:var(--ink);tab-size:2}
+.prose pre code{font:inherit;color:inherit}
+.code-box.has-box pre,.code-box[data-lang=text] pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace;line-height:1.45}
+.code-box[data-lang=text] pre{color:var(--ink-dim)}
+.tok-pass{color:var(--pass)}
+.tok-fail{color:var(--fail)}
+.tok-prompt{user-select:none}
+.prose .table-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.prose table{width:100%;border-collapse:collapse;font-size:.86em;line-height:1.5;font-variant-numeric:tabular-nums}
+.prose th{padding:10px 14px;text-align:left;vertical-align:bottom;background:var(--bg-2);border-bottom:1px solid var(--line-2);font:400 11.5px/1.4 var(--mono);text-transform:lowercase;color:var(--ink-dim)}
+.prose td{padding:10px 14px;vertical-align:top;border-bottom:1px solid var(--line);color:var(--prose)}
+.prose tr:last-child td{border-bottom:0}
+.prose .note{padding:18px 20px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.prose .note-tip{background:var(--accent-wash);border-color:rgba(201,178,255,.3)}
+.prose .note-warn{background:var(--warn-wash);border-color:rgba(245,192,122,.3)}
+.prose .note-title{display:flex;align-items:center;gap:10px;margin-bottom:.6em;font:400 11.5px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink)}
+.prose .note-title::before{content:"";flex:none;width:7px;height:7px;background:var(--ink-faint)}
+.prose .note-tip .note-title{color:var(--accent)}
+.prose .note-tip .note-title::before{background:var(--accent)}
+.prose .note-warn .note-title{color:var(--amber)}
+.prose .note-warn .note-title::before{background:var(--amber)}
+.prose .note p{margin:0;font-size:.95em}
+.prose blockquote{margin-inline:0;padding:.2em 0 .2em 1.2em;border-left:2px solid var(--accent);font-style:italic;color:var(--ink)}
 .prose blockquote p{margin:0}
 .end-sentinel{height:1px}
 
-.art-end{margin-top:56px;border-top:1px solid var(--ink)}
-.read-status{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;min-height:56px;margin:0;font-size:15px;color:var(--muted)}
-.read-status.is-read .read-text{color:var(--teal);font-weight:600}
-.read-text{display:inline-flex;align-items:center;gap:6px}
-.read-undo{min-height:44px;padding:0 6px;border:0;background:transparent;color:var(--muted);font-size:15px;text-decoration:underline;text-underline-offset:3px;cursor:pointer;border-radius:6px}
-.read-undo:hover{color:var(--teal)}
-.next-up{display:block;padding:20px 0 30px;border-bottom:1px solid var(--rule);color:var(--ink);text-decoration:none}
-.next-label{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:15px;font-weight:600;color:var(--teal)}
-.next-minutes{font-weight:400;color:var(--muted)}
-.next-title{display:block;margin-top:8px;font:400 clamp(28px,4.2vw,38px)/1.12 var(--font-title);text-wrap:balance}
-.next-summary{display:block;margin-top:12px;max-width:58ch;color:var(--muted);line-height:1.55}
-.next-meta{display:inline-flex;align-items:center;gap:8px;margin-top:16px;min-height:44px;padding:0 18px;border-radius:999px;background:var(--teal);color:var(--on-teal);font-size:15px;font-weight:600}
-.next-up:hover .next-title{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:6px}
-.next-up:focus-visible{outline-offset:6px}
-.end-done{padding:20px 0 8px}
-.end-done-title{margin:0;font:400 26px/1.25 var(--font-title)}
-.end-done-text{margin:8px 0 0;color:var(--muted);font-size:.95em}
-.end-links{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 24px;padding-top:10px}
-.end-links a{display:inline-flex;align-items:center;min-height:44px;font-size:16px}
-.end-links .arrow{margin-right:8px}
+.art-end{margin-top:72px;padding-top:6px;border-top:1px solid var(--line)}
+.read-status{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:56px;margin:0}
+.read-text{display:inline-flex;align-items:center;gap:10px;font:400 12px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-dim)}
+.read-status.is-read .read-text{color:var(--pass)}
+.read-status.is-read .read-text::before{content:"";width:8px;height:8px;background:var(--pass)}
+.read-undo{min-height:44px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:var(--ink-faint);font:400 12px/1 var(--mono);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.read-undo:hover{color:var(--accent)}
+.next-up{display:block;margin-top:6px;padding:24px clamp(18px,3vw,30px) 28px;border:1px solid var(--line);border-radius:10px;background:var(--glass);color:var(--ink);text-decoration:none}
+.next-up:hover{border-color:var(--accent);color:var(--ink)}
+.next-label{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px}
+.next-minutes{font:400 11.5px/1.4 var(--mono);color:var(--ink-faint)}
+.next-title{display:block;margin-top:16px;font-size:clamp(28px,4vw,44px);line-height:1.04;text-wrap:balance}
+.next-summary{display:block;margin-top:14px;max-width:56ch;font-size:17px;line-height:1.6;color:var(--ink-dim)}
+.next-meta{margin-top:20px}
+.next-up:hover .next-meta{background:var(--accent-hover)}
+.end-done{padding:22px 0 10px}
+.end-done-title{margin:0;font-size:clamp(24px,3vw,30px);line-height:1.1}
+.end-done-text{margin:10px 0 0;color:var(--ink-dim);font-size:17px}
+.end-links{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 24px;padding-top:14px}
+.end-links a{display:inline-flex;align-items:center;min-height:44px;font:400 12px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-dim);text-decoration:none}
+.end-links a:hover{color:var(--accent)}
+.end-links .arrow{margin-right:10px}
 
-@media (prefers-reduced-motion:reduce){
-  *,*::before,*::after{transition:none !important;animation:none !important;scroll-behavior:auto !important}
-}
 @media print{
-  .skip,.site-head,.read-bar,.site-foot,.art-end,.hero-figure,.controls,.result-line,.heading-link,.code-bar,.start-cta,.proto-bar{display:none !important}
+  .skip,.site-nav,.read-bar,.site-foot,.art-end,.hero-figure,.hero-foot,.controls,.result-line,.heading-link,.code-bar,.entry-read,.proto-bar{display:none !important}
   body{padding:0;background:#fff;color:#000}
-  .hero{border:0}
-  .hero-text{padding:0 0 16px}
-  .reader-wrap{padding:0}
-  .prose pre{white-space:pre-wrap}
-  .code-box,.tldr,.prose .note{background:none;border:1px solid #999}
+  .prose,.prose td,.prose strong,.art-summary,.art-head h1,.entry-title a,.entry-summary,.tldr li{color:#000}
+  .prose pre{white-space:pre-wrap;background:none;color:#000}
+  .code-box,.tldr,.prose .note,.entry,.prose .table-scroll{background:none;border-color:#999}
   a{color:#000}
 }
 </style>
 </head>
-<body>
+<body data-view="index">
 <a class="skip" id="skip-link" href="#main">Skip to content</a>
 
-<header class="site-head" id="index-head">
-  <div class="wrap head-row">
-    <a class="head-link" href="../index.html"><span aria-hidden="true">←</span> Back to sqlws</a>
-    <a class="head-link" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+<header class="site-nav" id="index-head">
+  <div class="wrap nav-row">
+    <a class="wordmark" href="../index.html" aria-label="sqlws home">sql<span class="bar" aria-hidden="true">|</span>ws</a>
+    <nav class="nav-links" aria-label="Site">
+      <a class="nav-link" href="../index.html"><span aria-hidden="true">←&nbsp;</span>back to sqlws</a>
+      <a class="nav-link nav-current" href="#index" aria-current="page">articles</a>
+      <span class="read-chip" id="read-chip"></span>
+      <a class="nav-link" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">github&nbsp;<span aria-hidden="true">↗</span></a>
+    </nav>
   </div>
 </header>
 
 <header class="read-bar" id="read-bar" hidden>
   <div class="bar-row">
+    <a class="wordmark bar-mark" href="../index.html" aria-label="sqlws home">sql<span class="bar" aria-hidden="true">|</span>ws</a>
     <a class="bar-back" href="#index"><span aria-hidden="true">←</span> All articles</a>
     <p class="bar-title" id="bar-title" aria-hidden="true"></p>
     <div class="bar-tools">
@@ -299,7 +325,7 @@ mark{background:var(--hit);color:var(--ink);border-radius:3px;padding:0 2px}
         <button type="button" class="tool" id="toc-button" aria-expanded="false" aria-controls="toc-popover">Contents</button>
         <div class="toc-pop" id="toc-popover" hidden>
           <nav aria-label="Contents">
-            <p class="toc-head">In this article</p>
+            <p class="toc-head"><span class="cap">In this article</span><span class="cap" id="toc-count"></span></p>
             <ol id="toc-list"></ol>
           </nav>
         </div>
@@ -315,77 +341,93 @@ mark{background:var(--hit);color:var(--ink);border-radius:3px;padding:0 2px}
 
 <main id="main" tabindex="-1">
   <section id="view-index" aria-labelledby="index-title">
-    <div class="hero">
+    <div class="wrap hero">
       <div class="hero-text">
-        <h1 id="index-title" tabindex="-1">Articles</h1>
+        <p class="f-eyebrow">Articles · short reads on sqlws</p>
+        <h1 class="idx-title f-display" id="index-title" tabindex="-1">Articles</h1>
         <p class="lede">Short, plain-language articles on what sqlws checks, how to read its answers, and where its limits are.</p>
-        <section class="start" id="start-here" aria-labelledby="start-label"></section>
       </div>
+
       <figure class="hero-figure" aria-labelledby="cx-caption">
-        <div class="cx">
-          <div class="cx-file">
-            <p class="cx-file-head"><span>order_revenue.sql</span><span>a law, then the query</span></p>
-            <pre class="cx-sql"><code><span class="cx-law">-- @law preserves_sum(orders.amount -&gt; total_amount)</span>
-SELECT o.order_id, o.amount AS total_amount
-FROM orders o
-LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
-            <p class="cx-callout">The first line is a <strong>law</strong>: a rule the result must keep. Here, the output must add up to the same total as <code>orders.amount</code>.</p>
+        <div class="cx f-panel">
+          <div class="cx-top">
+            <div class="f-tabs"><span class="is-active">order_revenue.sql</span></div>
+            <div class="cx-tag-slot"><span class="f-tag">real output</span></div>
           </div>
-          <div class="cx-row">
-            <div class="cx-scroll">
-              <table class="cx-t">
-                <caption>orders</caption>
-                <thead><tr><th scope="col">order_id</th><th scope="col">amount</th></tr></thead>
-                <tbody><tr class="hit"><td>-1</td><td>-1</td></tr><tr><td>0</td><td>0</td></tr></tbody>
-              </table>
+          <pre class="cx-sql"><code><span class="tok-law">-- @law preserves_sum(orders.amount -&gt; total_amount)</span>
+<span class="tok-kw">SELECT</span> o.order_id, o.amount <span class="tok-kw">AS</span> total_amount
+<span class="tok-kw">FROM</span> orders o
+<span class="tok-kw">LEFT JOIN</span> payments p <span class="tok-kw">ON</span> o.order_id = p.order_id</code></pre>
+          <p class="cx-law-note">The first line is a <strong>law</strong>: a rule the result must keep. Here the output must add up to the same total as <code>orders.amount</code>.</p>
+          <p class="cx-cmd"><span class="tok-prompt">$</span> sqlws check --schema schema.toml order_revenue.sql</p>
+          <div class="cx-body">
+            <div class="cx-row">
+              <div class="cx-scroll">
+                <table class="cx-t">
+                  <caption>input · orders</caption>
+                  <thead><tr><th scope="col">order_id</th><th scope="col">amount</th></tr></thead>
+                  <tbody><tr class="hit"><td>-1</td><td>-1</td></tr><tr><td>0</td><td>0</td></tr></tbody>
+                </table>
+              </div>
+              <div class="cx-scroll">
+                <table class="cx-t">
+                  <caption>input · payments</caption>
+                  <thead><tr><th scope="col">payment_id</th><th scope="col">order_id</th></tr></thead>
+                  <tbody><tr class="hit"><td>1</td><td>-1</td></tr><tr class="hit"><td>0</td><td>-1</td></tr></tbody>
+                </table>
+              </div>
+              <p class="cx-note">Two payments point at order -1.</p>
             </div>
-            <div class="cx-scroll">
-              <table class="cx-t">
-                <caption>payments</caption>
-                <thead><tr><th scope="col">payment_id</th><th scope="col">order_id</th></tr></thead>
-                <tbody><tr class="hit"><td>1</td><td>-1</td></tr><tr class="hit"><td>0</td><td>-1</td></tr></tbody>
-              </table>
+            <div class="cx-row">
+              <div class="cx-scroll">
+                <table class="cx-t">
+                  <caption>query output</caption>
+                  <thead><tr><th scope="col">order_id</th><th scope="col">total_amount</th></tr></thead>
+                  <tbody><tr class="hit"><td>-1</td><td>-1</td></tr><tr class="hit"><td>-1</td><td>-1</td></tr><tr><td>0</td><td>0</td></tr></tbody>
+                </table>
+              </div>
+              <div class="cx-verdict">
+                <span class="f-tag is-fail">FAIL · preserves_sum</span>
+                <p class="cx-verdict-text">Order -1 comes out twice. The input total is <b>-1</b>. The output total is <b>-2</b>. The law is broken.</p>
+              </div>
             </div>
-            <p class="cx-note"><span class="cx-swatch" aria-hidden="true"></span><span>Two payments point at order -1.</span></p>
           </div>
-          <p class="cx-step"><span aria-hidden="true">↓</span> sqlws runs the query on these tables</p>
-          <div class="cx-row">
-            <div class="cx-scroll">
-              <table class="cx-t">
-                <caption>Query output</caption>
-                <thead><tr><th scope="col">order_id</th><th scope="col">total_amount</th></tr></thead>
-                <tbody><tr class="hit"><td>-1</td><td>-1</td></tr><tr class="hit"><td>-1</td><td>-1</td></tr><tr><td>0</td><td>0</td></tr></tbody>
-              </table>
-            </div>
-            <div class="cx-verdict">
-              <p class="cx-badge">FAIL</p>
-              <p class="cx-verdict-text">Order -1 comes out twice. The input total is -1. The output total is -2. The law is broken.</p>
-            </div>
+          <div class="f-status cx-status">
+            <span>bound <b>3</b></span>
+            <span>input rows <b>4</b></span>
+            <span>sum <b>-1 → -2</b></span>
+            <span class="st-fail">FAIL</span>
           </div>
         </div>
         <figcaption id="cx-caption">A counterexample is a set of small tables that breaks a law. sqlws printed this one for the query above.</figcaption>
       </figure>
+
+      <div class="hero-foot">
+        <p class="stat"><span class="stat-num f-display" id="article-count"></span><span class="stat-cap cap" id="article-count-cap">articles on file</span></p>
+        <section class="start" id="start-here" aria-labelledby="start-label"></section>
+      </div>
     </div>
 
     <div class="wrap list-area" id="all-articles">
+      <p class="f-eyebrow">All articles</p>
       <div class="controls">
         <div class="search">
-          <label class="search-label" for="article-search">Search articles</label>
+          <label class="search-label cap" for="article-search">Search articles</label>
           <div class="search-box">
-            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 13l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 13l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>
             <input id="article-search" type="search" autocomplete="off" spellcheck="false" placeholder="Try NULL, join or bound" aria-describedby="search-hint">
-            <span class="search-key" aria-hidden="true">/</span>
+            <span class="search-key f-tag" aria-hidden="true">/</span>
           </div>
           <p class="sr-only" id="search-hint">Press slash to jump here. Press Escape to clear.</p>
         </div>
         <div class="chips" id="tag-chips" role="group" aria-label="Filter by tag"></div>
       </div>
       <p class="result-line" id="result-line" role="status"></p>
-      <ol class="rows" id="article-rows" aria-label="All articles"></ol>
+      <ol class="entries" id="article-rows" aria-label="All articles"></ol>
       <div class="empty" id="empty-state" hidden>
-        <p class="empty-text" id="empty-text"></p>
+        <p class="empty-text f-display" id="empty-text"></p>
         <p class="empty-hint">Try a shorter word, or a SQL word like JOIN or SUM.</p>
-        <button type="button" class="text-button" id="empty-clear">Clear search and filters</button>
+        <button type="button" class="f-btn" id="empty-clear">Clear search and filters</button>
       </div>
     </div>
   </section>
@@ -394,12 +436,15 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     <div class="reader-wrap">
       <article class="col" id="reader-article">
         <header class="art-head">
-          <p class="art-tags" id="reader-tags"></p>
-          <h1 id="reader-title" tabindex="-1"></h1>
+          <p class="art-tags f-eyebrow" id="reader-tags"></p>
+          <h1 class="f-display" id="reader-title" tabindex="-1"></h1>
           <p class="art-summary" id="reader-summary"></p>
           <p class="art-meta" id="reader-meta"></p>
-          <aside class="tldr" id="reader-tldr-box" aria-labelledby="tldr-label">
-            <p class="tldr-title" id="tldr-label">In short</p>
+          <aside class="tldr f-panel" id="reader-tldr-box" aria-labelledby="tldr-label">
+            <div class="tldr-top">
+              <div class="f-tabs"><span class="is-active" id="tldr-label">In short</span></div>
+              <div class="cx-tag-slot"><span class="f-tag">tl;dr</span></div>
+            </div>
             <ul id="reader-tldr"></ul>
           </aside>
         </header>
@@ -409,13 +454,13 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
       <nav class="col art-end" aria-label="Keep reading">
         <p class="read-status" id="read-status"><span class="read-text" id="read-text" role="status"></span><button type="button" class="read-undo" id="read-undo" hidden>Mark as unread</button></p>
         <a class="next-up" id="next-up" href="#index">
-          <span class="next-label"><span id="next-label">Next up</span><span class="next-minutes" id="next-minutes"></span></span>
-          <span class="next-title" id="next-title"></span>
+          <span class="next-label"><span class="f-eyebrow" id="next-label">Next up</span><span class="next-minutes" id="next-minutes"></span></span>
+          <span class="next-title f-display" id="next-title"></span>
           <span class="next-summary" id="next-summary"></span>
-          <span class="next-meta" id="next-meta"></span>
+          <span class="next-meta f-btn is-primary" id="next-meta"></span>
         </a>
         <div class="end-done" id="end-done" hidden>
-          <p class="end-done-title">That was the last article.</p>
+          <p class="end-done-title f-display">That was the last article.</p>
           <p class="end-done-text" id="end-done-text"></p>
         </div>
         <div class="end-links">
@@ -428,9 +473,12 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
 </main>
 
 <footer class="site-foot">
-  <div class="wrap foot-row">
-    <p>sqlws is a static SQL verifier built on the Z3 solver. Open source, MIT or Apache-2.0.</p>
-    <p class="foot-links"><a href="../index.html">sqlws home</a><a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub</a></p>
+  <div class="wrap">
+    <p class="foot-mark f-display" aria-hidden="true">sqlws</p>
+    <div class="foot-row">
+      <p>sqlws · static SQL verifier on the Z3 solver · MIT or Apache-2.0</p>
+      <p class="foot-links"><a href="../index.html">sqlws home</a><a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">github ↗</a></p>
+    </div>
   </div>
 </footer>
 <p class="sr-only" id="live" aria-live="polite"></p>
@@ -447,18 +495,23 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
   const SIZE_STEPS = [0.89, 1, 1.12, 1.25];
   const DEFAULT_STEP = 1;
   const INDEX_TITLE = "sqlws articles";
-  const BAR_OFFSET = 64;
-  const LANG_NAMES = { sql: "SQL", toml: "TOML", sh: "Shell", bash: "Shell", shell: "Shell", console: "Shell", text: "Output", json: "JSON", rust: "Rust" };
-  const CHECK_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const BAR_OFFSET = 56;
+  const SQL_KEYWORDS = new Set(
+    "select from where left right inner outer full cross join on as and or not null is in group by order having distinct sum count min max avg with case when then else end union all coalesce limit exists between like asc desc using true false"
+      .split(" "),
+  );
 
   const byId = (id) => document.getElementById(id);
   const els = {
     skip: byId("skip-link"),
     indexHead: byId("index-head"),
     readBar: byId("read-bar"),
+    readChip: byId("read-chip"),
     indexView: byId("view-index"),
     indexTitle: byId("index-title"),
     readerView: byId("view-reader"),
+    count: byId("article-count"),
+    countCap: byId("article-count-cap"),
     start: byId("start-here"),
     search: byId("article-search"),
     chips: byId("tag-chips"),
@@ -473,6 +526,7 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     tocButton: byId("toc-button"),
     tocPop: byId("toc-popover"),
     tocList: byId("toc-list"),
+    tocCount: byId("toc-count"),
     smaller: byId("text-smaller"),
     larger: byId("text-larger"),
     progress: byId("progress-fill"),
@@ -490,10 +544,10 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     readUndo: byId("read-undo"),
     nextUp: byId("next-up"),
     nextLabel: byId("next-label"),
+    nextMinutes: byId("next-minutes"),
     nextTitle: byId("next-title"),
     nextSummary: byId("next-summary"),
     nextMeta: byId("next-meta"),
-    nextMinutes: byId("next-minutes"),
     endDone: byId("end-done"),
     endDoneText: byId("end-done-text"),
     prevLink: byId("prev-link"),
@@ -533,10 +587,11 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     }
   };
 
+  const pad2 = (number) => String(number).padStart(2, "0");
   const plainTitle = (text) => String(text ?? "").replace(/`/g, "");
   const minutesLabel = (minutes) => `${minutes} min read`;
   const countLabel = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-  const readMarkHtml = (label) => `<span class="read-mark">${CHECK_ICON}${esc(label)}</span>`;
+  const readMarkHtml = () => '<span class="f-tag is-pass">read</span>';
   const announce = (text) => {
     els.live.textContent = "";
     window.setTimeout(() => {
@@ -560,6 +615,7 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
       headLower: `${article.title} ${article.summary} ${tags.join(" ")}`.toLowerCase(),
       haystack: `${plain} ${tags.join(" ")}`.toLowerCase(),
       minutes: R.minutes(article),
+      headings: R.headings(article),
     };
   });
   const allTags = [...new Set(entries.flatMap((entry) => entry.tags))];
@@ -589,15 +645,23 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     const before = entry.plain.slice(start, at).replace(start > 0 ? /^\S*\s/ : /^/, "");
     const hit = entry.plain.slice(at, at + term.length);
     const after = entry.plain.slice(at + term.length, end);
-    return `<p class="row-snippet">${start > 0 ? "…" : ""}${esc(before)}<mark>${esc(hit)}</mark>${esc(after)}${end < entry.plain.length ? "…" : ""}</p>`;
+    return `<p class="entry-snippet">${start > 0 ? "…" : ""}${esc(before)}<mark>${esc(hit)}</mark>${esc(after)}${end < entry.plain.length ? "…" : ""}</p>`;
   };
 
-  const rowHtml = (entry, terms) => {
+  const sectionsHtml = (entry) => {
+    if (!entry.headings.length) return "";
+    const items = entry.headings
+      .map((item, index) => `<li><a href="#${esc(item.id)}"><span class="num">${pad2(index + 1)}</span><span>${esc(plainTitle(item.text))}</span></a></li>`)
+      .join("");
+    return `<div class="entry-side"><p class="cap">${pad2(entry.headings.length)} sections</p><ol class="sections" aria-label="Sections">${items}</ol></div>`;
+  };
+
+  const entryHtml = (entry, terms) => {
     const { article } = entry;
     const slug = esc(article.slug);
     const read = readSlugs.has(article.slug);
-    const tags = entry.tags.length ? `<span>${entry.tags.map(esc).join(", ")}</span>` : "";
-    return `<li class="row" id="row-${slug}"><div class="row-main"><h2 class="row-title"><a href="#${slug}">${R.inline(article.title)}</a></h2><p class="row-summary">${R.inline(article.summary)}</p>${snippetHtml(entry, terms)}</div><p class="row-meta"><span>${minutesLabel(entry.minutes)}</span>${tags}${read ? readMarkHtml("Read") : ""}</p></li>`;
+    const tags = entry.tags.map((tag) => `<span class="entry-tag">${esc(tag)}</span>`).join("");
+    return `<li class="entry" id="row-${slug}"><div class="entry-head"><span class="entry-num f-display" aria-hidden="true">${pad2(entry.index + 1)}</span><p class="entry-meta">${tags}<span>${minutesLabel(entry.minutes)}</span>${read ? readMarkHtml() : ""}</p></div><div class="entry-grid"><div class="entry-main"><h2 class="entry-title f-display"><a href="#${slug}">${R.inline(article.title)}</a></h2><p class="entry-summary">${R.inline(article.summary)}</p>${snippetHtml(entry, terms)}<span class="entry-read" aria-hidden="true">Read <span>→</span></span></div>${sectionsHtml(entry)}</div></li>`;
   };
 
   const chipButtons = [];
@@ -606,7 +670,7 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     const make = (tag, label) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "chip";
+      button.className = "f-chip";
       button.id = tag ? `chip-${R.slugify(tag)}` : "chip-all";
       const name = document.createElement("span");
       name.textContent = label;
@@ -620,28 +684,30 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
       chipButtons.push({ button, tag, count });
       els.chips.append(button);
     };
-    make("", "All");
-    allTags.forEach((tag) => make(tag, tag));
+    make("", "all");
+    allTags.forEach((tag) => make(tag, tag.toLowerCase()));
   };
 
   const updateChips = (terms) => {
     chipButtons.forEach(({ button, tag, count }) => {
       const total = entries.filter((entry) => matchesQuery(entry, terms) && matchesTag(entry, tag)).length;
-      count.textContent = String(total);
+      count.textContent = pad2(total);
       button.setAttribute("aria-pressed", String(state.tag === tag));
       button.setAttribute("aria-label", `${tag || "All"}, ${countLabel(total, "article")}`);
     });
   };
 
+  const readCount = () => entries.filter((entry) => readSlugs.has(entry.article.slug)).length;
+
   const resultMessage = (shown) => {
     const total = entries.length;
-    const read = entries.filter((entry) => readSlugs.has(entry.article.slug)).length;
+    const read = readCount();
     const query = state.query.trim();
-    if (!query && !state.tag) return `${countLabel(total, "article")}${read ? `. You have read ${read}.` : ""}`;
+    if (!query && !state.tag) return `${countLabel(total, "article")} · ${read} read`;
     const parts = [`${shown} of ${countLabel(total, "article")}`];
     if (state.tag) parts.push(`tagged ${state.tag}`);
     if (query) parts.push(`matching “${query}”`);
-    return parts.join(" ");
+    return parts.join(" · ");
   };
 
   const emptyMessage = () => {
@@ -655,12 +721,20 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
   const renderList = () => {
     const terms = queryTerms();
     const shown = entries.filter((entry) => matchesQuery(entry, terms) && matchesTag(entry, state.tag));
-    els.rows.innerHTML = shown.map((entry) => rowHtml(entry, terms)).join("");
+    els.rows.innerHTML = shown.map((entry) => entryHtml(entry, terms)).join("");
     els.rows.hidden = shown.length === 0;
     els.empty.hidden = shown.length > 0;
     els.emptyText.textContent = shown.length ? "" : emptyMessage();
     els.resultLine.textContent = resultMessage(shown.length);
     updateChips(terms);
+  };
+
+  const renderStats = () => {
+    const read = readCount();
+    els.count.textContent = pad2(entries.length);
+    els.countCap.textContent = entries.length === 1 ? "article on file" : "articles on file";
+    els.readChip.textContent = `${read} / ${entries.length} read`;
+    els.readChip.classList.toggle("has-read", read > 0);
   };
 
   const renderStart = () => {
@@ -669,8 +743,77 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     if (!first) return;
     const { article } = first;
     const read = readSlugs.has(article.slug);
-    els.start.innerHTML = `<h2 class="start-label" id="start-label">Start here</h2><p class="start-note">New to sqlws? Begin with this one.</p><p class="start-title"><a href="#${esc(article.slug)}">${R.inline(article.title)}</a></p><p class="start-summary">${R.inline(article.summary)}</p><p class="start-meta"><span class="start-cta" aria-hidden="true">${read ? "Read again" : "Start reading"} <span>→</span></span><span>${minutesLabel(first.minutes)}</span>${read ? readMarkHtml("Read") : ""}</p>`;
+    els.start.innerHTML = `<p class="f-eyebrow" id="start-label">Start here</p><h2 class="start-title f-display"><a href="#${esc(article.slug)}">${R.inline(article.title)}</a></h2><p class="start-summary">${R.inline(article.summary)}</p><p class="start-meta"><span class="f-btn is-primary start-cta" aria-hidden="true">${read ? "Read again" : "Start reading"} <span>→</span></span><span class="start-minutes">${minutesLabel(first.minutes)}</span>${read ? readMarkHtml() : ""}</p>`;
   };
+
+  const wrapToken = (className, text) => `<span class="${className}">${esc(text)}</span>`;
+
+  const highlightSql = (code) =>
+    code
+      .split("\n")
+      .map((line) => {
+        const commentAt = line.indexOf("--");
+        const body = commentAt >= 0 ? line.slice(0, commentAt) : line;
+        const comment = commentAt >= 0 ? line.slice(commentAt) : "";
+        const html = body
+          .split(/('(?:[^']|'')*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]+\b)/g)
+          .map((part, index) => {
+            if (index % 2 === 0) return esc(part);
+            if (part.startsWith("'")) return wrapToken("tok-str", part);
+            if (/^\d/.test(part)) return wrapToken("tok-num", part);
+            return SQL_KEYWORDS.has(part.toLowerCase()) ? wrapToken("tok-kw", part) : esc(part);
+          })
+          .join("");
+        if (!comment) return html;
+        return html + wrapToken(/^--\s*@(law|bound)\b/.test(comment) ? "tok-law" : "tok-com", comment);
+      })
+      .join("\n");
+
+  const highlightToml = (code) =>
+    code
+      .split("\n")
+      .map((line) => {
+        if (/^\s*#/.test(line)) return wrapToken("tok-com", line);
+        if (/^\s*\[\[?[^\]]*\]\]?\s*$/.test(line)) return wrapToken("tok-kw", line);
+        return line
+          .split(/("(?:[^"\\]|\\.)*"|\b\d+(?:\.\d+)?\b|\btrue\b|\bfalse\b)/g)
+          .map((part, index) => {
+            if (index % 2 === 0) return esc(part);
+            return wrapToken(part.startsWith('"') ? "tok-str" : "tok-num", part);
+          })
+          .join("");
+      })
+      .join("\n");
+
+  const highlightShell = (code) => {
+    let continued = false;
+    return code
+      .split("\n")
+      .map((line) => {
+        const trimmed = line.trim();
+        const isComment = trimmed.startsWith("#");
+        const prompt = !continued && trimmed && !isComment ? '<span class="tok-prompt" aria-hidden="true">$ </span>' : "";
+        continued = /\\\s*$/.test(line);
+        return isComment ? wrapToken("tok-com", line) : prompt + esc(line);
+      })
+      .join("\n");
+  };
+
+  const highlightOutput = (code) =>
+    esc(code)
+      .replace(/^(\s*)(PASS|FAIL)\b/gm, (match, space, word) => `${space}<span class="tok-${word === "PASS" ? "pass" : "fail"}">${word}</span>`)
+      .replace(/^(==&gt;.*)$/gm, '<span class="tok-com">$1</span>');
+
+  const CODE_KINDS = {
+    sql: { label: "sql", highlight: highlightSql },
+    toml: { label: "toml", highlight: highlightToml },
+    sh: { label: "shell", highlight: highlightShell },
+    bash: { label: "shell", highlight: highlightShell },
+    shell: { label: "shell", highlight: highlightShell },
+    text: { label: "output", highlight: highlightOutput, tag: "real output" },
+  };
+
+  const rawCode = new WeakMap();
 
   const enhanceHeadings = () => {
     els.body.querySelectorAll("h2[id], h3[id]").forEach((heading) => {
@@ -688,22 +831,21 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
   const enhanceCode = () => {
     els.body.querySelectorAll("figure.code").forEach((figure) => {
       const pre = figure.querySelector("pre");
-      if (!pre) return;
+      const code = pre ? pre.querySelector("code") : null;
+      if (!pre || !code) return;
       const lang = (figure.dataset.lang || "").toLowerCase();
+      const kind = CODE_KINDS[lang];
+      const raw = code.textContent;
+      rawCode.set(figure, raw);
+      if (kind) code.innerHTML = kind.highlight(raw);
       const box = document.createElement("div");
       box.className = "code-box";
-      const bar = document.createElement("div");
-      bar.className = "code-bar";
-      const label = document.createElement("span");
-      label.className = "code-lang";
-      label.textContent = LANG_NAMES[lang] || lang || "Code";
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "copy-code";
-      copy.textContent = "Copy";
-      bar.append(label, copy);
+      box.dataset.lang = lang;
+      box.classList.toggle("has-box", /[\u2500-\u257f]/.test(raw));
+      const tag = kind && kind.tag ? `<span class="f-tag">${esc(kind.tag)}</span>` : "";
+      box.innerHTML = `<div class="code-bar"><div class="f-tabs"><span class="is-active">${esc(kind ? kind.label : lang || "code")}</span></div><div class="code-tools">${tag}<button type="button" class="copy-code">Copy</button></div></div>`;
       pre.replaceWith(box);
-      box.append(bar, pre);
+      box.append(pre);
     });
   };
 
@@ -733,27 +875,28 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
   };
 
   const renderToc = (entry) => {
-    const items = R.headings(entry.article);
-    els.tocWrap.hidden = items.length === 0;
-    els.tocList.innerHTML = [`<li><a href="#${esc(entry.article.slug)}" data-target="">Beginning</a></li>`]
-      .concat(items.map((item) => `<li><a href="#${esc(item.id)}" data-target="${esc(item.id)}">${esc(plainTitle(item.text))}</a></li>`))
+    els.tocWrap.hidden = entry.headings.length === 0;
+    els.tocCount.textContent = `${pad2(entry.headings.length)} sections`;
+    els.tocList.innerHTML = [`<li><a href="#${esc(entry.article.slug)}" data-target=""><span class="num" aria-hidden="true">↑</span><span>Beginning</span></a></li>`]
+      .concat(
+        entry.headings.map(
+          (item, index) =>
+            `<li><a href="#${esc(item.id)}" data-target="${esc(item.id)}"><span class="num">${pad2(index + 1)}</span><span>${esc(plainTitle(item.text))}</span></a></li>`,
+        ),
+      )
       .join("");
   };
 
   const renderMeta = (entry) => {
     const read = readSlugs.has(entry.article.slug);
-    els.meta.innerHTML = `<span>${minutesLabel(entry.minutes)}</span>${read ? readMarkHtml("Read") : ""}`;
+    els.meta.innerHTML = `<span>${minutesLabel(entry.minutes)}</span><span>${pad2(entry.headings.length)} sections</span>${read ? readMarkHtml() : ""}`;
   };
 
   const renderReadStatus = (justMarked) => {
     const read = readSlugs.has(state.slug);
     els.readStatus.classList.toggle("is-read", read);
     els.readUndo.hidden = !read;
-    if (!read) {
-      els.readText.textContent = "";
-      return;
-    }
-    els.readText.innerHTML = `${CHECK_ICON}${justMarked ? "Marked as read" : "You have read this article"}`;
+    els.readText.textContent = read ? (justMarked ? "Marked as read" : "You have read this article") : "";
   };
 
   const renderEnd = (entry) => {
@@ -766,9 +909,9 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     if (next) {
       els.nextUp.href = `#${next.article.slug}`;
       els.nextLabel.textContent = following ? "Next up" : "Not read yet";
+      els.nextMinutes.textContent = `${pad2(next.index + 1)} · ${minutesLabel(next.minutes)}`;
       els.nextTitle.innerHTML = R.inline(next.article.title);
       els.nextSummary.innerHTML = R.inline(next.article.summary);
-      els.nextMinutes.textContent = minutesLabel(next.minutes);
       els.nextMeta.innerHTML = `${following ? "Read next" : "Read it now"} <span aria-hidden="true">→</span>`;
     }
     const previous = entries[entry.index - 1];
@@ -782,8 +925,7 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
   const renderReader = (entry) => {
     const { article } = entry;
     state.slug = article.slug;
-    els.tags.textContent = entry.tags.join(" · ");
-    els.tags.hidden = entry.tags.length === 0;
+    els.tags.textContent = [`${pad2(entry.index + 1)}`, ...entry.tags].join(" · ");
     els.title.innerHTML = R.inline(article.title);
     els.summary.innerHTML = R.inline(article.summary);
     const tldr = Array.isArray(article.tldr) ? article.tldr : [];
@@ -890,12 +1032,13 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     return { view: "reader", entry, targetId: raw === entry.article.slug ? "" : raw };
   };
 
-  const listTop = () => Math.max(0, els.listArea.getBoundingClientRect().top + window.scrollY - 8);
+  const listTop = () => Math.max(0, els.listArea.getBoundingClientRect().top + window.scrollY - BAR_OFFSET - 8);
 
   const showIndex = (fromNav) => {
     const cameFrom = state.view === "reader" ? state.slug : "";
     state.view = "index";
     state.slug = "";
+    document.body.dataset.view = "index";
     closeToc(false);
     els.readBar.hidden = true;
     els.readerView.hidden = true;
@@ -903,6 +1046,7 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     els.indexView.hidden = false;
     document.title = INDEX_TITLE;
     els.search.value = state.query;
+    renderStats();
     renderStart();
     renderList();
     const top = state.scrollToList ? listTop() : state.indexScrollY;
@@ -916,7 +1060,7 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     }
     if (!fromNav || !cameFrom) return;
     const row = byId(`row-${cameFrom}`);
-    const link = row ? row.querySelector(".row-title a") : null;
+    const link = row ? row.querySelector(".entry-title a") : null;
     if (!link) return;
     const box = row.getBoundingClientRect();
     if (box.bottom > 0 && box.top < window.innerHeight) link.focus({ preventScroll: true });
@@ -936,6 +1080,7 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
     const same = state.view === "reader" && state.slug === entry.article.slug;
     if (state.view === "index") state.indexScrollY = window.scrollY;
     state.view = "reader";
+    document.body.dataset.view = "reader";
     if (!same) renderReader(entry);
     els.indexHead.hidden = true;
     els.indexView.hidden = true;
@@ -1073,8 +1218,9 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
   els.body.addEventListener("click", (event) => {
     const copy = event.target.closest("button.copy-code");
     if (copy) {
-      const code = copy.closest("figure.code")?.querySelector("pre code");
-      copyToClipboard(code ? code.textContent : "", copy, "Code copied");
+      const figure = copy.closest("figure.code");
+      const code = figure ? rawCode.get(figure) ?? figure.querySelector("pre code")?.textContent : "";
+      copyToClipboard(code ?? "", copy, "Code copied");
       return;
     }
     const anchor = event.target.closest("button.heading-link");
@@ -1085,10 +1231,15 @@ LEFT JOIN payments p ON o.order_id = p.order_id</code></pre>
   });
 
   let scrollQueued = false;
+  const checkReachedEnd = () => {
+    if (state.view !== "reader") return;
+    if (els.sentinel.getBoundingClientRect().top < window.innerHeight) markRead(state.slug);
+  };
   const onScrollFrame = () => {
     scrollQueued = false;
     updateProgress();
     updateCurrentHeading();
+    checkReachedEnd();
   };
   window.addEventListener(
     "scroll",

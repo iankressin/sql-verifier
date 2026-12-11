@@ -24,8 +24,13 @@ Then open <http://localhost:8000/>. You can also open `site/prototype/index.html
 | Articles | B | Index, then focused reader | `articles/b.html` |
 | Articles | C | Handbook, one long page | `articles/c.html` |
 
+## Visual language
+
+Round 2 matches the look of the asof family (asof.sh and blockjuice.asof.sh). It is dark only, with a dot-grid ground and Martian Mono for the interface, headlines and code. Prose is in Geist. Panels have hairline borders, file-name tabs and status bars. sqlws takes lavender as its accent; asof uses coral and blockjuice uses red. PASS is mint and FAIL is red. All of it lives in `shared/family.css`.
+
 ## Shared pieces
 
+* `shared/family.css`: the family tokens and a few primitives (eyebrow, panel, tabs, tag, chip, button, status bar, syntax colours).
 * `shared/switcher.js`: the variant bar. It stays hidden on any page that carries `<meta name="sqlws-env" content="production">`.
 * `shared/toy.js`: a brute-force checker for the `orders` and `payments` example. It tries every database with up to 3 rows per table, using the values -1, 0 and 1. sqlws itself does not enumerate like this: Z3 reasons about every value at once.
 * `shared/examples.js`: real `sqlws` output copied from the README.

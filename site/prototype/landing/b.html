@@ -4,283 +4,232 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sqlws playground landing</title>
-<meta name="claude:search" content="Landing page variant B for sqlws, a static SQL verifier. The first screen is a working playground on a green band: pick a query, a law, axioms and a bound, press Check, and watch a small search end in a proof or in counterexample tables. Below it sit real CLI output, a clickable pipeline diagram, the seven laws, exit codes and install steps.">
+<meta name="claude:search" content="Landing page variant B for sqlws, a static SQL verifier, in the dark asof family style. The first screen is a working instrument: pick a query file, a law, axioms and a bound, press Check, and watch a small search end in a proof or in glowing counterexample tables. Below sit real CLI output in a terminal panel, a clickable pipeline, the seven laws, exit codes and install steps.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600&display=swap">
+<link rel="stylesheet" href="../shared/family.css">
 <style>
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
-:root{
-  color-scheme:light dark;
-  --f-title:"Space Grotesk",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
-  --f-body:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --f-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --bg:light-dark(#ffffff,#07130d);
-  --ink:light-dark(#0b0b10,#e8f2ec);
-  --code-ink:light-dark(#2a3038,#cbdad2);
-  --muted:light-dark(#4b5560,#9cb3a7);
-  --rule:light-dark(#dfe7e3,#1d3428);
-  --signal:#00a862;
-  --signal-ink:light-dark(#00774a,#43dc9c);
-  --band:light-dark(#00a862,#0b4a2f);
-  --band-ink:light-dark(#0b0b10,#eaf5ef);
-  --panel:light-dark(#ffffff,#0a1711);
-  --panel-rule:light-dark(#d5e4dc,#21392d);
-  --mist:light-dark(#eafaf2,#10261b);
-  --code:light-dark(#f5f9f7,#07110c);
-  --track:light-dark(#c3d0c9,#2d4538);
-  --fail:light-dark(#a3123a,#ff8fa3);
-  --fail-on:light-dark(#ffffff,#1a0509);
-  --fail-bg:light-dark(#f8e1e8,#3d1322);
-  --fail-soft:light-dark(#fdf4f6,#190a10);
-  --fail-rel:light-dark(#fbebf0,#2a0e18);
-  --pass-bg:light-dark(#e6f8ee,#0c2418);
-  --btn:light-dark(#0b0b10,#00c271);
-  --btn-ink:light-dark(#ffffff,#03100a);
-  --btn-hover:light-dark(#272735,#1fd88a);
-  --focus:light-dark(#0b0b10,#8af5c4);
-  --term:light-dark(#0b0b10,#020805);
-  --term-ink:#e2ece6;
-  --shadow:light-dark(rgba(0,45,24,.5),rgba(0,0,0,.7));
-}
-:root[data-theme=light]{color-scheme:light}
-:root[data-theme=dark]{color-scheme:dark}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.55 var(--f-body);overflow-x:clip;padding-bottom:90px}
+body{padding-bottom:90px}
 a{color:inherit}
-code,pre,output{font-family:var(--f-mono);font-variant-ligatures:none}
 button{font:inherit;color:inherit}
-h1,h2,h3{font-family:var(--f-title);font-weight:500;line-height:1.05;letter-spacing:-.02em;margin:0}
-p{margin:0}
-:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+p,h1,h2,h3,figure{margin:0}
+.f-tag{font-size:11px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
-.wrap{max-width:1240px;margin:0 auto;padding:0 24px}
+.wrap{max-width:1320px;margin:0 auto;padding:0 var(--pad)}
+section[id]{scroll-margin-top:calc(var(--top) + 12px)}
 
-.top{border-bottom:1px solid var(--rule);background:var(--bg)}
-.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:4px 20px;min-height:60px;padding-top:6px;padding-bottom:6px}
-.brand{display:inline-flex;align-items:center;gap:9px;font:600 23px/1 var(--f-title);letter-spacing:-.03em;text-decoration:none;min-height:44px}
-.brand svg{color:var(--signal);flex:none}
-.def{flex:1 1 300px;color:var(--muted);font-size:15px;line-height:1.4}
-.nav{display:flex;gap:2px;margin-left:auto}
-.nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:10px;text-decoration:none;font-size:15px;font-weight:500}
-.nav a:hover{background:var(--mist)}
+.top{position:sticky;top:0;z-index:40;background:var(--ground);border-bottom:1px solid var(--line)}
+.top .wrap{display:flex;align-items:center;gap:16px;min-height:var(--top)}
+.brand{display:inline-flex;align-items:center;min-height:44px;font:600 18px/1 var(--mono);letter-spacing:-.03em;color:var(--ink);text-decoration:none}
+.brand i{display:inline-block;width:2px;height:20px;margin:0 4px;background:var(--accent)}
+.def-nav{padding-left:16px;border-left:1px solid var(--line);font:400 11.5px/1.4 var(--mono);color:var(--ink-faint)}
+.nav{display:flex;align-items:center;gap:6px;margin-left:auto}
+.lnk{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;font:400 12.5px/1 var(--mono);color:var(--ink-dim);text-decoration:none}
+.lnk:hover{color:var(--ink)}
+.nav-chip{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 12px;margin-left:6px;border:1px solid var(--line-2);border-radius:4px;font:400 12px/1 var(--mono);color:var(--ink-dim);white-space:nowrap}
+.nav-chip i{width:8px;height:8px;background:var(--ink-faint)}
+.nav-chip[data-state=fail] i{background:var(--fail)}
+.nav-chip[data-state=pass] i{background:var(--pass)}
+.nav-chip[data-state=checking] i{background:var(--accent)}
+.nav-cta{margin-left:6px}
 
-.band{background:var(--band);color:var(--band-ink)}
-.band>.wrap{padding-top:18px;padding-bottom:28px}
-.intro{margin-bottom:14px}
-.intro h1{font-size:clamp(32px,3.1vw,40px)}
-.intro p{margin-top:6px;font-size:17px;max-width:68ch}
-.console{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.06fr);gap:18px;align-items:start}
-.pane{background:var(--panel);color:var(--ink);border-radius:18px;padding:14px 20px 20px;box-shadow:0 1px 2px var(--shadow),0 22px 44px -30px var(--shadow)}
-.pane-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:28px;margin-bottom:6px}
-.pane-head h2{font-size:21px;letter-spacing:-.01em}
-.pane-head .hint{font-size:14px;color:var(--muted)}
+.hero{padding:20px 0 16px}
+.def-hero{margin-top:10px;font:400 12px/1.5 var(--mono);color:var(--ink-faint);display:none}
+.hero h1{margin-top:10px;font-size:clamp(34px,4.5vw,52px)}
+.hero .lead{margin-top:8px;font-size:17px;color:var(--ink-dim);max-width:72ch}
+.hero .lead b{color:var(--ink);font-weight:500}
 
-.field+.field{margin-top:11px}
-.field-label{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 10px;margin-bottom:6px;font-size:14px;line-height:1.35}
-.field-label b{font-size:15px;font-weight:600}
-.field-label span{color:var(--muted)}
+.console{display:grid;grid-template-columns:minmax(0,1.18fr) minmax(0,1fr);gap:16px;align-items:start}
+.panel{display:flex;flex-direction:column;overflow:hidden}
+.ptabs{flex:none}
+.ptabs>button{min-height:44px;padding:0 12px;border:0;border-right:1px solid var(--line);background:transparent;font:inherit;color:var(--ink-dim);cursor:pointer;white-space:nowrap}
+.ptabs>button:hover{color:var(--ink)}
+.ptabs>[aria-pressed="true"]{color:var(--ink);background:var(--bg-2);box-shadow:inset 0 2px 0 var(--accent)}
+.ptabs>.spacer{flex:1 1 auto;padding:0}
+.ptabs>.tagcell{display:flex;align-items:center;gap:6px;padding:0 12px;border-right:0}
+.ptabs>.is-active{display:flex;align-items:center}
+.pbody{padding:14px 16px}
+.panel>.f-status{margin-top:auto}
+.f-status .push{margin-left:auto;border-left:1px solid var(--line)}
+.f-status .is-fail{color:var(--fail)}
+.f-status .is-pass{color:var(--pass)}
+.f-status .is-checking{color:var(--accent)}
 
-.seg{display:flex;flex-wrap:wrap;gap:3px;padding:4px;background:var(--mist);border-radius:13px}
-.seg button{flex:1 1 auto;min-height:44px;padding:0 12px;border:0;border-radius:10px;background:transparent;font-size:15px;font-weight:500;cursor:pointer;white-space:nowrap}
-.seg button:hover{background:light-dark(rgba(255,255,255,.7),rgba(255,255,255,.05))}
-.seg button[aria-pressed=true],.seg button[aria-selected=true]{background:var(--panel);box-shadow:0 1px 2px var(--shadow),0 0 0 1px var(--panel-rule);font-weight:600}
+.well{background:var(--well);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.well pre{margin:0;padding:9px 14px 9px 0;overflow-x:auto;font:400 12.5px/1.7 var(--mono);color:var(--ink)}
+.well-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;padding:8px 12px;border-bottom:1px solid var(--line);font:400 11.5px/1.3 var(--mono);color:var(--ink-faint)}
+.well-head code{color:var(--ink)}
+.ln{display:inline-block;width:38px;padding-right:14px;text-align:right;color:var(--ink-faint);opacity:.55;user-select:none}
 
-.codebox{margin-top:9px;border:1px solid var(--panel-rule);border-radius:12px;background:var(--code);overflow:hidden}
-.codebox-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;padding:7px 14px;border-bottom:1px solid var(--panel-rule);font-size:13.5px;color:var(--muted)}
-.codebox-head code{color:var(--ink);font-size:13.5px;font-weight:600}
-.codebox pre{margin:0;padding:10px 14px;overflow-x:auto;font-size:13.5px;line-height:1.5;color:var(--code-ink)}
-.tok-kw{color:var(--ink);font-weight:700}
-.tok-c{color:var(--muted)}
-.tok-law{color:var(--signal-ink);font-weight:600}
-
-.chips{display:grid;grid-template-columns:minmax(0,1.16fr) minmax(0,1fr);gap:8px}
-.chip{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-height:44px;padding:7px 30px 8px 12px;border:1.5px solid var(--panel-rule);border-radius:12px;background:var(--panel);text-align:left;cursor:pointer}
-.chip code{font-size:14px;font-weight:600}
-.chip span{font-size:13.5px;line-height:1.35;color:var(--muted)}
-.chip:hover{border-color:var(--muted)}
-.chip::after{content:"";position:absolute;top:11px;right:11px;width:11px;height:11px;border-radius:50%;border:1.5px solid var(--panel-rule)}
-.chip[aria-pressed=true]{border-color:var(--ink);background:var(--mist)}
-.chip[aria-pressed=true]::after{background:var(--signal);border-color:var(--signal)}
-
+.grp{margin-top:13px}
+.grp-label{display:flex;flex-wrap:wrap;gap:0 10px;margin-bottom:8px;font:400 11.5px/1.5 var(--mono);color:var(--ink-faint)}
+.grp-label b{font-weight:500;color:var(--ink-dim)}
+.chips{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.chips .f-chip{flex-direction:column;align-items:flex-start;gap:4px;min-height:44px;padding:8px 12px;text-align:left}
+.chips .f-chip code{font:500 12px/1.2 var(--mono)}
+.chips .f-chip span{font:400 11px/1.4 var(--mono);color:var(--ink-faint)}
+.chips .f-chip[aria-pressed="true"] span{color:var(--ink-dim)}
 .switches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.sw{display:flex;align-items:flex-start;gap:10px;width:100%;min-height:44px;padding:8px 12px;border:1.5px solid var(--panel-rule);border-radius:12px;background:var(--panel);text-align:left;cursor:pointer}
-.sw:hover{border-color:var(--muted)}
-.track{position:relative;flex:none;width:38px;height:22px;margin-top:1px;border-radius:99px;background:var(--track);transition:background-color .15s}
-.thumb{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .15s}
-.sw[aria-checked=true]{border-color:var(--signal)}
-.sw[aria-checked=true] .track{background:var(--signal)}
-.sw[aria-checked=true] .thumb{transform:translateX(16px)}
-.sw-text{font-size:14.5px;font-weight:600;line-height:1.3}
+.switches .f-chip{align-items:flex-start;min-height:44px;padding:8px 12px;text-align:left;font-size:11.5px;line-height:1.45}
+.box{flex:none;width:12px;height:12px;margin-top:2px;border:1px solid currentColor;border-radius:2px}
+.switches .f-chip[aria-checked="true"] .box{background:var(--accent);box-shadow:inset 0 0 0 2px var(--bg)}
+#axiom-toml{margin-top:8px}
 
-.run{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px 20px;margin-top:11px}
-.bound .field-label{margin-bottom:0}
-.bound output{margin-left:auto;font-size:14px;font-weight:600;color:var(--ink)}
-.range-row{display:flex;align-items:center;gap:10px;font:13px/1 var(--f-mono);color:var(--muted)}
-.range{flex:1 1 auto;display:block;width:100%;height:34px;margin:0;font-size:16px;accent-color:var(--signal-ink);cursor:pointer}
-.check{min-height:54px;min-width:168px;padding:0 34px;border:0;border-radius:14px;background:var(--btn);color:var(--btn-ink);font:600 19px/1 var(--f-body);letter-spacing:-.01em;cursor:pointer;box-shadow:0 1px 0 rgba(0,0,0,.2)}
-.check:hover{background:var(--btn-hover)}
-.check:active{transform:translateY(1px)}
+.run{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px 20px;margin-top:14px}
+.bound-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 10px;font:400 11.5px/1.5 var(--mono);color:var(--ink-faint)}
+.bound-head b{font-weight:500;color:var(--ink-dim)}
+.bound-head output{margin-left:auto;color:var(--ink);font-size:12px}
+.range-row{display:flex;align-items:center;gap:12px;font:400 11.5px/1 var(--mono);color:var(--ink-faint)}
+.range{flex:1 1 auto;display:block;width:100%;height:34px;margin:0;background:transparent;font-size:16px;cursor:pointer;-webkit-appearance:none;appearance:none}
+.range::-webkit-slider-runnable-track{height:2px;background:var(--line-2)}
+.range::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-6px;border-radius:2px;background:var(--accent)}
+.range::-moz-range-track{height:2px;background:var(--line-2)}
+.range::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:2px;background:var(--accent)}
+.check{min-height:48px;min-width:168px;font-size:13.5px}
 
-.status{display:inline-flex;align-items:center;min-height:28px;padding:0 11px;border-radius:99px;background:var(--mist);color:var(--muted);font:700 13px/1 var(--f-mono)}
-.status[data-state=fail]{background:var(--fail);color:var(--fail-on)}
-.status[data-state=pass]{background:var(--signal);color:#03100a}
-.kgrid{display:grid;gap:9px}
-.krow{display:grid;grid-template-columns:54px minmax(0,1fr) 150px;align-items:center;gap:12px;font-size:14px}
-.krow .k{font:600 14px/1 var(--f-mono)}
-.bar{position:relative;height:12px;border-radius:99px;background:var(--mist);overflow:hidden}
-.fill{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--signal)}
-.krow.is-fail .fill{background:var(--fail)}
-.krow.is-skip .bar{background:transparent;box-shadow:inset 0 0 0 1.5px var(--panel-rule)}
-.kcount{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.kcount b{color:var(--ink);font-weight:600}
-.krow.is-fail .kcount em{color:var(--fail);font-style:normal;font-weight:600}
-.kcap{margin-top:9px;font-size:13.5px;color:var(--muted)}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid var(--line)}
+.stat{padding:14px 16px 13px;border-right:1px solid var(--line)}
+.stat:last-child{border-right:0}
+.stat b{display:block;font-size:clamp(28px,3vw,38px);color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat span{display:block;margin-top:8px;font:400 11px/1.3 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint)}
+.stat.is-fail b{color:var(--fail);text-shadow:0 0 18px rgba(255,122,142,.35)}
+.stat.is-pass b{color:var(--pass)}
+.stat.is-dim b{color:var(--ink-faint)}
+.kgrid{display:grid;gap:10px;padding:14px 16px 4px}
+.krow{display:grid;grid-template-columns:52px minmax(0,1fr) auto;align-items:center;gap:12px;font:400 11.5px/1.3 var(--mono);color:var(--ink-dim)}
+.bar{position:relative;height:2px;background:var(--line-2)}
+.fill{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--pass)}
+.krow.is-fail .fill{background:var(--fail);box-shadow:0 0 8px var(--fail)}
+.krow.is-skip .bar{background:repeating-linear-gradient(90deg,var(--line-2) 0 4px,transparent 4px 8px)}
+.kcount{text-align:right;white-space:nowrap;color:var(--ink-faint);font-variant-numeric:tabular-nums}
+.kcount b{color:var(--ink);font-weight:500}
+.krow.is-fail .kcount em{color:var(--fail);font-style:normal}
+.kcap{padding:8px 16px 14px;border-bottom:1px solid var(--line);font:400 11.5px/1.5 var(--mono);color:var(--ink-faint)}
 
-.verdict{margin-top:14px}
-.card{border-radius:14px;padding:15px 16px 16px;border:1.5px solid var(--panel-rule)}
-.card.fail{border-color:var(--fail);background:var(--fail-soft)}
-.card.pass{border-color:var(--signal);background:var(--pass-bg)}
-.card.wait{border-style:dashed}
-.card-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
-.pill{padding:5px 8px;border-radius:7px;font:700 13px/1 var(--f-mono)}
-.fail .pill{background:var(--fail);color:var(--fail-on)}
-.pass .pill{background:var(--signal);color:#03100a}
-.card-law{font-size:13.5px;font-weight:600;overflow-wrap:anywhere}
-.card-title{margin-top:9px;font:500 24px/1.1 var(--f-title);letter-spacing:-.015em}
-.card-sub{margin-top:5px;font-size:15px;line-height:1.45}
-.card.wait .card-title{font-size:20px}
-.card.wait .card-sub{color:var(--muted)}
-.viol{margin-top:10px;font:600 14px/1.45 var(--f-mono);color:var(--fail);overflow-wrap:anywhere}
-.viol span{font-weight:500;color:var(--muted)}
-.why{margin-top:4px;font-size:15px;line-height:1.45}
-.tables{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:13px}
-.tbl{margin:0}
+.verdict{padding:16px}
+.v-title{font-size:26px;color:var(--ink)}
+.v-title.is-fail{color:var(--fail)}
+.v-title.is-pass{color:var(--pass)}
+.v-sub{margin-top:6px;font-size:16px;line-height:1.5;color:var(--ink-dim)}
+.viol{margin-top:12px;font:400 12px/1.55 var(--mono);color:var(--fail);overflow-wrap:anywhere}
+.viol span{color:var(--ink-faint)}
+.why{margin-top:6px;font-size:16px;line-height:1.5;color:var(--ink)}
+.tables{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
 .tbl.out{grid-column:1/-1}
-.tbl figcaption{margin-bottom:5px;font-size:13.5px;color:var(--muted)}
-.tbl figcaption code{color:var(--ink);font-weight:600;font-size:13.5px}
-.tscroll{overflow-x:auto;border:1px solid var(--panel-rule);border-radius:10px;background:var(--panel)}
-.tbl table{width:100%;border-collapse:collapse;font:14px/1.3 var(--f-mono);font-variant-numeric:tabular-nums}
-.tbl th{padding:7px 10px;border-bottom:1px solid var(--panel-rule);background:var(--code);color:var(--muted);font-size:13px;font-weight:500;text-align:left;white-space:nowrap}
-.tbl td{padding:7px 10px;border-top:1px solid var(--panel-rule);white-space:nowrap}
+.tbl figcaption{margin-bottom:6px;font:400 11.5px/1.3 var(--mono);color:var(--ink-faint)}
+.tbl figcaption code{color:var(--ink)}
+.tscroll{overflow-x:auto;border:1px solid var(--line);border-radius:4px;background:var(--well)}
+.tbl table{width:100%;border-collapse:collapse;font:400 12px/1.3 var(--mono);font-variant-numeric:tabular-nums}
+.tbl th{padding:8px 12px;border-bottom:1px solid var(--line);font-weight:400;color:var(--ink-faint);text-align:right;white-space:nowrap}
+.tbl td{padding:8px 12px;border-top:1px solid var(--line);color:var(--ink);text-align:right;white-space:nowrap}
 .tbl tbody tr:first-child td{border-top:0}
-.tbl tr.rel td{background:var(--fail-rel)}
-.tbl tr.hot td{background:var(--fail-bg);color:var(--fail);font-weight:700}
+.tbl tr.rel td{background:rgba(255,122,142,.05)}
+.tbl tr.hot td{background:var(--fail-wash);color:var(--fail);text-shadow:0 0 10px rgba(255,122,142,.6)}
+.tbl tr.hot td:first-child{box-shadow:inset 2px 0 0 var(--fail)}
 .tbl td.null{font-style:italic}
-.tbl tr.empty td{color:var(--muted);font:italic 14px/1.3 var(--f-body)}
-.tbl tr.ghost td{color:var(--fail);font:600 14px/1.3 var(--f-body);background:repeating-linear-gradient(-45deg,transparent 0 6px,var(--fail-rel) 6px 12px)}
-.legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:9px;font-size:13.5px;color:var(--muted)}
-.legend span{display:inline-flex;align-items:center;gap:6px}
-.legend i{display:inline-block;width:14px;height:14px;border-radius:4px;border:1px solid var(--fail)}
-.legend .sw-hot{background:var(--fail-bg)}
-.legend .sw-rel{background:var(--fail-rel);border-color:var(--panel-rule)}
-.meta{margin-top:11px;font-size:14.5px;color:var(--muted)}
-.meta b{color:var(--ink);font-weight:600}
-.note{margin-top:12px;font-size:13.5px;line-height:1.45;color:var(--muted)}
-.note b{color:var(--ink);font-weight:600}
+.tbl tr.empty td{color:var(--ink-faint);text-align:left}
+.tbl tr.ghost td{color:var(--fail);text-align:left;background:repeating-linear-gradient(-45deg,transparent 0 6px,var(--fail-wash) 6px 12px)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:10px;font:400 11.5px/1.4 var(--mono);color:var(--ink-faint)}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.legend i{display:inline-block;width:10px;height:10px;border:1px solid var(--fail)}
+.legend .sw-hot{background:var(--fail-wash);box-shadow:0 0 6px rgba(255,122,142,.5)}
+.legend .sw-rel{background:rgba(255,122,142,.05);border-color:var(--line-2)}
+.meta{margin-top:12px;font:400 12px/1.5 var(--mono);color:var(--ink-faint)}
+.meta b{color:var(--ink);font-weight:500}
+.note{padding:12px 16px;border-top:1px solid var(--line);font:400 11.5px/1.65 var(--mono);color:var(--ink-dim)}
+.note::before{content:"› ";color:var(--accent)}
+.note b{color:var(--ink);font-weight:500}
 
-.sec{padding:76px 0}
-.sec-head{max-width:760px;margin-bottom:26px}
-.sec-head h2{font-size:clamp(32px,3.8vw,44px)}
-.sec-head p{margin-top:12px;font-size:17px;color:var(--muted);max-width:64ch}
-.tabs{display:flex;flex-wrap:wrap;gap:3px;width:fit-content;max-width:100%;padding:4px;background:var(--mist);border-radius:13px}
-.tabs button{flex:1 1 auto;min-height:44px;padding:0 16px;border:0;border-radius:10px;background:transparent;font-size:15px;font-weight:500;cursor:pointer;text-align:center}
-.tabs button:hover{background:light-dark(rgba(255,255,255,.7),rgba(255,255,255,.05))}
-.cli{display:grid;grid-template-columns:minmax(0,4.5fr) minmax(0,7.5fr);gap:24px 28px;margin-top:20px;align-items:start}
-.cli-left,.cli-right{display:grid;gap:14px}
-.cli-explain{font-size:18px;line-height:1.5}
-.cli-left .codebox{margin-top:0}
-.cli-left .codebox pre{font-size:13px}
-.cmd-label{font-size:14px;font-weight:600;margin-bottom:6px}
-.cmd{display:flex;align-items:center;gap:8px;padding:5px 5px 5px 14px;border:1px solid var(--panel-rule);border-radius:12px;background:var(--code)}
-.cmd code{flex:1 1 auto;padding:9px 0;font-size:14px;overflow-wrap:anywhere}
-.cmd code::before{content:"$ ";color:var(--muted)}
-.copy{flex:none;min-height:44px;min-width:76px;padding:0 14px;border:1.5px solid var(--panel-rule);border-radius:9px;background:var(--panel);font-size:14px;font-weight:600;cursor:pointer}
-.copy:hover{border-color:var(--ink)}
-.term{border-radius:16px;background:var(--term);color:var(--term-ink);overflow:hidden;box-shadow:0 0 0 1px light-dark(transparent,#1b3127)}
-.term-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;border-bottom:1px solid rgba(255,255,255,.1);font:13px/1.2 var(--f-mono);color:#a7bab0}
-.exit{padding:4px 8px;border-radius:6px;font-weight:700;color:#03100a;background:#3fd897}
-.exit.is-fail{background:#ff8fa3;color:#1a0509}
-.term pre{margin:0;padding:16px;overflow:auto;max-height:600px;font:13px/1.25 var(--f-mono)}
-.t-fail{color:#ff8fa3;font-weight:700}
-.t-pass{color:#43dc9c;font-weight:700}
-.t-head{color:#ffffff;font-weight:600}
-.t-viol{color:#ffc4cf}
+.sec{padding:96px 0;border-top:1px solid var(--line)}
+.sec-head{max-width:820px;margin-bottom:28px}
+.sec-head h2{margin-top:16px;font-size:clamp(34px,5.4vw,68px)}
+.sec-head .lead{margin-top:14px;font-size:17px;color:var(--ink-dim);max-width:64ch}
+.sec-head .lead code{font-size:14px;color:var(--ink)}
+.chiprow{display:flex;flex-wrap:wrap;gap:8px}
+.chiprow .f-chip{min-height:44px}
+.cli{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:16px;margin-top:16px;align-items:start}
+.cli .well{border-width:0;border-radius:0}
+.cli .well pre{font-size:12px}
+.cli-schema-head{border-top:1px solid var(--line)}
+.explain{padding:14px 16px;border-top:1px solid var(--line);font-size:16.5px;line-height:1.5;color:var(--ink-dim)}
+.explain::before{content:"› ";font-family:var(--mono);color:var(--accent)}
+.cmdline{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line)}
+.cmdline code{flex:1 1 auto;font:400 12px/1.5 var(--mono);color:var(--ink);overflow-wrap:anywhere}
+.cmdline code::before{content:"$ ";color:var(--accent)}
+.copy{flex:none;min-width:78px}
+.term-out{margin:0;padding:14px 16px;overflow:auto;max-height:620px;background:var(--well);font:400 11.5px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;color:var(--ink);font-variant-ligatures:none}
+.t-box{color:var(--ink-faint)}
+.t-fail{color:var(--fail);font-weight:700}
+.t-pass{color:var(--pass);font-weight:700}
+.t-head{color:var(--ink);font-weight:700}
+.t-viol{color:var(--fail)}
 
-.mistband{background:var(--mist)}
-.pipe{display:flex;align-items:center;gap:8px}
+.pipe{display:flex;align-items:center;gap:8px;padding:28px 20px}
 .pipe-in{display:flex;flex-direction:column;gap:10px;flex:1 1 0}
-.stage{flex:1 1 0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;min-height:92px;padding:14px 16px;border:1.5px solid var(--panel-rule);border-radius:14px;background:var(--panel);text-align:left;cursor:pointer}
-.pipe-in .stage{min-height:76px;flex:none}
-.stage b{font:500 20px/1.1 var(--f-title);letter-spacing:-.01em}
-.stage.is-file b{font:600 16px/1.2 var(--f-mono);letter-spacing:0}
-.stage small{font-size:13.5px;line-height:1.35;color:var(--muted)}
-.stage:hover{border-color:var(--muted)}
-.stage[aria-pressed=true]{border-color:var(--ink);box-shadow:0 0 0 1.5px var(--ink)}
-.stage.is-solver{background:var(--band);color:var(--band-ink);border-color:var(--band)}
-.stage.is-solver small{color:inherit}
-.stage.is-solver[aria-pressed=true]{border-color:var(--ink)}
+.stage{flex:1 1 0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:8px;min-height:96px;padding:14px 16px;border:1px solid var(--line-2);border-radius:4px;background:var(--bg-2);text-align:left;cursor:pointer}
+.pipe-in .stage{flex:none;min-height:80px}
+.stage b{font:500 13px/1.2 var(--mono);color:var(--ink)}
+.stage small{font:400 11.5px/1.45 var(--mono);color:var(--ink-faint)}
+.stage:hover{border-color:var(--ink-faint)}
+.stage[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-wash);box-shadow:inset 0 2px 0 var(--accent)}
+.stage[aria-pressed="true"] b{color:var(--accent)}
+.stage.is-solver{border-color:color-mix(in srgb,var(--accent) 55%,transparent)}
 .ksteps{display:flex;flex-wrap:wrap;gap:4px}
-.ksteps i{padding:3px 6px;border-radius:6px;background:light-dark(rgba(255,255,255,.85),rgba(255,255,255,.1));font:600 13px/1.2 var(--f-mono);font-style:normal}
-.outs{display:grid;gap:2px;font:13.5px/1.35 var(--f-mono);color:var(--muted)}
-.outs .o-pass{color:var(--signal-ink);font-weight:700}
-.outs .o-fail{color:var(--fail);font-weight:700}
-.arr{flex:none;width:34px;height:16px;color:var(--ink)}
-.pipe-caption{margin-top:18px;padding:18px 20px;border-radius:14px;background:var(--panel);min-height:92px}
-.pipe-caption h3{font-size:22px}
-.pipe-caption p{margin-top:6px;max-width:68ch}
-.k-note{margin-top:16px;max-width:72ch;font-size:16px}
-.k-note code{font-size:15px}
+.ksteps i{padding:3px 6px;border:1px solid var(--line-2);border-radius:3px;font:400 11px/1.2 var(--mono);font-style:normal;color:var(--ink-dim)}
+.outs{display:grid;gap:3px;font:400 11.5px/1.35 var(--mono);color:var(--ink-faint)}
+.outs .o-pass{color:var(--pass)}
+.outs .o-fail{color:var(--fail)}
+.arr{flex:none;width:30px;height:14px;color:var(--ink-faint)}
+.pipe-caption{padding:14px 16px;border-top:1px solid var(--line);min-height:84px}
+.pipe-caption h3{font:500 13px/1.3 var(--mono);color:var(--accent)}
+.pipe-caption h3::before{content:"› ";color:var(--accent)}
+.pipe-caption p{margin-top:6px;font-size:16.5px;color:var(--ink-dim);max-width:70ch}
+.k-note{margin-top:20px;max-width:72ch;font-size:16.5px;color:var(--ink-dim)}
+.k-note code{font-size:13px;color:var(--ink)}
 
 .tablewrap{overflow-x:auto}
 .ruled{width:100%;min-width:640px;border-collapse:collapse}
-.ruled th{padding:10px 18px 10px 0;border-bottom:1.5px solid var(--ink);font-size:14px;font-weight:500;color:var(--muted);text-align:left}
-.ruled td{padding:14px 18px 14px 0;border-bottom:1px solid var(--rule);vertical-align:top}
-.ruled td code{font-size:14.5px}
-.ruled td:first-child code{font-weight:700}
-.ruled td:nth-child(2) code{color:var(--signal-ink);white-space:nowrap}
+.ruled th{padding:11px 16px;border-bottom:1px solid var(--line);font:400 11.5px/1.3 var(--mono);color:var(--ink-faint);text-align:left}
+.ruled td{padding:14px 16px;border-bottom:1px solid var(--line);vertical-align:top;font-size:16px;color:var(--ink-dim)}
+.ruled tr:last-child td{border-bottom:0}
+.ruled td code{font-size:12px}
+.ruled td:first-child code{color:var(--ink);font-weight:500}
+.ruled td:nth-child(2) code{color:var(--pass);white-space:nowrap}
 .ruled td:nth-child(3){min-width:260px}
 
 .exit-grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px 56px;align-items:start}
 .exit-grid .sec-head{margin-bottom:0}
-.codes{border-top:1.5px solid var(--ink)}
-.code-row{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:baseline;gap:16px;padding:16px 0;border-bottom:1px solid var(--rule)}
-.code-row b{font:500 44px/1 var(--f-title)}
-.code-row.is-ok b{color:var(--signal-ink)}
-.code-row.is-fail b{color:var(--fail)}
-.code-row p{font-size:17px}
+.codes{border-top:1px solid var(--line)}
+.code-row{display:grid;grid-template-columns:84px minmax(0,1fr);align-items:baseline;gap:16px;padding:18px 0;border-bottom:1px solid var(--line)}
+.code-row b{font-size:56px;line-height:1;color:var(--ink-dim)}
+.code-row.is-ok b{color:var(--pass)}
+.code-row.is-fail b{color:var(--fail);text-shadow:0 0 18px rgba(255,122,142,.3)}
+.code-row p{font-size:17px;color:var(--ink-dim)}
 
-.install{background:var(--band);color:var(--band-ink)}
-.install .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:28px 56px;align-items:center;padding-top:60px;padding-bottom:60px}
-.install h2{font-size:clamp(32px,3.8vw,44px)}
-.install-copy p{margin-top:12px;font-size:17px}
-.install-copy code{font-size:15px}
-.install-cmd{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 20px;border-radius:16px;background:var(--panel);color:var(--ink);box-shadow:0 22px 44px -30px var(--shadow)}
-.install-cmd code{flex:1 1 auto;overflow-x:auto;white-space:nowrap;padding:12px 0;font-size:19px;font-weight:500}
-.install-cmd code::before{content:"$ ";color:var(--muted)}
-.install-cmd .copy{min-height:48px}
-.run-label{margin-top:16px;font-size:15px;font-weight:600}
-.run-line{margin-top:6px;padding:11px 16px;border-radius:12px;background:light-dark(rgba(255,255,255,.55),rgba(0,0,0,.3));color:var(--band-ink)}
-.run-line code{font-size:14px;overflow-wrap:anywhere}
-.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
-.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 20px;border-radius:12px;font-size:16px;font-weight:600;text-decoration:none}
-.btn.solid{background:var(--btn);color:var(--btn-ink)}
-.btn.solid:hover{background:var(--btn-hover)}
-.btn.line{box-shadow:inset 0 0 0 1.5px currentColor}
+.install-grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px 56px;align-items:start}
+.install-grid .sec-head{margin-bottom:0}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+.inst-line{display:flex;align-items:center;gap:10px;padding:10px 10px 10px 16px;border-bottom:1px solid var(--line)}
+.inst-line code{flex:1 1 auto;font:400 13px/1.5 var(--mono);overflow-wrap:anywhere}
+.inst-line code::before{content:"$ ";color:var(--accent)}
+.inst-line.is-big code{font-size:16px;font-weight:500}
+.inst-label{padding:12px 16px 0;font:400 11.5px/1.3 var(--mono);color:var(--ink-faint)}
+.inst-line.is-run{border-bottom:0;min-height:60px}
 
-.foot{padding:30px 0 8px;font-size:15px;color:var(--muted)}
-.foot .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px}
-.foot nav{display:flex;gap:18px}
-.foot a{display:inline-flex;align-items:center;min-height:44px}
+.foot{border-top:1px solid var(--line);padding:56px 0 8px}
+.wordmark{display:flex;align-items:center;font-size:clamp(84px,17vw,232px);line-height:.9;color:var(--ink)}
+.wordmark i{display:inline-block;width:.06em;height:.78em;margin:0 .06em;background:var(--accent)}
+.foot-row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font:400 11.5px/1.6 var(--mono);color:var(--ink-faint)}
+.foot-row nav{display:flex;gap:6px}
 
-body *{font-variant-ligatures:none!important}
-
+@media (max-width:1100px){
+  .def-nav{display:none}
+  .def-hero{display:block}
+}
 @media (max-width:980px){
-  .console{grid-template-columns:minmax(0,1fr)}
-  .cli{grid-template-columns:minmax(0,1fr)}
-  .exit-grid{grid-template-columns:minmax(0,1fr)}
-  .install .wrap{grid-template-columns:minmax(0,1fr)}
+  .console,.cli,.exit-grid,.install-grid{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:860px){
   .pipe{flex-direction:column;align-items:stretch}
@@ -289,93 +238,104 @@ body *{font-variant-ligatures:none!important}
   .pipe-in .stage{flex:1 1 0}
   .arr{transform:rotate(90deg);align-self:center;margin:2px 0}
 }
+@media (max-width:720px){
+  .nav-chip,.nav-cta{display:none}
+  .sec{padding:64px 0}
+}
 @media (max-width:600px){
-  .wrap{padding:0 16px}
-  .def{order:3;flex-basis:100%;padding-bottom:6px}
-  .pane{padding:14px 14px 16px;border-radius:16px}
+  .pbody,.verdict{padding:14px}
   .run{grid-template-columns:minmax(0,1fr)}
   .check{width:100%}
-  .tables{grid-template-columns:minmax(0,1fr)}
-  .krow{grid-template-columns:48px minmax(0,1fr) auto;gap:10px}
-  .sec{padding:56px 0}
-  .switches{grid-template-columns:minmax(0,1fr)}
+  .tables,.switches{grid-template-columns:minmax(0,1fr)}
+  .stat{padding:12px 12px 11px}
+  .stat b{font-size:26px}
+  .krow{grid-template-columns:46px minmax(0,1fr) auto;gap:10px}
   .ruled,.ruled tbody{display:block;min-width:0}
   .ruled thead{display:none}
-  .ruled tbody{border-top:1.5px solid var(--ink)}
-  .ruled tr{display:block;padding:12px 0;border-bottom:1px solid var(--rule)}
+  .ruled tr{display:block;padding:12px 16px;border-bottom:1px solid var(--line)}
+  .ruled tr:last-child{border-bottom:0}
   .ruled td{display:block;padding:2px 0;border:0}
   .ruled td:nth-child(3){min-width:0;margin-top:4px}
   .ruled td:nth-child(2) code{white-space:normal;overflow-wrap:anywhere}
+  .code-row{grid-template-columns:56px minmax(0,1fr)}
+  .code-row b{font-size:44px}
 }
 @media (max-width:420px){
   .chips{grid-template-columns:minmax(0,1fr)}
   .pipe-in{flex-direction:column}
   .pipe-in .stage{flex:none}
-}
-@media (prefers-reduced-motion:reduce){
-  *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+  .stat span{letter-spacing:.06em}
 }
 </style>
 </head>
 <body>
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="#playground" aria-label="sqlws, back to the playground">
-      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="6" fill="currentColor"/><path d="M5 9h14M10 9v10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
-      sqlws
-    </a>
-    <p class="def">Proves your SQL laws, or shows the tables that break them.</p>
+    <a class="brand" href="#playground" aria-label="sqlws, back to the playground">sql<i aria-hidden="true"></i>ws</a>
+    <p class="def-nav">Proves your SQL laws, or shows the tables that break them.</p>
     <nav class="nav" aria-label="Site">
-      <a href="../articles/index.html">Articles</a>
-      <a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub ↗</a>
+      <a class="lnk" href="../articles/index.html">articles</a>
+      <a class="lnk" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">github ↗</a>
+      <span class="nav-chip" id="nav-status" data-state="ready"><i aria-hidden="true"></i><span id="nav-status-text">bound 3</span></span>
+      <a class="f-btn is-primary nav-cta" href="#install">Install →</a>
     </nav>
   </div>
 </header>
 
 <main>
-  <section class="band" id="playground" aria-labelledby="play-title">
+  <section id="playground" aria-labelledby="play-title">
     <div class="wrap">
-      <div class="intro">
-        <h1 id="play-title">Pick a query, pick a law, press Check.</h1>
-        <p>A law is a rule the query result must follow. sqlws looks for small tables that break it.</p>
+      <div class="hero">
+        <p class="f-eyebrow">00 / playground</p>
+        <p class="def-hero">Proves your SQL laws, or shows the tables that break them.</p>
+        <h1 class="f-display" id="play-title">Pick a query, pick a law, press Check.</h1>
+        <p class="lead">A law is a rule the query result must follow. <b>sqlws looks for small tables that break it.</b></p>
       </div>
       <div class="console">
-        <section class="pane setup" aria-labelledby="setup-title">
-          <div class="pane-head"><h2 id="setup-title">Setup</h2><span class="hint">Tables: orders and payments</span></div>
-          <div class="field">
-            <p class="field-label" id="query-label"><b>Query</b><span id="query-short"></span></p>
-            <div class="seg" id="query-tabs" role="group" aria-labelledby="query-label"></div>
-            <div class="codebox">
-              <pre id="query-code" tabindex="0" aria-label="query.sql, with its law on top"></pre>
+        <section class="f-panel panel setup" aria-labelledby="setup-title">
+          <h2 class="sr" id="setup-title">Setup</h2>
+          <div class="f-tabs ptabs" id="query-tabs" role="group" aria-label="Query file"></div>
+          <div class="pbody">
+            <div class="well">
+              <pre id="query-code" tabindex="0" aria-label="The query, with its law on top"></pre>
+            </div>
+            <div class="grp">
+              <p class="grp-label" id="law-label"><b>law</b>a rule the result must always follow</p>
+              <div class="chips" id="law-chips" role="group" aria-labelledby="law-label"></div>
+            </div>
+            <div class="grp">
+              <p class="grp-label" id="axiom-label"><b>axioms</b>rules your database already enforces</p>
+              <div class="switches" id="axiom-switches" role="group" aria-labelledby="axiom-label"></div>
+              <div class="well" id="axiom-toml" hidden>
+                <div class="well-head"><code>schema.toml</code><span>lines these switches add</span></div>
+                <pre id="axiom-toml-code" tabindex="0" aria-label="Lines added to schema.toml"></pre>
+              </div>
+            </div>
+            <div class="run">
+              <div class="bound">
+                <label class="bound-head" for="bound"><b>bound</b>most rows per table to try<output id="bound-out" for="bound">3 rows</output></label>
+                <div class="range-row"><span aria-hidden="true">1</span><input class="range" type="range" id="bound" min="1" max="3" step="1" value="3"><span aria-hidden="true">3</span></div>
+              </div>
+              <button type="button" class="f-btn is-primary check" id="check">Check →</button>
             </div>
           </div>
-          <div class="field">
-            <p class="field-label" id="law-label"><b>Law</b><span>a rule the result must always follow</span></p>
-            <div class="chips" id="law-chips" role="group" aria-labelledby="law-label"></div>
-          </div>
-          <div class="field">
-            <p class="field-label" id="axiom-label"><b>Axioms</b><span>rules your database already enforces</span></p>
-            <div class="switches" id="axiom-switches" role="group" aria-labelledby="axiom-label"></div>
-            <div class="codebox" id="axiom-toml" hidden>
-              <div class="codebox-head"><code>schema.toml</code><span>lines these switches add</span></div>
-              <pre id="axiom-toml-code" tabindex="0" aria-label="Lines added to schema.toml"></pre>
-            </div>
-          </div>
-          <div class="run">
-            <div class="bound">
-              <label class="field-label" for="bound"><b>Bound</b><span>most rows per table to try</span><output id="bound-out" for="bound">3 rows</output></label>
-              <div class="range-row"><span aria-hidden="true">1</span><input class="range" type="range" id="bound" min="1" max="3" step="1" value="3"><span aria-hidden="true">3</span></div>
-            </div>
-            <button type="button" class="check" id="check">Check</button>
+          <div class="f-status" aria-label="Schema used by the playground">
+            <span><b>schema.toml</b></span><span>orders, payments</span><span>ids unique</span><span>int, not null</span>
           </div>
         </section>
 
-        <section class="pane result" aria-labelledby="result-title">
-          <div class="pane-head"><h2 id="result-title">Result</h2><span class="status" id="status" data-state="ready">Ready</span></div>
+        <section class="f-panel panel result" aria-labelledby="result-title">
+          <div class="f-tabs ptabs">
+            <span class="is-active" id="result-title">result</span>
+            <span class="spacer"></span>
+            <span class="tagcell"><span class="f-tag">toy search</span><span class="f-tag" id="status" data-state="ready">ready</span></span>
+          </div>
+          <div class="stats" id="stats"></div>
           <div class="kgrid" id="kgrid"></div>
           <p class="kcap">Row k tries every database with up to k rows in each table. Ids stay unique, as schema.toml says.</p>
           <div class="verdict" id="verdict"></div>
           <p class="note" id="toy-note"></p>
+          <div class="f-status" id="sbar"></div>
           <p class="sr" id="live" aria-live="polite"></p>
         </section>
       </div>
@@ -385,44 +345,56 @@ body *{font-variant-ligatures:none!important}
   <section class="sec" id="cli" aria-labelledby="cli-title">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="cli-title">Same thing, real CLI</h2>
-        <p>The playground above is a toy. This is real sqlws output, copied from the README.</p>
+        <p class="f-eyebrow">01 / real cli</p>
+        <h2 class="f-display" id="cli-title">Same thing, real CLI</h2>
+        <p class="lead">The playground above is a toy. This is real sqlws output, copied from the README.</p>
       </div>
-      <div class="tabs" id="cli-tabs" role="tablist" aria-label="CLI examples"></div>
+      <div class="chiprow" id="cli-tabs" role="tablist" aria-label="CLI examples"></div>
       <div class="cli" id="cli-panel" role="tabpanel" tabindex="-1">
-        <div class="cli-left">
-          <p class="cli-explain" id="cli-explain"></p>
-          <div class="codebox">
-            <div class="codebox-head"><code id="cli-file">query.sql</code><span>the query and its laws</span></div>
-            <pre id="cli-sql" tabindex="0" aria-label="Example query"></pre>
+        <div class="f-panel panel">
+          <div class="f-tabs ptabs">
+            <span class="is-active" id="cli-file">query.sql</span>
+            <span class="spacer"></span>
+            <span class="tagcell"><span class="f-tag">the query and its laws</span></span>
           </div>
-          <div class="codebox" id="cli-schema-box" hidden>
-            <div class="codebox-head"><code>schema.toml</code><span>one added axiom</span></div>
-            <pre id="cli-schema" tabindex="0" aria-label="Lines added to schema.toml"></pre>
+          <div class="well"><pre id="cli-sql" tabindex="0" aria-label="Example query"></pre></div>
+          <div id="cli-schema-box" hidden>
+            <div class="well-head cli-schema-head"><code>schema.toml</code><span>one added axiom</span></div>
+            <div class="well"><pre id="cli-schema" tabindex="0" aria-label="Lines added to schema.toml"></pre></div>
           </div>
+          <p class="explain" id="cli-explain"></p>
         </div>
-        <div class="cli-right">
-          <div>
-            <p class="cmd-label">Run</p>
-            <div class="cmd"><code id="cli-cmd"></code><button type="button" class="copy" id="cli-copy">Copy</button></div>
+        <div class="f-panel panel">
+          <div class="f-tabs ptabs">
+            <span class="is-active">sqlws check</span>
+            <span class="spacer"></span>
+            <span class="tagcell"><span class="f-tag is-pass">real output</span></span>
           </div>
-          <div class="term">
-            <div class="term-head"><span>Output</span><span class="exit" id="cli-exit">exit 1</span></div>
-            <pre id="cli-out" tabindex="0" aria-label="Real sqlws output"></pre>
-          </div>
+          <div class="cmdline"><code id="cli-cmd"></code><button type="button" class="f-btn copy" id="cli-copy">Copy</button></div>
+          <pre class="term-out" id="cli-out" tabindex="0" aria-label="Real sqlws output"></pre>
+          <div class="f-status"><span id="cli-exit">exit 1</span><span id="cli-bound">bound 3</span><span class="push" id="cli-verdict">■ FAIL</span></div>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="sec mistband" id="how" aria-labelledby="how-title">
+  <section class="sec" id="how" aria-labelledby="how-title">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="how-title">How it works</h2>
-        <p>sqlws never runs your query on a database. It hands the query and your schema to the Z3 solver. Pick a step to read what it does.</p>
+        <p class="f-eyebrow">02 / how it works</p>
+        <h2 class="f-display" id="how-title">How it works</h2>
+        <p class="lead">sqlws never runs your query on a database. It hands the query and your schema to the Z3 solver. Pick a step to read what it does.</p>
       </div>
-      <div class="pipe" id="pipe"></div>
-      <div class="pipe-caption" id="pipe-caption" aria-live="polite"></div>
+      <div class="f-panel panel">
+        <div class="f-tabs ptabs">
+          <span class="is-active">pipeline</span>
+          <span class="spacer"></span>
+          <span class="tagcell"><span class="f-tag">illustration</span></span>
+        </div>
+        <div class="pipe" id="pipe"></div>
+        <div class="pipe-caption" id="pipe-caption" aria-live="polite"></div>
+        <div class="f-status"><span>k = <b>1 .. N</b></span><span>default N = <b>3</b></span><span>change it with <b>--bound</b></span></div>
+      </div>
       <p class="k-note">Bound k means up to k rows in each table, from 0 rows to k. sqlws tries k = 1, then 2, up to N. N is 3 unless you pass <code>--bound</code>. So a counterexample shows up at the smallest k that can break the law.</p>
     </div>
   </section>
@@ -430,42 +402,58 @@ body *{font-variant-ligatures:none!important}
   <section class="sec" id="laws" aria-labelledby="laws-title">
     <div class="wrap">
       <div class="sec-head">
-        <h2 id="laws-title">Seven laws</h2>
-        <p>Put one or more at the top of a query file, as <code>-- @law</code> lines.</p>
+        <p class="f-eyebrow">03 / laws</p>
+        <h2 class="f-display" id="laws-title">Seven laws</h2>
+        <p class="lead">Put one or more at the top of a query file, as <code>-- @law</code> lines.</p>
       </div>
-      <div class="tablewrap" tabindex="0" aria-label="Law reference">
-        <table class="ruled">
-          <thead><tr><th scope="col">Law</th><th scope="col">Example</th><th scope="col">Meaning</th></tr></thead>
-          <tbody id="laws-body"></tbody>
-        </table>
+      <div class="f-panel panel">
+        <div class="f-tabs ptabs">
+          <span class="is-active">laws</span>
+          <span class="spacer"></span>
+          <span class="tagcell"><span class="f-tag">reference</span></span>
+        </div>
+        <div class="tablewrap" tabindex="0" aria-label="Law reference">
+          <table class="ruled">
+            <thead><tr><th scope="col">law</th><th scope="col">example</th><th scope="col">meaning</th></tr></thead>
+            <tbody id="laws-body"></tbody>
+          </table>
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="sec" id="exit-codes" aria-labelledby="exit-title" style="padding-top:0">
+  <section class="sec" id="exit-codes" aria-labelledby="exit-title">
     <div class="wrap exit-grid">
       <div class="sec-head">
-        <h2 id="exit-title">Exit codes for CI</h2>
-        <p>sqlws check ends with one of three codes. Fail the build on anything but 0.</p>
+        <p class="f-eyebrow">04 / exit codes</p>
+        <h2 class="f-display" id="exit-title">Exit codes for CI</h2>
+        <p class="lead">sqlws check ends with one of three codes. Fail the build on anything but 0.</p>
       </div>
       <div class="codes" id="exit-rows"></div>
     </div>
   </section>
 
-  <section class="install" id="install" aria-labelledby="install-title">
-    <div class="wrap">
-      <div class="install-copy">
-        <h2 id="install-title">Install</h2>
-        <p>Requires Rust 1.93+. No database server needed.</p>
+  <section class="sec" id="install" aria-labelledby="install-title">
+    <div class="wrap install-grid">
+      <div class="sec-head">
+        <p class="f-eyebrow">05 / install</p>
+        <h2 class="f-display" id="install-title">Install</h2>
+        <p class="lead">Requires Rust 1.93+. No database server needed.</p>
         <div class="btns">
-          <a class="btn solid" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener" id="gh-btn">GitHub ↗</a>
-          <a class="btn line" href="../articles/index.html">Read the articles</a>
+          <a class="f-btn is-primary" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener" id="gh-btn">GitHub ↗</a>
+          <a class="f-btn" href="../articles/index.html">Read the articles →</a>
         </div>
       </div>
-      <div>
-        <div class="install-cmd"><code id="install-cmd">cargo install sqlws</code><button type="button" class="copy" id="install-copy">Copy</button></div>
-        <p class="run-label">Then check a query</p>
-        <div class="run-line"><code id="run-cmd">sqlws check --schema schema.toml order_revenue.sql</code></div>
+      <div class="f-panel panel">
+        <div class="f-tabs ptabs">
+          <span class="is-active">terminal</span>
+          <span class="spacer"></span>
+          <span class="tagcell"><span class="f-tag">rust 1.93+</span></span>
+        </div>
+        <div class="inst-line is-big"><code id="install-cmd">cargo install sqlws</code><button type="button" class="f-btn copy" id="install-copy">Copy</button></div>
+        <p class="inst-label">Then check a query</p>
+        <div class="inst-line is-run"><code id="run-cmd">sqlws check --schema schema.toml order_revenue.sql</code></div>
+        <div class="f-status"><span>exit <b>0</b> proven</span><span>exit <b>1</b> broke</span><span>exit <b>2</b> bad input</span></div>
       </div>
     </div>
   </section>
@@ -473,11 +461,14 @@ body *{font-variant-ligatures:none!important}
 
 <footer class="foot">
   <div class="wrap">
-    <p>sqlws is a static SQL verifier written in Rust, powered by Z3. MIT or Apache-2.0.</p>
-    <nav aria-label="Footer">
-      <a href="../articles/index.html">Articles</a>
-      <a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub ↗</a>
-    </nav>
+    <p class="f-display wordmark" aria-hidden="true">sql<i></i>ws</p>
+    <div class="foot-row">
+      <p>sqlws is a static SQL verifier written in Rust, powered by Z3. MIT or Apache-2.0.</p>
+      <nav aria-label="Footer">
+        <a class="lnk" href="../articles/index.html">articles</a>
+        <a class="lnk" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">github ↗</a>
+      </nav>
+    </div>
   </div>
 </footer>
 
@@ -489,8 +480,8 @@ body *{font-variant-ligatures:none!important}
   const EX = window.SQLWS_EXAMPLES;
   const byId = (id) => document.getElementById(id);
   const motionOff = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const QUERY_TAB_NAMES = { left_join: "LEFT JOIN", inner_join: "JOIN", distinct_join: "DISTINCT", plain: "No join", sum_all: "SUM" };
   const SQL_WORDS = new Set(["SELECT", "DISTINCT", "FROM", "LEFT", "INNER", "JOIN", "ON", "AS", "SUM", "COUNT", "WHERE", "GROUP", "BY", "AND", "OR", "NOT", "NULL"]);
+  const BOX_CHARS = /([─-╿]+)/;
   const state = { query: "left_join", law: "preserves_sum", axioms: new Set(), bound: 3 };
   const totalsCache = new Map();
   const queryButtons = new Map();
@@ -518,38 +509,78 @@ body *{font-variant-ligatures:none!important}
   const countOf = (n, one, many) => `${fmtN(n)} ${n === 1 ? one : many}`;
 
   const sqlLine = (line) => {
-    if (line.startsWith("--")) {
-      const match = line.match(/^(--\s*@\w+\s+)(.*)$/);
-      if (!match) return [h("span", { class: "tok-c" }, line)];
-      return [h("span", { class: "tok-c" }, match[1]), h("span", { class: "tok-law" }, match[2])];
-    }
+    if (line.startsWith("-- @")) return [h("span", { class: "tok-law" }, line)];
+    if (line.startsWith("--")) return [h("span", { class: "tok-com" }, line)];
     const parts = [];
     let last = 0;
-    for (const match of line.matchAll(/[A-Za-z_]+/g)) {
-      if (!SQL_WORDS.has(match[0])) continue;
+    for (const match of line.matchAll(/[A-Za-z_]+|-?\d+/g)) {
+      const word = match[0];
+      const kind = SQL_WORDS.has(word) ? "tok-kw" : /^-?\d+$/.test(word) ? "tok-num" : null;
+      if (!kind) continue;
       if (match.index > last) parts.push(line.slice(last, match.index));
-      parts.push(h("span", { class: "tok-kw" }, match[0]));
-      last = match.index + match[0].length;
+      parts.push(h("span", { class: kind }, word));
+      last = match.index + word.length;
     }
     parts.push(line.slice(last));
     return parts;
   };
 
-  const tomlLine = (line) => (line.startsWith("[[") ? [h("span", { class: "tok-law" }, line)] : [line]);
+  const tomlLine = (line) => {
+    if (line.startsWith("[[")) return [h("span", { class: "tok-kw" }, line)];
+    const match = line.match(/^(\w+)(\s*=\s*)(.*)$/);
+    if (!match) return [line];
+    return [match[1], h("span", { class: "tok-com" }, match[2]), h("span", { class: "tok-str" }, match[3])];
+  };
 
-  const renderLines = (pre, text, lineFn) => {
+  const renderCode = (pre, lines) => {
     pre.replaceChildren();
-    text.split("\n").forEach((line, i) => {
+    lines.forEach((parts, i) => {
       if (i > 0) pre.append("\n");
-      pre.append(...lineFn(line));
+      pre.append(h("span", { class: "ln", "aria-hidden": "true" }, String(i + 1)), ...parts);
     });
   };
 
+  const codeLines = (text, lineFn) => text.split("\n").map(lineFn);
+
+  const termLine = (line) => {
+    const verdict = line.match(/^(FAIL|PASS)(\s.*)$/);
+    if (verdict) return [h("span", { class: verdict[1] === "FAIL" ? "t-fail" : "t-pass" }, verdict[1]), verdict[2]];
+    if (line.startsWith("==>")) return [h("span", { class: "t-head" }, line)];
+    if (line.trimStart().startsWith("Violation:")) return [h("span", { class: "t-viol" }, line)];
+    return line.split(BOX_CHARS).filter((part) => part !== "").map((part) => (BOX_CHARS.test(part) ? h("span", { class: "t-box" }, part) : part));
+  };
+
+  const renderTerm = (pre, text) => {
+    pre.replaceChildren();
+    text.split("\n").forEach((line, i) => {
+      if (i > 0) pre.append("\n");
+      pre.append(...termLine(line));
+    });
+  };
+
+  const STATUS_LABELS = { ready: "ready", checking: "searching", fail: "■ FAIL", pass: "■ PASS" };
+
   const setStatus = (kind) => {
-    const labels = { ready: "Ready", checking: "Searching", fail: "FAIL", pass: "PASS" };
-    const status = byId("status");
-    status.dataset.state = kind;
-    status.textContent = labels[kind];
+    const tag = byId("status");
+    tag.dataset.state = kind;
+    tag.textContent = STATUS_LABELS[kind];
+    tag.classList.toggle("is-fail", kind === "fail");
+    tag.classList.toggle("is-pass", kind === "pass");
+    byId("nav-status").dataset.state = kind;
+  };
+
+  const renderStats = (items) => {
+    byId("stats").replaceChildren(
+      ...items.map(([value, label, tone]) => h("div", { class: tone ? `stat is-${tone}` : "stat" }, h("b", { class: "f-display" }, value), h("span", {}, label))),
+    );
+  };
+
+  const renderSbar = ({ bound, tried, found, kind }) => {
+    const cells = [h("span", {}, "bound ", h("b", {}, String(bound))), h("span", {}, "tried ", h("b", {}, tried))];
+    if (found) cells.push(h("span", {}, "found at ", h("b", {}, `k = ${found}`)));
+    const toneClass = { fail: "push is-fail", pass: "push is-pass", checking: "push is-checking", ready: "push" }[kind];
+    cells.push(h("span", { class: toneClass }, { fail: "■ FAIL", pass: "■ PASS", checking: "■ searching", ready: "□ ready" }[kind]));
+    byId("sbar").replaceChildren(...cells);
   };
 
   const buildKRows = (bound) => {
@@ -584,7 +615,7 @@ body *{font-variant-ligatures:none!important}
     if (entry.found) row.count.append(", ", h("em", {}, "broke it"));
   };
 
-  const animateRow = (row, entry, total, id) =>
+  const animateRow = (row, entry, total, id, before) =>
     new Promise((resolve) => {
       const start = performance.now();
       const duration = entry.found ? 520 : 620;
@@ -594,7 +625,13 @@ body *{font-variant-ligatures:none!important}
           return;
         }
         const t = Math.min(1, (now - start) / duration);
-        paintRow(row, entry, total, 1 - Math.pow(1 - t, 3));
+        const eased = 1 - Math.pow(1 - t, 3);
+        paintRow(row, entry, total, eased);
+        renderStats([
+          [fmtN(before + Math.round(entry.tried * eased)), "databases tried", null],
+          [`k = ${row.k}`, "searching bound", "dim"],
+          ["…", "input rows", "dim"],
+        ]);
         if (t < 1) requestAnimationFrame(step);
         else resolve(true);
       };
@@ -686,16 +723,13 @@ body *{font-variant-ligatures:none!important}
     return items.length ? h("div", { class: "legend" }, items) : null;
   };
 
-  const failCard = (run, result) => {
+  const failView = (run, result) => {
     const found = analyse(run, result);
     const why = explain(run, result, found);
     const related = (row) => (found.involved.has(row.order_id) ? "rel" : null);
-    return h(
-      "div",
-      { class: "card fail" },
-      h("div", { class: "card-top" }, h("span", { class: "pill" }, "FAIL"), h("code", { class: "card-law" }, TOY.LAWS[run.law].label)),
-      h("p", { class: "card-title" }, "Counterexample found"),
-      h("p", { class: "card-sub" }, "A counterexample is a small database that breaks the law. Here it is."),
+    return [
+      h("p", { class: "f-display v-title is-fail" }, "Counterexample found"),
+      h("p", { class: "v-sub" }, "A counterexample is a small database that breaks the law. Here it is."),
       h("p", { class: "viol" }, h("span", {}, "Violation: "), result.violation),
       why ? h("p", { class: "why" }, why) : null,
       h(
@@ -704,7 +738,7 @@ body *{font-variant-ligatures:none!important}
         tableFigure({ name: "orders", columns: TOY.TABLES.orders.columns, rows: result.db.orders, rowClass: related, ghosts: [] }),
         tableFigure({ name: "payments", columns: TOY.TABLES.payments.columns, rows: result.db.payments, rowClass: related, ghosts: [] }),
         tableFigure({
-          label: "Query output",
+          label: "query output",
           columns: TOY.QUERIES[run.query].columns,
           rows: result.output,
           rowClass: (row, i) => (found.hot.has(i) ? "hot" : null),
@@ -714,38 +748,47 @@ body *{font-variant-ligatures:none!important}
       ),
       legendFor(found, result.output),
       h("p", { class: "meta" }, "Found at bound ", h("b", {}, String(result.bound)), ", after trying ", h("b", {}, fmtN(result.tried)), ` ${result.tried === 1 ? "database" : "databases"}.`),
-    );
+    ];
   };
 
-  const passCard = (run, result) => {
+  const passView = (run, result) => {
     const n = result.maxBound;
     const checked = n === 1 ? ["Checked bound ", h("b", {}, "1")] : ["Checked bound 1 to ", h("b", {}, String(n))];
-    return h(
-      "div",
-      { class: "card pass" },
-      h("div", { class: "card-top" }, h("span", { class: "pill" }, "PASS"), h("code", { class: "card-law" }, TOY.LAWS[run.law].label)),
-      h("p", { class: "card-title" }, `Proven up to ${countOf(n, "row", "rows")} per table`),
-      h("p", { class: "card-sub" }, `No database with 0 to ${n} rows in each table breaks this law. Empty tables count too.`),
-      run.axioms.length > 0 ? h("p", { class: "card-sub" }, "This relies on your axioms. Turn one on only if your database really enforces it.") : null,
+    return [
+      h("p", { class: "f-display v-title is-pass" }, `Proven up to ${countOf(n, "row", "rows")} per table`),
+      h("p", { class: "v-sub" }, `No database with 0 to ${n} rows in each table breaks this law. Empty tables count too.`),
+      run.axioms.length > 0 ? h("p", { class: "v-sub" }, "This relies on your axioms. Turn one on only if your database really enforces it.") : null,
       h("p", { class: "meta" }, ...checked, ", after trying ", h("b", {}, fmtN(result.tried)), " databases. None broke the law."),
-    );
+    ];
   };
 
-  const waitCard = (title, text) => h("div", { class: "card wait" }, h("p", { class: "card-title" }, title), h("p", { class: "card-sub" }, text));
+  const waitView = (title, text) => [h("p", { class: "f-display v-title" }, title), h("p", { class: "v-sub" }, text)];
 
   const showVerdict = (run, result) => {
     const isFail = result.verdict === "fail";
-    byId("verdict").replaceChildren(isFail ? failCard(run, result) : passCard(run, result));
+    byId("verdict").replaceChildren(...(isFail ? failView(run, result) : passView(run, result)));
     setStatus(result.verdict);
+    renderStats(
+      isFail
+        ? [
+            [fmtN(result.tried), "databases tried", "fail"],
+            [`k = ${result.bound}`, "found at bound", null],
+            [fmtN(result.inputRows), "input rows", null],
+          ]
+        : [
+            [fmtN(result.tried), "databases tried", "pass"],
+            [String(result.maxBound), "rows per table", null],
+            ["0", "counterexamples", null],
+          ],
+    );
+    renderSbar({ bound: run.bound, tried: fmtN(result.tried), found: isFail ? result.bound : null, kind: result.verdict });
     byId("live").textContent = isFail
       ? `FAIL. Counterexample found at bound ${result.bound}, after trying ${fmtN(result.tried)} databases.`
       : `PASS. Proven up to ${countOf(result.maxBound, "row", "rows")} per table.`;
   };
 
-  const resultIsBelow = () => {
-    const pane = document.querySelector(".pane.result");
-    return pane.getBoundingClientRect().top > window.innerHeight - 160;
-  };
+  const resultPane = () => document.querySelector(".panel.result");
+  const resultIsBelow = () => resultPane().getBoundingClientRect().top > window.innerHeight - 160;
 
   const runCheck = async (animate) => {
     runId += 1;
@@ -755,23 +798,26 @@ body *{font-variant-ligatures:none!important}
     const totals = totalsFor(run.axioms, run.bound);
     const rows = buildKRows(run.bound);
     const moving = animate && !motionOff.matches;
+    let before = 0;
     if (moving) {
       setStatus("checking");
+      renderSbar({ bound: run.bound, tried: "…", found: null, kind: "checking" });
       byId("live").textContent = "Searching.";
-      byId("verdict").replaceChildren(waitCard("Searching…", "Bound 1 first, then larger. The search stops at the first counterexample."));
-      if (resultIsBelow()) document.querySelector(".pane.result").scrollIntoView({ behavior: "smooth", block: "start" });
+      byId("verdict").replaceChildren(...waitView("Searching…", "Bound 1 first, then larger. The search stops at the first counterexample."));
+      if (resultIsBelow()) resultPane().scrollIntoView({ behavior: "smooth", block: "start" });
     }
     for (const row of rows) {
       const entry = result.trace.find((item) => item.k === row.k);
       const total = entry ? totals.get(row.k) ?? entry.tried : 0;
       if (entry && moving) {
-        const finished = await animateRow(row, entry, total, id);
+        const finished = await animateRow(row, entry, total, id, before);
         if (!finished) return;
       }
       finishRow(row, entry, total);
+      if (entry) before += entry.tried;
     }
     if (id !== runId) return;
-    if (!moving && animate && resultIsBelow()) document.querySelector(".pane.result").scrollIntoView({ block: "start" });
+    if (!moving && animate && resultIsBelow()) resultPane().scrollIntoView({ block: "start" });
     showVerdict(run, result);
   };
 
@@ -779,8 +825,14 @@ body *{font-variant-ligatures:none!important}
     runId += 1;
     setStatus("ready");
     buildKRows(state.bound);
+    renderStats([
+      ["—", "databases tried", "dim"],
+      ["—", "found at bound", "dim"],
+      ["—", "input rows", "dim"],
+    ]);
+    renderSbar({ bound: state.bound, tried: "—", found: null, kind: "ready" });
     byId("live").textContent = "";
-    byId("verdict").replaceChildren(waitCard("Ready to check", "Press Check. The search tries bound 1 first and stops at the first counterexample."));
+    byId("verdict").replaceChildren(...waitView("Ready to check", "Press Check. The search tries bound 1 first and stops at the first counterexample."));
   };
 
   const syncSetup = () => {
@@ -793,13 +845,14 @@ body *{font-variant-ligatures:none!important}
     });
     axiomButtons.forEach((button, id) => button.setAttribute("aria-checked", String(state.axioms.has(id))));
     const query = TOY.QUERIES[state.query];
-    byId("query-short").textContent = query.short;
-    renderLines(byId("query-code"), `-- @law ${TOY.LAWS[state.law].label}\n${query.sql}`, sqlLine);
+    const shortLine = [h("span", { class: "tok-com", id: "query-short" }, `-- ${query.short}`)];
+    renderCode(byId("query-code"), [shortLine, ...codeLines(`-- @law ${TOY.LAWS[state.law].label}\n${query.sql}`, sqlLine)]);
     const snippets = Object.keys(TOY.AXIOMS).filter((id) => state.axioms.has(id)).map((id) => TOY.AXIOMS[id].toml);
     byId("axiom-toml").hidden = snippets.length === 0;
-    renderLines(byId("axiom-toml-code"), snippets.join("\n\n"), tomlLine);
+    renderCode(byId("axiom-toml-code"), codeLines(snippets.join("\n\n"), tomlLine));
     byId("bound").value = String(state.bound);
     byId("bound-out").textContent = countOf(state.bound, "row", "rows");
+    byId("nav-status-text").textContent = `bound ${state.bound}`;
   };
 
   const change = (update) => {
@@ -811,7 +864,7 @@ body *{font-variant-ligatures:none!important}
   const buildSetup = () => {
     Object.keys(TOY.QUERIES).forEach((id) => {
       const query = TOY.QUERIES[id];
-      const button = h("button", { type: "button", id: `query-${id}`, title: query.label, "aria-pressed": "false" }, QUERY_TAB_NAMES[id] ?? query.label);
+      const button = h("button", { type: "button", id: `query-${id}`, title: query.label, "aria-pressed": "false" }, `${id}.sql`);
       button.addEventListener("click", () => change(() => { state.query = id; }));
       queryButtons.set(id, button);
     });
@@ -819,7 +872,7 @@ body *{font-variant-ligatures:none!important}
 
     Object.keys(TOY.LAWS).forEach((id) => {
       const law = TOY.LAWS[id];
-      const button = h("button", { type: "button", class: "chip", id: `law-${id}`, "aria-pressed": "false" }, h("code", {}, id), h("span", {}, law.plain));
+      const button = h("button", { type: "button", class: "f-chip", id: `law-${id}`, "aria-pressed": "false" }, h("code", {}, id), h("span", {}, law.plain));
       button.addEventListener("click", () => change(() => { state.law = id; }));
       lawButtons.set(id, button);
     });
@@ -829,9 +882,9 @@ body *{font-variant-ligatures:none!important}
       const axiom = TOY.AXIOMS[id];
       const button = h(
         "button",
-        { type: "button", class: "sw", id: `axiom-${id}`, role: "switch", "aria-checked": "false", title: axiom.label },
-        h("span", { class: "track", "aria-hidden": "true" }, h("span", { class: "thumb" })),
-        h("span", { class: "sw-text" }, axiom.plain),
+        { type: "button", class: "f-chip", id: `axiom-${id}`, role: "switch", "aria-checked": "false", title: axiom.label },
+        h("span", { class: "box", "aria-hidden": "true" }),
+        h("span", {}, axiom.plain),
       );
       button.addEventListener("click", () =>
         change(() => {
@@ -869,14 +922,6 @@ body *{font-variant-ligatures:none!important}
     });
   };
 
-  const termLine = (line) => {
-    const verdict = line.match(/^(FAIL|PASS)(\s.*)$/);
-    if (verdict) return [h("span", { class: verdict[1] === "FAIL" ? "t-fail" : "t-pass" }, verdict[1]), verdict[2]];
-    if (line.startsWith("==>")) return [h("span", { class: "t-head" }, line)];
-    if (line.trimStart().startsWith("Violation:")) return [h("span", { class: "t-viol" }, line)];
-    return [line];
-  };
-
   const cliTabs = [];
 
   const selectCli = (index, focus) => {
@@ -890,20 +935,23 @@ body *{font-variant-ligatures:none!important}
     byId("cli-panel").setAttribute("aria-labelledby", cliTabs[index].id);
     byId("cli-explain").textContent = example.explain;
     byId("cli-file").textContent = example.command.split(" ").pop();
-    renderLines(byId("cli-sql"), example.sql, sqlLine);
+    renderCode(byId("cli-sql"), codeLines(example.sql, sqlLine));
     byId("cli-schema-box").hidden = !example.schemaAddition;
-    renderLines(byId("cli-schema"), example.schemaAddition ?? "", tomlLine);
+    renderCode(byId("cli-schema"), codeLines(example.schemaAddition ?? "", tomlLine));
     byId("cli-cmd").textContent = example.command;
-    renderLines(byId("cli-out"), example.output, termLine);
+    renderTerm(byId("cli-out"), example.output);
     const failed = /^FAIL/m.test(example.output);
-    const exit = byId("cli-exit");
-    exit.textContent = failed ? "exit 1" : "exit 0";
-    exit.classList.toggle("is-fail", failed);
+    const bound = (example.output.match(/bound: (\d+)/) || [])[1] ?? "3";
+    byId("cli-exit").replaceChildren("exit ", h("b", {}, failed ? "1" : "0"));
+    byId("cli-bound").replaceChildren("bound ", h("b", {}, bound));
+    const verdict = byId("cli-verdict");
+    verdict.textContent = failed ? "■ FAIL" : "■ PASS";
+    verdict.className = failed ? "push is-fail" : "push is-pass";
   };
 
   const buildCli = () => {
     EX.EXAMPLES.forEach((example, i) => {
-      const tab = h("button", { type: "button", role: "tab", id: `cli-tab-${example.id}`, "aria-controls": "cli-panel", "aria-selected": "false", tabindex: "-1" }, example.title);
+      const tab = h("button", { type: "button", class: "f-chip", role: "tab", id: `cli-tab-${example.id}`, "aria-controls": "cli-panel", "aria-selected": "false", tabindex: "-1" }, example.title);
       tab.addEventListener("click", () => selectCli(i, false));
       cliTabs.push(tab);
     });
@@ -923,16 +971,14 @@ body *{font-variant-ligatures:none!important}
   const arrowSvg = () => {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 34 16");
+    svg.setAttribute("viewBox", "0 0 30 14");
     svg.setAttribute("class", "arr");
     svg.setAttribute("aria-hidden", "true");
     const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", "M1 8h30M25 2l6 6-6 6");
+    path.setAttribute("d", "M1 7h26M22 2l5 5-5 5");
     path.setAttribute("fill", "none");
     path.setAttribute("stroke", "currentColor");
-    path.setAttribute("stroke-width", "2");
-    path.setAttribute("stroke-linecap", "round");
-    path.setAttribute("stroke-linejoin", "round");
+    path.setAttribute("stroke-width", "1.5");
     svg.append(path);
     return svg;
   };
@@ -943,7 +989,7 @@ body *{font-variant-ligatures:none!important}
       () => h("small", {}, "-- @law lines on a SELECT"),
       () => h("small", {}, "sqlparser and TOML, into a typed IR"),
       () => h("span", { class: "ksteps" }, ["k = 1", "k = 2", "up to N"].map((text) => h("i", {}, text))),
-      () => h("span", { class: "outs" }, h("span", {}, h("span", { class: "o-pass" }, "PASS"), " exit 0"), h("span", {}, h("span", { class: "o-fail" }, "FAIL"), " exit 1")),
+      () => h("span", { class: "outs" }, h("span", {}, h("span", { class: "o-pass" }, "■ PASS"), " exit 0"), h("span", {}, h("span", { class: "o-fail" }, "■ FAIL"), " exit 1")),
     ];
     return (details[index] ?? (() => null))();
   };
@@ -961,7 +1007,6 @@ body *{font-variant-ligatures:none!important}
   const buildPipeline = () => {
     EX.PIPELINE.forEach((stage, i) => {
       const classes = ["stage"];
-      if (/\.\w+$/.test(stage.name)) classes.push("is-file");
       if (/z3/i.test(stage.name)) classes.push("is-solver");
       const button = h("button", { type: "button", class: classes.join(" "), id: `stage-${i}`, "aria-pressed": "false", "aria-controls": "pipe-caption" }, h("b", {}, stage.name), stageDetail(i));
       button.addEventListener("click", () => selectStage(i));
@@ -981,7 +1026,7 @@ body *{font-variant-ligatures:none!important}
     );
     const tone = { 0: "is-ok", 1: "is-fail" };
     byId("exit-rows").replaceChildren(
-      ...EX.EXIT_CODES.map((item) => h("div", { class: `code-row ${tone[item.code] ?? ""}` }, h("b", {}, String(item.code)), h("p", {}, item.meaning))),
+      ...EX.EXIT_CODES.map((item) => h("div", { class: `code-row ${tone[item.code] ?? ""}` }, h("b", { class: "f-display" }, String(item.code)), h("p", {}, item.meaning))),
     );
   };
 

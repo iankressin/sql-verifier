@@ -4,497 +4,520 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sqlws story scroll</title>
-<meta name="claude:search" content="Landing page variant A for sqlws, a static SQL verifier. It tells the story top to bottom: an animated drawing of a LEFT JOIN that doubles a total, a scroll story with a sticky picture, and a sandbox where you edit orders and payments and watch a law break. Then the seven laws, what a PASS covers and the install steps, in a pale pink editorial look with teal and claret.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700;800&display=swap">
+<meta name="claude:search" content="Landing page variant A for sqlws, a static SQL verifier, in the dark asof family look. A narrative column tells the story while a sticky instrument panel with numbered tabs shows the LEFT JOIN fanout, the law, the search, the real counterexample and the PASS. Below are a sandbox to edit orders and payments and watch a law break, the seven laws, what a PASS covers and the install steps.">
+<link rel="stylesheet" href="../shared/family.css">
 <style>
-:root{
-  color-scheme:light dark;
-  --bg:light-dark(#ffe3dc,#1c1512);
-  --bg2:light-dark(#f8cfc4,#2a1f1a);
-  --paper:light-dark(#fff4f0,#221915);
-  --ink:light-dark(#1a1817,#f4e7e1);
-  --muted:light-dark(#4f4541,#c9b7af);
-  --rule:light-dark(rgba(26,24,23,.2),rgba(244,231,225,.2));
-  --teal:light-dark(#0d7680,#5cc0c9);
-  --claret:light-dark(#990f3d,#ff7aa0);
-  --on-accent:light-dark(#ffffff,#1c1512);
-  --teal-tint:light-dark(rgba(13,118,128,.15),rgba(92,192,201,.2));
-  --claret-tint:light-dark(rgba(153,15,61,.12),rgba(255,122,160,.18));
-  --code-bg:light-dark(#1a1817,#120d0b);
-  --code-ink:light-dark(#fbe9e4,#f1e3dd);
-  --code-kw:#7fd3db;
-  --code-cm:#ff9bb8;
-  --band-teal:light-dark(#0d7680,#0e4c52);
-  --on-band:light-dark(#ffffff,#e8f5f6);
-  --foot-bg:light-dark(#1a1817,#0f0b09);
-  --foot-ink:light-dark(#ffe3dc,#eadcd6);
-  --gutter:clamp(16px,4vw,40px);
-  --sans:"Libre Franklin",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --mono:ui-monospace,"SFMono-Regular","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;
-}
-:root[data-theme=light]{color-scheme:light}
-:root[data-theme=dark]{color-scheme:dark}
+:root{--sysmono:ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace}
 *{box-sizing:border-box;min-width:0}
-html{background:var(--bg)}
-@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
-body{margin:0;padding-bottom:90px;background:var(--foot-bg);color:var(--ink);font:400 17px/1.55 var(--sans);overflow-x:clip;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-h1,h2,h3,h4{font-family:var(--sans);font-weight:800;line-height:1.05;margin:0;letter-spacing:-.012em}
-p{margin:0 0 1em;max-width:62ch}
-a{color:inherit;text-decoration-color:var(--teal);text-decoration-thickness:2px;text-underline-offset:3px}
-a:hover{text-decoration-color:var(--claret)}
-code,pre{font-family:var(--mono)}
-p code{font-size:.9em;background:var(--paper);border:1px solid var(--rule);border-radius:3px;padding:1px 5px}
-.start-step p code{white-space:nowrap}
-:focus-visible{outline:3px solid var(--teal);outline-offset:3px}
+body{padding-bottom:90px}
+h1,h2,h3,h4,p{margin:0}
+a{color:inherit}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
-.wrap{max-width:calc(1240px + 2 * var(--gutter));margin-inline:auto;padding-inline:var(--gutter)}
-.band{background:var(--bg)}
 .scroll-x{overflow-x:auto;max-width:100%}
-.title{font-size:clamp(32px,4.4vw,46px)}
-.section{padding-block:clamp(56px,8vw,104px)}
-.section-head{display:grid;gap:16px;margin-bottom:clamp(28px,4vw,48px)}
-.section-head p{font-size:clamp(17px,1.6vw,19px);margin:0}
+.f-tag{font-size:11px}
+.frame{max-width:1440px;margin-inline:auto;border-inline:1px solid var(--line)}
+.title{font-size:clamp(34px,4.6vw,62px)}
+p code,.pass-lists code{font:400 .8em/1 var(--mono);color:var(--ink);background:var(--bg-2);border:1px solid var(--line);border-radius:3px;padding:2px 6px;white-space:nowrap}
 
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 22px;border-radius:4px;border:2px solid transparent;font:700 16px/1.2 var(--sans);text-decoration:none;cursor:pointer;text-align:center}
-.btn-primary{background:var(--claret);color:var(--on-accent);border-color:var(--claret)}
-.btn-primary:hover{background:color-mix(in srgb,var(--claret) 86%,var(--ink))}
-.btn-ghost{background:transparent;color:var(--ink);border-color:var(--ink)}
-.btn-ghost:hover{background:var(--ink);color:var(--bg)}
-
-.nav-band{border-bottom:1px solid var(--rule)}
-.nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;min-height:60px;padding-block:6px}
-.wordmark{font-weight:800;font-size:24px;letter-spacing:-.03em;text-decoration:none;min-height:44px;display:inline-flex;align-items:center}
-.nav-links{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:0 4px;margin-right:-10px}
-.nav-links a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;font-weight:600;font-size:16px;text-decoration:none}
-.nav-links a:hover{text-decoration:underline;text-decoration-color:var(--teal)}
-
-.hero-grid{display:grid;grid-template-columns:minmax(0,1fr);padding-top:36px}
-.hero-copy{display:contents}
-.hero h1{order:1;font-size:clamp(38px,5.2vw,52px);max-width:13ch;margin-bottom:20px}
-.lede{order:2;font-size:clamp(18px,1.8vw,20px);line-height:1.5}
-.actions{order:3;display:flex;flex-wrap:wrap;gap:12px;margin:4px 0 28px}
-.hero-fig{order:4;margin:0 calc(-1 * var(--gutter));padding:28px var(--gutter) 22px;background:var(--bg2)}
-.hero-more{order:5;margin-top:26px}
-.hero-facts{order:6;color:var(--muted);font-size:16px;margin-bottom:40px}
-.hero-fig figcaption{font-size:15px;color:var(--muted);margin:22px auto 0;max-width:540px}
-@media (min-width:960px){
-  .hero{background:linear-gradient(90deg,var(--bg) 50%,var(--bg2) 50%)}
-  .hero-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:min(700px,calc(100vh - 61px));padding-top:0}
-  .hero-copy{display:block;padding:64px 56px 64px 0;align-self:center}
-  .actions{margin:26px 0 0}
-  .hero-more{margin-top:0}
-  .hero-facts{margin-bottom:1em}
-  .hero-fig{margin:0;padding:44px 0 36px 56px;background:transparent;display:flex;flex-direction:column;justify-content:center}
+.top{position:static;z-index:30;background:var(--ground);border-bottom:1px solid var(--line)}
+.top-in{max-width:1440px;margin-inline:auto;display:flex;flex-wrap:wrap;align-items:center;gap:0 14px;min-height:var(--top);padding:6px var(--pad)}
+.mark{display:inline-flex;align-items:center;min-height:44px;font:500 19px/1 var(--mono);letter-spacing:-.04em;color:var(--ink);text-decoration:none}
+.mark i{display:inline-block;width:1.5px;height:1.2em;margin:0 .16em;background:var(--accent)}
+.top-links{list-style:none;margin:0 0 0 auto;padding:0;display:flex;flex-wrap:wrap}
+.top-links a{display:inline-flex;align-items:center;min-height:44px;padding:0 11px;font:400 12px/1 var(--mono);color:var(--ink-dim);text-decoration:none}
+.top-links a:hover{color:var(--ink)}
+.top-chip{display:inline-flex;align-items:center;gap:9px;min-height:34px;padding:0 12px;border:1px solid var(--line-2);border-radius:4px;font:400 12px/1 var(--mono);color:var(--ink-dim)}
+.top-chip::before{content:"";width:8px;height:8px;background:var(--pass)}
+.top-chip b{color:var(--ink);font-weight:500}
+@media (min-width:1024px){.top{position:sticky;top:0}}
+@media (max-width:759px){
+  .top-chip{display:none}
+  .top-cta{margin-left:auto}
+  .top-links{order:3;width:100%;margin:0 0 0 -7px}
+  .top-links a{padding:0 7px;font-size:11.5px}
 }
 
-.fo{position:relative;display:grid;grid-template-columns:auto auto;grid-template-areas:"orders payments" "join join" "out out" "total total";justify-content:space-between;align-items:start;gap:22px 40px;max-width:540px;width:100%;margin-inline:auto;font-size:15px;font-variant-numeric:tabular-nums}
+.split{display:grid;grid-template-columns:minmax(0,1fr)}
+.inst-col{display:none}
+.hero{display:flex;flex-direction:column;justify-content:center;padding:clamp(36px,6vw,72px) var(--pad) clamp(44px,5vw,64px)}
+.hero>*{order:9}
+.hero .f-eyebrow{order:0}
+.hero h1{order:1;font-size:clamp(36px,5vw,68px);margin:20px 0 24px;text-wrap:balance}
+.lede{order:2;font-size:18px;line-height:1.58;color:var(--ink-dim);max-width:33em}
+.lede b{color:var(--ink);font-weight:500}
+.actions{order:3;display:flex;flex-wrap:wrap;gap:10px;margin:26px 0 30px}
+.hero-card{order:4;margin-bottom:28px}
+.hero-more{order:5;font-size:17px;color:var(--ink-dim);max-width:34em;margin-bottom:14px}
+.hero-facts{order:6;font:400 12px/1.75 var(--mono);color:var(--ink-faint);max-width:46em}
+.hero-term{order:7;margin-top:30px}
+@media (min-width:1024px){
+  .split{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
+  .inst-col{display:block;border-left:1px solid var(--line);background:var(--bg)}
+  .hero-card,.step-pic{display:none}
+  .hero{min-height:calc(100vh - var(--top))}
+  .hero-more{order:3;margin-top:16px}
+  .hero-facts{order:4}
+  .actions{order:5}
+  .hero-term{order:6;margin-top:4px}
+  #hero,.step,.sec,#how{scroll-margin-top:var(--top)}
+}
+@media (min-width:1280px){.split{grid-template-columns:minmax(0,1.22fr) minmax(0,1fr)}}
+
+.card{background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+.card-tabs{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding-right:10px}
+.card-tab{flex:none;font:400 11.5px/1 var(--mono);color:var(--ink);background:var(--bg-2);box-shadow:inset 0 2px 0 var(--accent);padding:14px;border-right:1px solid var(--line)}
+.card-tabs .f-tag{margin-left:auto}
+.card-body{padding:22px 16px}
+.caption{margin:0;padding:13px 16px;border-top:1px solid var(--line);font:400 12px/1.7 var(--mono);color:var(--ink-dim)}
+.caption::before{content:"\203A";color:var(--accent);margin-right:10px}
+.caption b{color:var(--ink);font-weight:500}
+.f-status .push{margin-left:auto;border-right:0}
+.f-status b.fail{color:var(--fail)}
+.f-status b.pass{color:var(--pass)}
+.f-status b.accent{color:var(--accent)}
+
+.inst{position:sticky;top:var(--top);height:calc(100vh - var(--top));display:flex;flex-direction:column}
+.inst-tabs{display:flex;border-bottom:1px solid var(--line);flex:none}
+.inst-tablist{display:flex;overflow-x:auto;flex:1 1 auto}
+.inst-tab{flex:none;min-height:44px;padding:0 12px;border:0;border-right:1px solid var(--line);background:transparent;color:var(--ink-dim);font:400 11.5px/1 var(--mono);cursor:pointer}
+.inst-tab:hover{color:var(--ink)}
+.inst-tab.is-active{background:var(--accent);color:var(--on-accent)}
+.inst-tab:focus-visible{outline-offset:-3px}
+.inst-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px 0;flex:none}
+.inst-fig{font:400 11.5px/1 var(--mono);color:var(--ink-faint)}
+.inst-fig b{color:var(--ink-dim);font-weight:400}
+.inst-stage{flex:1 1 auto;min-height:0;overflow:auto;display:grid;padding:20px clamp(20px,2.6vw,40px) 28px}
+.layer{grid-area:1/1;align-self:center;opacity:0;visibility:hidden;transition:opacity .35s var(--ease),visibility 0s linear .35s}
+.layer.is-active{opacity:1;visibility:visible;transition:opacity .35s var(--ease)}
+.inst .caption{padding:14px 18px;min-height:5.2em;flex:none}
+.inst .f-status{flex:none}
+
+.layer-head{font:400 11.5px/1.4 var(--mono);color:var(--ink-faint);margin:0 0 12px}
+.layer-gap{margin-top:22px}
+.code{margin:0;background:var(--well);border:1px solid var(--line);border-radius:4px;padding:12px 0;font:400 12.5px/1.8 var(--mono);color:var(--ink);overflow-x:auto;counter-reset:ln}
+.code .ln{display:block;white-space:pre;padding-right:16px}
+.code .ln::before{counter-increment:ln;content:counter(ln);display:inline-block;width:3.2em;padding-right:1.2em;text-align:right;color:var(--ink-faint)}
+.code .ln.law{background:var(--pass-wash)}
+.term{margin:0;background:var(--well);border:1px solid var(--line);border-radius:4px;padding:14px 16px;font:400 12.5px/1.5 var(--sysmono);font-variant-ligatures:none;color:var(--ink-dim);overflow:auto;white-space:pre;max-width:100%}
+.term-tall{max-height:440px}
+.t-fail{color:var(--fail)}
+.t-pass{color:var(--pass)}
+.stats{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px 26px}
+.stat{display:grid;gap:7px;justify-items:start}
+.stat-num{font:800 44px/.92 var(--display);font-stretch:75%;letter-spacing:-.02em;color:var(--ink);font-variant-numeric:tabular-nums}
+.stat-num.fail{color:var(--fail);text-shadow:0 0 24px rgba(255,122,142,.45)}
+.stat-num.pass{color:var(--pass)}
+.stat-cap{font:400 11px/1.3 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint)}
+.stat-arrow{font:400 22px/1 var(--mono);color:var(--ink-faint);padding-bottom:22px}
+.stat-label{font:400 11.5px/1 var(--mono);color:var(--ink-faint);padding-bottom:24px}
+
+.fo{position:relative;display:grid;grid-template-columns:auto auto;grid-template-areas:"orders payments" "join join" "out out" "total total";justify-content:space-between;align-items:start;gap:22px 40px;max-width:520px;width:100%;margin-inline:auto;font:400 12.5px/1.2 var(--mono);font-variant-numeric:tabular-nums}
 .fo-links{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:2}
-.fo-link{fill:none;stroke:var(--teal);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:0}
-.fo-dot{fill:var(--teal)}
+.fo-link{fill:none;stroke:var(--accent);stroke-width:1.5;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:0}
+.fo-dot{fill:var(--accent)}
 .fo-block{position:relative;z-index:1}
 .fo-orders{grid-area:orders;margin-top:20px}
 .fo-payments{grid-area:payments;justify-self:end}
 .fo-join{grid-area:join;justify-self:center;display:flex;flex-direction:column;align-items:center}
 .fo-out{grid-area:out;justify-self:center}
 .fo-total{grid-area:total;justify-self:center}
-.fo-name{font-weight:800;font-size:17px;margin:0 0 6px;line-height:1.2}
-.fo-table{background:var(--paper);border:2px solid var(--ink);border-radius:3px;overflow:hidden}
+.fo-name{font:400 11.5px/1.3 var(--mono);color:var(--ink-faint);margin:0 0 7px}
+.fo-table{background:var(--well);border:1px solid var(--line-2);border-radius:4px;overflow:hidden}
 .fo-tr{display:grid;grid-template-columns:var(--c1) var(--c2)}
-.fo-tr>span{padding:8px 12px;white-space:nowrap}
-.fo-tr+.fo-tr>span{border-top:1px solid var(--rule)}
-.fo-th>span{font-weight:700;font-size:14px;color:var(--muted);border-bottom:2px solid var(--ink);padding:7px 12px}
-.fo-orders .fo-tr{--c1:5.8em;--c2:4.8em}
-.fo-payments .fo-tr{--c1:6.9em;--c2:5.8em}
-.fo-out .fo-tr{--c1:5.8em;--c2:8.2em}
-.fo-o1>span,.fo-p1>span,.fo-p2>span{background:var(--teal-tint)}
-.fo-r2>span{background:var(--claret-tint);color:var(--claret);font-weight:700}
-.fo-note{color:var(--claret);font-weight:700;font-size:15px;margin:8px 0 0;line-height:1.25}
-.fo-note-pay{text-align:right}
+.fo-tr>span{padding:9px 12px;white-space:nowrap;text-align:right;color:var(--ink)}
+.fo-tr+.fo-tr>span{border-top:1px solid var(--line)}
+.fo-th>span{font-size:11.5px;color:var(--ink-faint);padding:8px 12px}
+.fo-orders .fo-tr{--c1:calc(8ch + 24px);--c2:calc(6ch + 24px)}
+.fo-payments .fo-tr{--c1:calc(10ch + 24px);--c2:calc(8ch + 24px)}
+.fo-out .fo-tr{--c1:calc(8ch + 24px);--c2:calc(12ch + 24px)}
+.fo-o1>span,.fo-p1>span,.fo-p2>span{background:var(--accent-wash)}
+.fo-out .fo-table{box-shadow:0 14px 44px -16px rgba(255,122,142,.45)}
+.fo-r2>span{background:var(--fail-wash);color:var(--fail);text-shadow:0 0 14px rgba(255,122,142,.6)}
+.fo-note{font:400 11.5px/1.3 var(--mono);margin:9px 0 0}
+.fo-note-pay{color:var(--accent);text-align:right}
 .fo-note-pay::before{content:"\2191\00a0"}
 .fo-outwrap{display:flex;align-items:flex-end;gap:12px}
-.fo-note-dup{margin:0 0 8px}
+.fo-note-dup{color:var(--fail);margin:0 0 10px}
 .fo-note-dup::before{content:"\2190\00a0"}
-.fo-stem{width:2px;height:14px;background:var(--ink)}
-.fo-pill{border:2px solid var(--ink);border-radius:999px;padding:5px 14px;font-weight:700;font-size:14px;background:var(--bg2);white-space:nowrap}
-.fo-head{width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-top:9px solid var(--ink)}
-.fo-total{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 18px;margin:0}
-.fo-total-label{font-weight:800;font-size:17px;align-self:center}
-.fo-sum{display:grid;justify-items:center;line-height:1}
-.fo-num{font-weight:800;font-size:40px;letter-spacing:-.02em}
-.fo-num-bad{color:var(--claret)}
-.fo-sum-cap{font-size:14px;color:var(--muted);margin-top:4px;line-height:1.2}
-.fo-shift{display:flex;align-items:flex-end;gap:18px}
-.fo-arrow{font-size:30px;font-weight:700;line-height:1;padding-bottom:22px}
+.fo-stem{width:1px;height:14px;background:var(--line-2)}
+.fo-pill{border:1px solid var(--line-2);border-radius:3px;padding:7px 10px;font:400 11.5px/1 var(--mono);color:var(--ink-dim);background:var(--bg);white-space:nowrap}
+.fo-pill b{color:var(--accent);font-weight:400}
+.fo-head{width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid var(--line-2)}
+.fo-shift{display:flex;align-items:flex-end;gap:26px}
 @media (max-width:479px){
-  .fo{grid-template-columns:minmax(0,1fr);grid-template-areas:"orders" "payments" "join" "out" "total";padding-left:30px;gap:18px;font-size:14px}
+  .fo{grid-template-columns:minmax(0,1fr);grid-template-areas:"orders" "payments" "join" "out" "total";padding-left:28px;gap:18px}
   .fo-orders{margin-top:0}
   .fo-orders,.fo-payments,.fo-join,.fo-out,.fo-total{justify-self:start}
   .fo-join{margin-left:24px}
   .fo-note-pay{text-align:left}
   .fo-outwrap{flex-direction:column;align-items:flex-start;gap:0}
-  .fo-note-dup{margin:8px 0 0}
+  .fo-note-dup{margin:9px 0 0}
   .fo-note-dup::before{content:"\2191\00a0"}
-  .fo-tr>span{padding:7px 10px}
-  .fo-num{font-size:34px}
+  .fo-tr>span{padding:8px 10px}
+  .fo .stat-num{font-size:38px}
+  .fo-total{gap:10px 18px}
+  .fo-total .stat-label{flex-basis:100%;padding-bottom:0}
+  .fo-shift{gap:14px}
 }
-@media (prefers-reduced-motion:no-preference){
-  .fo-link-1{animation:fo-l1 11s ease-in-out infinite}
-  .fo-link-2{animation:fo-l2 11s ease-in-out infinite}
-  .fo-dot-1{animation:fo-d1 11s ease-in-out infinite}
-  .fo-dot-2{animation:fo-d2 11s ease-in-out infinite}
-  .fo-p1>span{animation:fo-p1 11s ease-in-out infinite}
-  .fo-p2>span{animation:fo-p2 11s ease-in-out infinite}
-  .fo-note-pay{animation:fo-n1 11s ease-in-out infinite}
-  .fo-r1{animation:fo-r1 11s ease-in-out infinite}
-  .fo-r2{animation:fo-r2 11s ease-in-out infinite}
-  .fo-note-dup{animation:fo-n2 11s ease-in-out infinite}
-  .fo-shift{animation:fo-t 11s ease-in-out infinite}
-}
+.fo-link-1{animation:fo-l1 11s ease-in-out infinite}
+.fo-link-2{animation:fo-l2 11s ease-in-out infinite}
+.fo-dot-1{animation:fo-d1 11s ease-in-out infinite}
+.fo-dot-2{animation:fo-d2 11s ease-in-out infinite}
+.fo-p1>span{animation:fo-p1 11s ease-in-out infinite}
+.fo-p2>span{animation:fo-p2 11s ease-in-out infinite}
+.fo-note-pay{animation:fo-n1 11s ease-in-out infinite}
+.fo-r1{animation:fo-r1 11s ease-in-out infinite}
+.fo-r2{animation:fo-r2 11s ease-in-out infinite}
+.fo-note-dup{animation:fo-n2 11s ease-in-out infinite}
+.fo-shift{animation:fo-t 11s ease-in-out infinite}
 @keyframes fo-l1{0%,26%{stroke-dashoffset:0}31%,37%{stroke-dashoffset:1}45%,100%{stroke-dashoffset:0}}
 @keyframes fo-l2{0%,26%{stroke-dashoffset:0}31%,43%{stroke-dashoffset:1}51%,100%{stroke-dashoffset:0}}
 @keyframes fo-d1{0%,26%{opacity:1}29%,44%{opacity:0}46%,100%{opacity:1}}
 @keyframes fo-d2{0%,26%{opacity:1}29%,50%{opacity:0}52%,100%{opacity:1}}
-@keyframes fo-p1{0%,26%{background:var(--teal-tint)}30%,43%{background:transparent}46%,100%{background:var(--teal-tint)}}
-@keyframes fo-p2{0%,26%{background:var(--teal-tint)}30%,49%{background:transparent}52%,100%{background:var(--teal-tint)}}
+@keyframes fo-p1{0%,26%{background:var(--accent-wash)}30%,43%{background:transparent}46%,100%{background:var(--accent-wash)}}
+@keyframes fo-p2{0%,26%{background:var(--accent-wash)}30%,49%{background:transparent}52%,100%{background:var(--accent-wash)}}
 @keyframes fo-n1{0%,26%{opacity:1}30%,52%{opacity:0}56%,100%{opacity:1}}
 @keyframes fo-r1{0%,26%{opacity:1;transform:none}30%,58%{opacity:0;transform:translateY(-10px)}62%,100%{opacity:1;transform:none}}
 @keyframes fo-r2{0%,26%{opacity:1;transform:none}30%,65%{opacity:0;transform:translateY(-10px)}69%,100%{opacity:1;transform:none}}
 @keyframes fo-n2{0%,26%{opacity:1}30%,70%{opacity:0}74%,100%{opacity:1}}
 @keyframes fo-t{0%,26%{opacity:1;transform:none}30%,76%{opacity:0;transform:translateX(-8px)}80%,100%{opacity:1;transform:none}}
 
-.story{border-top:4px solid var(--ink)}
-.story-grid{display:grid;grid-template-columns:minmax(0,1fr)}
+.story{border-top:1px solid var(--line);padding:clamp(56px,7vw,96px) var(--pad) 0}
+.sec-head{display:grid;gap:18px;justify-items:start;margin-bottom:clamp(28px,4vw,48px)}
+.sec-head p{font-size:18px;color:var(--ink-dim);max-width:36em}
 .steps{list-style:none;margin:0;padding:0}
-.step{padding:28px 0 32px;border-top:1px solid var(--rule)}
-.step h3{font-size:clamp(24px,2.6vw,30px);margin-bottom:14px;transition:color .3s}
-.step p{font-size:17px}
-.step-pic{margin-top:18px;background:var(--paper);border:2px solid var(--ink);border-radius:4px;padding:16px}
-.story-panel{display:none}
-.layer{grid-area:1/1;align-self:center;opacity:0;visibility:hidden;transition:opacity .35s ease,visibility 0s linear .35s}
-.layer.is-active{opacity:1;visibility:visible;transition:opacity .35s ease}
-details.raw{margin-top:4px}
-details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center;width:fit-content}
-@media (min-width:960px){
-  .story-grid{grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:64px}
-  .step{min-height:72vh;padding:36px 0 48px}
-  .step:last-child{min-height:64vh}
-  .step.is-active h3{color:var(--claret)}
-  .step-pic{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
-  .story-panel{display:grid;position:sticky;top:max(24px,calc(50vh - 290px));align-self:start;background:var(--paper);border:2px solid var(--ink);border-radius:4px;padding:28px;margin-top:20px}
+.step{padding:36px 0 44px;border-top:1px solid var(--line)}
+.step-label{display:flex;gap:10px;align-items:center;font:400 12px/1 var(--mono);color:var(--ink-faint);margin-bottom:16px}
+.step-label span{color:var(--accent)}
+.step h3{font:800 clamp(24px,2.5vw,34px)/1.05 var(--display);font-stretch:75%;letter-spacing:-.02em;margin-bottom:16px;transition:color .3s var(--ease)}
+.step>p:not(.step-label){font-size:17px;color:var(--ink-dim);max-width:34em;margin-bottom:14px}
+.step-pic{margin-top:24px}
+details.raw{margin-top:6px}
+details.raw summary{cursor:pointer;min-height:44px;display:flex;align-items:center;width:fit-content;font:400 12px/1 var(--mono);color:var(--accent)}
+details.raw[open] summary{margin-bottom:10px}
+@media (min-width:1024px){
+  .step{min-height:78vh;padding-top:48px}
+  .step:last-child{min-height:calc(100vh - var(--top))}
+  .step h3{color:var(--ink-dim)}
+  .step.is-active h3{color:var(--ink)}
+  .step.is-active .step-label{color:var(--ink)}
 }
 
-.pic{display:grid;gap:12px;justify-items:stretch}
-.pic-title{font-weight:700;font-size:15px;margin:0;color:var(--ink)}
-.pic-note{font-size:15px;color:var(--muted);margin:0}
-.pic-code{margin:0;background:var(--code-bg);color:var(--code-ink);border-radius:4px;padding:14px 16px;font-size:14.5px;line-height:1.65;overflow-x:auto}
-.pic-code .ln{display:block;min-height:1.65em}
-.kw{color:var(--code-kw);font-weight:600}
-.ln.cm{color:var(--code-cm)}
-.pic-code .ln.law{background:rgba(255,122,160,.16);margin-inline:-16px;padding-inline:16px}
-@media (prefers-reduced-motion:no-preference){
-  .layer.is-active .ln.law{animation:law-in 1s ease-out both}
-  .layer.is-active .stamp{animation:stamp-in .55s cubic-bezier(.2,.9,.3,1.2) .15s both}
-  .mini{animation:mini-scan 4.8s linear infinite;animation-delay:calc(var(--i) * .3s)}
-  .editor.is-loaded{animation:loaded 1.4s ease-out}
-}
-@keyframes law-in{0%{opacity:0;transform:translateX(-14px);background:rgba(255,122,160,0)}50%{opacity:1;transform:none;background:rgba(255,122,160,.45)}100%{opacity:1;transform:none;background:rgba(255,122,160,.16)}}
-@keyframes stamp-in{0%{opacity:0;transform:rotate(-6deg) scale(1.5)}100%{opacity:1;transform:rotate(-6deg) scale(1)}}
-@keyframes mini-scan{0%,7%{background:var(--teal-tint);border-color:var(--teal)}12%,100%{background:var(--bg);border-color:var(--ink)}}
-@keyframes loaded{0%{background:var(--claret-tint)}100%{background:transparent}}
-
+.mt-row{display:flex;flex-wrap:wrap;gap:16px 26px}
+.mt-name{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font:400 11.5px/1.3 var(--mono);color:var(--ink-faint);margin:0 0 6px}
+.mt{border-collapse:collapse;font:400 12.5px/1.2 var(--mono);font-variant-numeric:tabular-nums}
+.mt th{font-size:11.5px;font-weight:400;color:var(--ink-faint);text-align:right;padding:8px 12px;border-bottom:1px solid var(--line-2);white-space:nowrap}
+.mt td{text-align:right;padding:8px 12px;border-bottom:1px solid var(--line);white-space:nowrap;color:var(--ink)}
+.mt tr.is-match td{background:var(--accent-wash)}
+.mt tr.is-dup td{background:var(--fail-wash);color:var(--fail);text-shadow:0 0 12px rgba(255,122,142,.55)}
+.cx-status{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:0 0 8px}
+.badge-fail{background:var(--fail);border-color:var(--fail);color:#1d0b10}
+.cx-law{font:400 12.5px/1.5 var(--mono);color:var(--ink);overflow-wrap:anywhere}
+.cx-found{font:400 11.5px/1.4 var(--mono);color:var(--ink-faint);margin:0 0 10px}
+.cx-violation{font:400 12.5px/1.5 var(--mono);color:var(--fail);margin:0 0 20px;overflow-wrap:anywhere}
+.law-parts{display:flex;flex-wrap:wrap;gap:14px 30px}
+.part-v{font:400 13px/1.2 var(--mono);color:var(--pass)}
 .mini-grid{display:grid;gap:14px}
-.mini-row{display:grid;grid-template-columns:4em minmax(0,1fr);align-items:center;gap:12px}
-.mini-k{font-weight:800;font-size:15px;white-space:nowrap}
+.mini-row{display:grid;grid-template-columns:4.6em minmax(0,1fr);align-items:center;gap:12px}
+.mini-k{font:400 12px/1 var(--mono);color:var(--ink-dim);white-space:nowrap}
 .mini-boxes{display:flex;flex-wrap:wrap;gap:8px}
-.mini{display:inline-flex;gap:5px;padding:6px;border:2px solid var(--ink);border-radius:3px;background:var(--bg)}
+.mini{display:inline-flex;gap:5px;padding:6px;border:1px solid var(--line-2);border-radius:3px;background:var(--well);animation:mini-scan 4.8s linear infinite;animation-delay:calc(var(--i) * .3s)}
 .mini-col{display:grid;gap:3px}
-.mini-bar{display:block;width:16px;height:7px;border:1.5px solid var(--rule);border-radius:1px}
-.mini-o .mini-bar.on{background:var(--teal);border-color:var(--teal)}
-.mini-p .mini-bar.on{background:var(--ink);border-color:var(--ink)}
-.mini-key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;color:var(--muted)}
-.mini-key span{display:inline-flex;align-items:center;gap:6px}
-.mini-key i{display:inline-block;width:16px;height:7px;border-radius:1px}
-.key-o{background:var(--teal)}
-.key-p{background:var(--ink)}
+.mini-bar{display:block;width:16px;height:6px;border:1px solid var(--line-2);border-radius:1px}
+.mini-o .mini-bar.on{background:var(--accent);border-color:var(--accent)}
+.mini-p .mini-bar.on{background:var(--ink-dim);border-color:var(--ink-dim)}
+.mini-key{display:flex;flex-wrap:wrap;gap:6px 18px;font:400 11.5px/1.4 var(--mono);color:var(--ink-faint);margin-top:18px}
+.mini-key i{display:inline-block;width:14px;height:6px;margin-right:8px;vertical-align:middle}
+.key-o{background:var(--accent)}
+.key-p{background:var(--ink-dim)}
+@keyframes mini-scan{0%,7%{border-color:var(--accent);background:var(--accent-wash)}12%,100%{border-color:var(--line-2);background:var(--well)}}
+.pass-pic{display:grid;justify-items:start}
+.pass-pic .code,.pass-pic .term{width:100%}
+.stamp{display:inline-grid;justify-items:center;gap:8px;padding:14px 26px 16px;margin:22px 0 24px 8px;border:1px solid var(--pass);outline:1px solid color-mix(in srgb,var(--pass) 45%,transparent);outline-offset:4px;border-radius:4px;color:var(--pass);background:var(--pass-wash);transform:rotate(-4deg)}
+.stamp-word{font:800 54px/.9 var(--display);font-stretch:75%;letter-spacing:.02em;text-shadow:0 0 26px rgba(159,224,176,.45)}
+.stamp-sub{font:400 11.5px/1.2 var(--mono)}
+.layer.is-active .ln.law{animation:law-in 1s var(--ease) both}
+.layer.is-active .stamp{animation:stamp-in .55s cubic-bezier(.2,.9,.3,1.2) .15s both}
+@keyframes law-in{0%{opacity:0;transform:translateX(-14px);background:transparent}50%{opacity:1;transform:none;background:rgba(159,224,176,.28)}100%{opacity:1;transform:none;background:var(--pass-wash)}}
+@keyframes stamp-in{0%{opacity:0;transform:rotate(-4deg) scale(1.5)}100%{opacity:1;transform:rotate(-4deg) scale(1)}}
 
-.cx-status{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0}
-.badge{display:inline-block;padding:2px 10px;border-radius:3px;font-weight:800;font-size:15px;line-height:1.5}
-.badge-fail{background:var(--claret);color:var(--on-accent)}
-.cx-law{font-size:14px;overflow-wrap:anywhere;white-space:normal;background:none;border:0;padding:0}
-.cx-found{font-size:15px;color:var(--muted);margin:0}
-.cx-violation{font-family:var(--mono);font-size:14px;color:var(--claret);font-weight:700;margin:0;overflow-wrap:anywhere}
-.cx-inputs{display:flex;flex-wrap:wrap;gap:14px 28px}
-.cx-name{font-weight:700;font-size:15px;margin:0 0 4px;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.cx-table{border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:15px}
-.cx-table th{font-size:14px;text-align:left;padding:5px 14px 5px 8px;border-bottom:2px solid var(--ink);white-space:nowrap}
-.cx-table td{padding:5px 14px 5px 8px;border-bottom:1px solid var(--rule);white-space:nowrap}
-.cx-table tr.is-match td{background:var(--teal-tint)}
-.cx-table tr.is-dup td{background:var(--claret-tint);color:var(--claret);font-weight:700}
-.tag{display:inline-block;font-size:13px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--claret);color:var(--on-accent)}
+.sec{border-top:1px solid var(--line);padding:clamp(64px,8vw,112px) var(--pad)}
+.sec-in{max-width:1240px;margin-inline:auto}
 
-.pass-pic{justify-items:start}
-.pass-pic .pic-code{width:100%}
-.stamp{display:inline-grid;justify-items:center;gap:2px;padding:12px 26px 14px;margin:12px 0 22px 12px;border:4px solid var(--teal);outline:2px solid var(--teal);outline-offset:4px;border-radius:6px;color:var(--teal);transform:rotate(-6deg)}
-.stamp-word{font-weight:800;font-size:52px;line-height:1;letter-spacing:.02em}
-.stamp-sub{font-weight:700;font-size:15px}
-.term{margin:0;background:var(--code-bg);color:var(--code-ink);font-size:13.5px;line-height:1.5;padding:12px 14px;border-radius:4px;overflow:auto;max-width:100%;width:100%;white-space:pre}
-.term-tall{max-height:440px}
-
-.try{background:var(--bg2)}
 .try-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:36px}
-@media (min-width:960px){
-  .try-grid{grid-template-columns:minmax(0,6fr) minmax(0,5fr);gap:56px}
-  .try-right{position:sticky;top:16px;align-self:start}
+@media (min-width:1024px){
+  .try-grid{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:48px}
+  .try-right{position:sticky;top:calc(var(--top) + 16px);align-self:start}
 }
-.pick{border:0;padding:0;margin:0 0 26px}
-.pick legend,.data h3,.out h3,.search h3{font-weight:800;font-size:20px;margin:0 0 10px;padding:0;line-height:1.2}
-.pills{display:flex;flex-wrap:wrap;gap:8px}
-.pill{position:relative;display:flex}
-.pill input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
-.pill label{display:flex;flex-direction:column;justify-content:center;gap:2px;min-height:44px;padding:7px 14px;border:2px solid var(--ink);border-radius:4px;background:var(--paper);cursor:pointer;line-height:1.25}
-.pill-main{font-weight:700;font-size:15px}
-.pill-sub{font-size:13px;color:var(--muted)}
-.pill-sub.code{font-family:var(--mono);overflow-wrap:anywhere}
-.pill input:checked+label{background:var(--ink);color:var(--bg)}
-.pill input:checked+label .pill-sub{color:var(--bg)}
-.pill input:focus-visible+label{outline:3px solid var(--teal);outline-offset:3px}
-.pill label:hover{border-color:var(--teal)}
-.data .hint{font-size:16px;color:var(--muted);margin-bottom:14px}
-.editors{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.pick{border:0;padding:0;margin:0 0 28px}
+.pick legend,.data-title,.axioms legend{font:400 11px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-dim);margin:0 0 12px;padding:0}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.opt{position:relative;display:flex}
+.opt input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.opt label{display:flex;flex-direction:column;justify-content:center;gap:5px;min-height:44px;padding:9px 12px;border:1px solid var(--line-2);border-radius:4px;color:var(--ink-dim);cursor:pointer;font:400 12px/1.3 var(--mono)}
+.opt-sub{font-size:11px;color:var(--ink-faint);overflow-wrap:anywhere}
+.opt label:hover{color:var(--ink);border-color:var(--ink-faint)}
+.opt input:checked+label{color:var(--accent);border-color:var(--accent);background:var(--accent-wash)}
+.opt input:checked+label .opt-sub{color:var(--ink-dim)}
+.opt input:focus-visible+label{outline:2px solid var(--accent);outline-offset:2px}
+.hint{font-size:16px;color:var(--ink-dim);margin:0 0 16px;max-width:36em}
+.editors{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 @media (min-width:560px){.editors{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
-.editor{border-top:2px solid var(--ink);padding-top:8px;border-radius:2px}
-.editor-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:4px}
-.editor-head h4{font-size:18px}
-.editor-head span{font-size:14px;color:var(--muted)}
+.editor{background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+.editor-head{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding-right:12px}
+.editor-head h4{font:400 11.5px/1 var(--mono);color:var(--ink);background:var(--bg-2);box-shadow:inset 0 2px 0 var(--accent);padding:14px;border-right:1px solid var(--line)}
+.editor-head span{font:400 11.5px/1 var(--mono);color:var(--ink-faint)}
+.editor-body{padding:10px 10px 12px}
 .edit-table{width:100%;border-collapse:collapse}
-.edit-table th{font-size:14px;text-align:left;font-weight:700;color:var(--muted);padding:4px 4px 6px}
+.edit-table th{font:400 11.5px/1 var(--mono);color:var(--ink-faint);text-align:left;padding:6px 4px 8px}
 .edit-table td{padding:3px 4px}
 .edit-table td.cell-remove{width:48px}
-.edit-table .empty-row td{font-size:15px;color:var(--muted);padding:10px 4px}
-.cell{width:100%;min-width:4.2em;height:44px;font:500 16px var(--sans);font-variant-numeric:tabular-nums;color:var(--ink);background:var(--paper);border:2px solid var(--rule);border-radius:4px;padding:0 8px}
-.cell:hover{border-color:var(--ink)}
-.cell:focus-visible{outline:3px solid var(--teal);outline-offset:1px;border-color:var(--teal)}
-.cell.is-dup,.cell[aria-invalid=true]{border-color:var(--claret);background:var(--claret-tint)}
-.remove{width:44px;height:44px;border:0;border-radius:4px;background:transparent;color:var(--muted);font:400 26px/1 var(--sans);cursor:pointer}
-.remove:hover{color:var(--claret);background:var(--claret-tint)}
-.btn-add{width:100%;min-height:44px;margin-top:6px;border:2px dashed var(--ink);border-radius:4px;background:transparent;color:var(--ink);font:700 16px var(--sans);cursor:pointer}
-.btn-add:hover{background:var(--paper)}
-.btn-add:disabled{opacity:.55;cursor:not-allowed}
-.axiom-warn{margin:18px 0 0;padding:12px 14px;border:2px solid var(--claret);border-radius:4px;background:var(--paper);font-size:16px;max-width:none}
-.axiom-warn strong{color:var(--claret)}
-.verdict{border-top:4px solid var(--ink);padding-top:14px;margin-bottom:26px}
-.verdict-big{font-size:clamp(32px,3.8vw,42px);font-weight:800;line-height:1.05;margin:0 0 10px;letter-spacing:-.015em}
-.verdict[data-state=holds] .verdict-big{color:var(--teal)}
-.verdict[data-state=broken] .verdict-big{color:var(--claret)}
-.verdict-line{font-family:var(--mono);font-size:15px;font-weight:700;color:var(--claret);overflow-wrap:anywhere;margin:0 0 8px}
-.verdict-rule{font-size:16px;margin:0 0 6px}
-.verdict-sub{font-size:15px;color:var(--muted);margin:0}
-.out{margin-bottom:22px}
-.out h3 span{font-weight:500;font-size:16px;color:var(--muted)}
-.out .scroll-x{max-height:300px;overflow:auto;background:var(--paper);border:2px solid var(--ink);border-radius:4px}
-.out-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-.out-table th{position:sticky;top:0;background:var(--paper);font-size:14px;text-align:left;padding:8px 12px;border-bottom:2px solid var(--ink)}
-.out-table td{padding:7px 12px;border-bottom:1px solid var(--rule);font-size:16px}
+.edit-table .empty-row td{font:400 12px/1.5 var(--mono);color:var(--ink-faint);padding:12px 4px}
+.cell{width:100%;min-width:4.6em;height:44px;font:400 16px var(--mono);font-variant-numeric:tabular-nums;color:var(--ink);background:var(--well);border:1px solid var(--line-2);border-radius:4px;padding:0 10px}
+.cell:hover{border-color:var(--ink-faint)}
+.cell:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+.cell.is-dup,.cell[aria-invalid=true]{border-color:var(--fail);background:var(--fail-wash);color:var(--fail)}
+.remove{width:44px;height:44px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--ink-faint);font:400 20px/1 var(--mono);cursor:pointer}
+.remove:hover{color:var(--fail);border-color:var(--line-2)}
+.btn-add{width:100%;margin-top:8px}
+.btn-add:disabled{opacity:.5;cursor:not-allowed}
+.editor.is-loaded{animation:loaded 1.4s var(--ease)}
+@keyframes loaded{0%{box-shadow:0 0 0 1px var(--fail),0 0 32px rgba(255,122,142,.4)}100%{box-shadow:0 0 0 1px transparent,0 0 0 transparent}}
+.axiom-warn{margin:16px 0 0;padding:12px 14px;border:1px solid color-mix(in srgb,var(--fail) 45%,transparent);border-radius:4px;background:var(--fail-wash);font-size:16px;color:var(--ink)}
+.axiom-warn strong{color:var(--fail);font-weight:500}
+
+.tool-body{padding:22px 18px 20px;display:grid;gap:22px}
+.verdict{display:grid;gap:9px}
+.verdict-big{display:flex;align-items:center;gap:12px;font:800 clamp(28px,3vw,40px)/1 var(--display);font-stretch:75%;letter-spacing:-.02em;color:var(--ink)}
+.verdict-big::before{content:"";flex:none;width:12px;height:12px;background:var(--ink-faint)}
+.verdict[data-state=holds] .verdict-big{color:var(--pass)}
+.verdict[data-state=holds] .verdict-big::before{background:var(--pass)}
+.verdict[data-state=broken] .verdict-big{color:var(--fail);text-shadow:0 0 28px rgba(255,122,142,.4)}
+.verdict[data-state=broken] .verdict-big::before{background:var(--fail)}
+.verdict-line{font:400 12.5px/1.5 var(--mono);color:var(--fail);overflow-wrap:anywhere}
+.verdict-rule{font-size:16px;color:var(--ink)}
+.verdict-sub{font-size:16px;color:var(--ink-dim)}
+.out h3{font:400 11.5px/1.3 var(--mono);color:var(--ink-faint);margin:0 0 8px}
+.out h3 span{color:var(--ink-dim)}
+.out .scroll-x{max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:4px;background:var(--well)}
+.out-table{width:100%}
+.out-table th{position:sticky;top:0;background:var(--well)}
 .out-table tr:last-child td{border-bottom:0}
-.out-table tr.is-dup td{background:var(--claret-tint);color:var(--claret);font-weight:700}
-.out-table .null{font-style:italic;color:var(--claret);font-weight:700}
-.out-table .empty td{color:var(--muted);font-size:15px}
+.out-table td.null{color:var(--fail);font-style:italic}
+.out-table .empty td{color:var(--ink-faint);text-align:left}
+.tool pre,.code-card pre{margin:0;background:var(--well);font:400 12.5px/1.7 var(--mono);color:var(--ink);overflow-x:auto}
+.tool pre{border:1px solid var(--line);border-radius:4px;padding:12px 14px}
 
-.code-box{background:var(--code-bg);color:var(--code-ink);border-radius:4px;overflow:hidden}
-.code-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:0 4px 0 16px;border-bottom:1px solid rgba(255,255,255,.12);font-size:14px;color:#e2cfc8}
-.code-box pre{margin:0;padding:14px 16px;overflow-x:auto;font-size:14.5px;line-height:1.6}
-.code-box .ln.law{color:var(--code-cm)}
-.copy{min-height:40px;min-width:76px;padding:0 14px;margin:2px 0;border:1.5px solid rgba(255,255,255,.4);border-radius:4px;background:transparent;color:#fff;font:700 14px var(--sans);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.12)}
-.copy:focus-visible{outline:3px solid var(--code-kw);outline-offset:2px}
-
-.search{margin-top:clamp(48px,6vw,72px);border-top:4px solid var(--ink);padding-top:22px;display:grid;grid-template-columns:minmax(0,1fr);gap:28px}
-@media (min-width:960px){.search{grid-template-columns:minmax(0,5fr) minmax(0,4fr) minmax(0,3fr);gap:48px}}
-.search-lede{font-size:16px}
+.search{margin-top:clamp(40px,5vw,64px)}
+.search-body{display:grid;grid-template-columns:minmax(0,1fr);gap:30px;padding:24px 18px}
+@media (min-width:960px){.search-body{grid-template-columns:minmax(0,5fr) minmax(0,4fr) minmax(0,3fr);gap:40px;padding:28px 24px}}
+.search-main h3{font:800 26px/1.05 var(--display);font-stretch:75%;letter-spacing:-.02em;margin:0 0 12px}
+.search-lede{font-size:16px;color:var(--ink-dim);margin-bottom:18px}
 .axioms{border:0;padding:0;margin:0 0 18px}
-.axioms legend{font-weight:700;font-size:16px;margin-bottom:6px;padding:0}
-.check{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer;font-size:15px;line-height:1.3}
-.check input{width:22px;height:22px;flex:none;accent-color:var(--teal);margin:0}
-.check code{font-size:13.5px;overflow-wrap:anywhere}
-.check small{display:block;color:var(--muted);font-size:14px}
-.trace{list-style:none;margin:0 0 16px;padding:0;display:grid;gap:12px}
-.trace-row{display:grid;grid-template-columns:4em minmax(0,1fr);gap:4px 12px;align-items:center}
-.trace-k{font-weight:800;font-size:17px}
-.trace-bar{height:16px;background:var(--paper);border:1.5px solid var(--ink);border-radius:2px;overflow:hidden}
-.trace-fill{display:block;height:100%;width:0;background:var(--teal)}
-.trace-row[data-state=found] .trace-fill{background:var(--claret)}
-.trace-text{grid-column:2;font-size:15px;color:var(--muted)}
-.trace-row[data-state=found] .trace-state{color:var(--claret);font-weight:700}
-.trace-row[data-state=clear] .trace-state{color:var(--ink);font-weight:700}
-.search-result{font-size:17px;font-weight:600;min-height:1.5em}
-.search-result code{display:block;margin-top:6px;font-size:14.5px;color:var(--claret);overflow-wrap:anywhere;white-space:normal;background:none;border:0;padding:0}
-.search-note{font-size:15px;color:var(--muted);border-left:2px solid var(--rule);padding-left:14px}
-.search-note strong{color:var(--ink);display:block;margin-bottom:4px}
+.check{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer}
+.check input{width:18px;height:18px;flex:none;accent-color:var(--accent);margin:0}
+.check code{display:block;font:400 12px/1.4 var(--mono);color:var(--ink);overflow-wrap:anywhere}
+.check small{display:block;font:400 11px/1.4 var(--mono);color:var(--ink-faint)}
+.trace{list-style:none;margin:0 0 18px;padding:0;display:grid;gap:14px}
+.trace-row{display:grid;grid-template-columns:4.8em minmax(0,1fr);gap:7px 12px;align-items:center}
+.trace-k{font:400 12px/1 var(--mono);color:var(--ink)}
+.trace-bar{height:8px;background:var(--well);border:1px solid var(--line-2);border-radius:2px;overflow:hidden}
+.trace-fill{display:block;height:100%;width:0;background:var(--accent)}
+.trace-row[data-state=found] .trace-fill{background:var(--fail);box-shadow:0 0 12px rgba(255,122,142,.6)}
+.trace-text{grid-column:2;font:400 11.5px/1.3 var(--mono);color:var(--ink-faint)}
+.trace-row[data-state=found] .trace-state{color:var(--fail)}
+.trace-row[data-state=clear] .trace-state{color:var(--pass)}
+.search-result{font-size:16px;color:var(--ink);min-height:1.6em}
+.search-result a{color:var(--accent)}
+.search-result code{display:block;margin-top:8px;font:400 12.5px/1.5 var(--mono);color:var(--fail);overflow-wrap:anywhere;white-space:normal;background:none;border:0;padding:0}
+.search-note{font-size:16px;color:var(--ink-dim);border-left:1px solid var(--line);padding-left:16px}
+.search-note strong{display:block;font:400 11px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-dim);margin-bottom:8px}
 
-.law-list{margin:0;border-top:4px solid var(--ink)}
-.law-row{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:20px 0;border-bottom:1px solid var(--rule)}
-.law-row dt{font-weight:800;font-size:21px;line-height:1.2}
+.law-head{display:none}
+.law-list{margin:0;border-top:1px solid var(--line)}
+.law-row{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:20px 0;border-bottom:1px solid var(--line);align-items:baseline}
+.law-row dt{font:500 13px/1.4 var(--mono);color:var(--ink)}
 .law-row dd{margin:0}
-.law-ex code{display:inline-block;font-size:14.5px;background:var(--paper);border:1px solid var(--rule);border-radius:3px;padding:4px 8px;overflow-wrap:anywhere;max-width:100%}
-.law-plain{font-size:17px;max-width:46ch}
-@media (min-width:780px){.law-row{grid-template-columns:minmax(0,12rem) minmax(0,1.15fr) minmax(0,1fr);gap:28px;align-items:baseline}}
-
-.pass{background:var(--band-teal);color:var(--on-band)}
-.pass a{text-decoration-color:currentColor}
-.pass-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:40px}
-@media (min-width:960px){.pass-grid{grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:64px;align-items:start}}
-.pass h2{margin-bottom:18px}
-.pass p code,.pass li code{font-size:15px;background:rgba(0,0,0,.18);border:0;padding:1px 6px;border-radius:3px;white-space:nowrap}
-.bound-fig{margin:0}
-.bounds{display:grid;grid-template-columns:auto repeat(7,minmax(0,1fr));gap:10px 0;align-items:center}
-.b-k{font-weight:800;font-size:16px;padding-right:14px;white-space:nowrap}
-.b-bar{height:42px;display:flex;align-items:center;padding:0 12px;background:var(--on-band);color:var(--band-teal);font-weight:800;font-size:15px;border-radius:2px;white-space:nowrap;overflow:hidden;margin-right:3px}
-.b-off{grid-column:6 / -1;grid-row:1 / span 3;align-self:stretch;display:flex;align-items:center;justify-content:center;text-align:center;padding:8px;border:2px dashed currentColor;border-radius:3px;font-weight:700;font-size:15px;line-height:1.25;background:repeating-linear-gradient(135deg,transparent 0 9px,rgba(255,255,255,.16) 9px 12px)}
-.b-axis{font-size:14px;font-weight:700;text-align:left;padding-left:4px;border-top:2px solid currentColor;padding-top:6px}
-.b-axis-title{grid-column:2 / -1;font-size:14px;margin-top:-4px}
-.bound-fig figcaption{font-size:15px;margin-top:18px;max-width:60ch}
-.pass-lists{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;margin-top:40px;border-top:2px solid currentColor;padding-top:24px}
-@media (min-width:760px){.pass-lists{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px}}
-.pass-lists h3{font-size:22px;margin-bottom:12px}
-.pass-lists ul{margin:0;padding:0;list-style:none;display:grid;gap:8px}
-.pass-lists li{padding-left:26px;position:relative;font-size:17px;max-width:52ch}
-.covered li::before{content:"";position:absolute;left:2px;top:.35em;width:12px;height:7px;border-left:3px solid currentColor;border-bottom:3px solid currentColor;transform:rotate(-45deg)}
-.uncovered li::before{content:"";position:absolute;left:2px;top:.72em;width:14px;height:3px;background:currentColor}
-
-.start-steps{list-style:none;margin:0;padding:0;border-top:4px solid var(--ink)}
-.start-step{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:30px 0;border-bottom:1px solid var(--rule)}
-@media (min-width:860px){.start-step{grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:56px}}
-.start-step h3{font-size:clamp(24px,2.6vw,30px);margin-bottom:12px}
-.start-code{display:grid;gap:14px}
-.start-code .schema pre{max-height:420px}
-.exit-codes{margin:4px 0 0;display:grid;gap:6px;font-size:16px}
-.exit-codes div{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:8px}
-.exit-codes dt{font-family:var(--mono);font-weight:700}
-.exit-codes dd{margin:0}
-
-.foot{background:var(--foot-bg);color:var(--foot-ink);padding:56px 0 40px}
-.foot a{text-decoration-color:var(--teal)}
-.foot-grid{display:flex;flex-wrap:wrap;justify-content:space-between;gap:24px 48px;align-items:flex-start}
-.foot p{font-size:16px;margin:0}
-.foot .foot-mark{font-weight:800;font-size:36px;letter-spacing:-.03em;margin:0 0 8px;line-height:1}
-.foot-links{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:0 18px}
-.foot-links a{display:inline-flex;align-items:center;min-height:44px;font-weight:700}
-.foot .foot-license{margin-top:28px;padding-top:18px;border-top:1px solid rgba(255,227,220,.2);font-size:15px;max-width:none}
-
-@media (prefers-reduced-motion:reduce){
-  *,*::before,*::after{animation:none!important;transition:none!important}
+.law-ex code{font:400 12.5px/1.5 var(--mono);color:var(--pass);overflow-wrap:anywhere}
+.law-plain{font-size:16.5px;color:var(--ink-dim)}
+@media (min-width:820px){
+  .law-head,.law-row{grid-template-columns:minmax(0,11rem) minmax(0,1.2fr) minmax(0,1fr);gap:28px}
+  .law-head{display:grid;font:400 11.5px/1 var(--mono);color:var(--ink-faint);padding:0 0 12px}
 }
+
+.pass-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:36px}
+@media (min-width:1024px){.pass-grid{grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:56px;align-items:start}}
+.pass-copy p{font-size:17px;color:var(--ink-dim);margin-bottom:14px;max-width:34em}
+.pass-copy .title{margin:18px 0 22px}
+.bound-fig{margin:0}
+.bounds{display:grid;grid-template-columns:auto repeat(7,minmax(0,1fr));gap:10px 0;align-items:center;padding:24px 18px 18px}
+.b-k{font:400 12px/1 var(--mono);color:var(--ink-dim);padding-right:14px;white-space:nowrap}
+.b-bar{height:36px;display:flex;align-items:center;padding:0 10px;margin-right:3px;background:var(--pass-wash);border:1px solid color-mix(in srgb,var(--pass) 55%,transparent);border-radius:3px;color:var(--pass);font:400 12px/1 var(--mono);white-space:nowrap;overflow:hidden}
+.b-off{grid-column:6 / -1;grid-row:1 / span 3;align-self:stretch;display:flex;align-items:center;justify-content:center;text-align:center;padding:8px;border:1px dashed var(--line-2);border-radius:3px;font:400 11.5px/1.4 var(--mono);color:var(--ink-faint);background:repeating-linear-gradient(135deg,transparent 0 8px,rgba(255,255,255,.04) 8px 10px)}
+.b-axis{font:400 11.5px/1 var(--mono);color:var(--ink-faint);padding:8px 0 0 4px;border-top:1px solid var(--line-2)}
+.b-axis-title{grid-column:2 / -1;font:400 11.5px/1 var(--mono);color:var(--ink-faint)}
+.pass-lists{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;margin-top:56px}
+@media (min-width:760px){.pass-lists{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px}}
+.pass-lists h3{font:800 24px/1.1 var(--display);font-stretch:75%;letter-spacing:-.02em;margin-bottom:12px}
+.pass-lists ul{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.pass-lists li{display:flex;gap:14px;align-items:baseline;padding:11px 0;border-bottom:1px solid var(--line);font-size:16.5px;color:var(--ink-dim)}
+.pass-lists li::before{content:"";flex:none;width:8px;height:8px;transform:translateY(-1px)}
+.covered li::before{background:var(--pass)}
+.uncovered li::before{background:var(--fail)}
+
+.start-steps{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.start-step{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;padding:32px 0;border-bottom:1px solid var(--line)}
+@media (min-width:900px){.start-step{grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:56px}}
+.start-num{display:block;font:400 12px/1 var(--mono);color:var(--accent);margin-bottom:16px}
+.start-step h3{font:800 clamp(24px,2.6vw,32px)/1.05 var(--display);font-stretch:75%;letter-spacing:-.02em;margin-bottom:14px}
+.start-step p{font-size:17px;color:var(--ink-dim);margin-bottom:12px;max-width:30em}
+.start-code{display:grid;gap:14px;align-content:start}
+.code-card .card-tabs{padding-right:0}
+.code-card pre{padding:16px}
+.code-card.schema pre{max-height:420px}
+.copy{margin-left:auto;min-height:44px;min-width:76px;padding:0 16px;border:0;border-left:1px solid var(--line);background:transparent;color:var(--ink-dim);font:400 11.5px/1 var(--mono);cursor:pointer}
+.copy:hover{color:var(--ink);background:var(--bg-2)}
+.copy:focus-visible{outline-offset:-3px}
+.exit-codes{margin:18px 0 0;border-top:1px solid var(--line)}
+.exit-codes div{display:grid;grid-template-columns:2.4em minmax(0,1fr);gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.exit-codes dt{font:500 13px/1.5 var(--mono)}
+.exit-codes div:nth-child(1) dt{color:var(--pass)}
+.exit-codes div:nth-child(2) dt{color:var(--fail)}
+.exit-codes div:nth-child(3) dt{color:var(--amber)}
+.exit-codes dd{margin:0;font-size:16px;color:var(--ink-dim)}
+
+.foot{border-top:1px solid var(--line);padding:64px var(--pad) 40px}
+.foot-in{max-width:1240px;margin-inline:auto}
+.foot-mark{display:flex;align-items:center;font:800 clamp(72px,17vw,220px)/.86 var(--display);font-stretch:75%;letter-spacing:-.05em;color:var(--ink);margin:0 0 40px}
+.foot-mark i{display:inline-block;width:.05em;height:.78em;margin:0 .07em;background:var(--accent)}
+.foot-grid{display:flex;flex-wrap:wrap;justify-content:space-between;gap:24px 48px;padding-top:28px;border-top:1px solid var(--line)}
+.foot-grid p{font-size:16.5px;color:var(--ink-dim);max-width:34em}
+.foot-links{list-style:none;margin:0;padding:0;display:grid}
+.foot-links a{display:inline-flex;align-items:center;min-height:44px;font:400 11px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-dim);text-decoration:none}
+.foot-links a:hover{color:var(--accent)}
+.foot-license{margin-top:28px;font:400 11.5px/1.6 var(--mono);color:var(--ink-faint)}
 </style>
 </head>
 <body>
-<header class="band nav-band" id="top">
-  <nav class="wrap nav" aria-label="Main">
-    <a class="wordmark" href="#top">sqlws</a>
-    <ul class="nav-links">
-      <li><a href="#how">How it works</a></li>
-      <li><a href="#try">Try it</a></li>
-      <li><a href="../articles/index.html">Articles</a></li>
-      <li><a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub</a></li>
+<header class="top" id="top">
+  <nav class="top-in" aria-label="Main">
+    <a class="mark" href="#hero" aria-label="sqlws, back to top">sql<i aria-hidden="true"></i>ws</a>
+    <ul class="top-links">
+      <li><a href="#how">how it works</a></li>
+      <li><a href="#try">try it</a></li>
+      <li><a href="../articles/index.html">articles</a></li>
+      <li><a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">github &nearr;</a></li>
     </ul>
+    <span class="top-chip">bound <b>3</b></span>
+    <a class="f-btn is-primary top-cta" href="#try">See it break <span aria-hidden="true">&rarr;</span></a>
   </nav>
 </header>
 
+<div class="frame">
 <main>
-  <section class="band hero" aria-labelledby="hero-title">
-    <div class="wrap hero-grid">
-      <div class="hero-copy">
-        <h1 id="hero-title">Find the database that breaks your SQL</h1>
-        <p class="lede">sqlws checks a SQL query against a rule you write about its result. That rule is called a law.</p>
+  <div class="split">
+    <div class="split-main">
+      <section class="hero" id="hero" data-state="0" aria-labelledby="hero-title">
+        <span class="f-eyebrow">static sql verifier &middot; rust &middot; z3</span>
+        <h1 class="f-display" id="hero-title">Find the database that breaks your SQL</h1>
+        <p class="lede">sqlws checks a SQL query against a rule you write about its result. <b>That rule is called a law.</b></p>
         <p class="hero-more">It looks at every small database your schema allows. If one breaks the law, it prints those exact tables. If none does, it tells you that too.</p>
         <p class="hero-facts">No database server. No test data to write. Open source, written in Rust, using the Z3 solver.</p>
         <div class="actions">
-          <a class="btn btn-primary" href="#try">See it break</a>
-          <a class="btn btn-ghost" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">View on GitHub</a>
+          <a class="f-btn is-primary" href="#try">See it break <span aria-hidden="true">&rarr;</span></a>
+          <a class="f-btn" href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">View on GitHub <span aria-hidden="true">&nearr;</span></a>
         </div>
-      </div>
-      <figure class="hero-fig" aria-labelledby="fo-caption">
-        <div class="fo" id="fanout">
-          <svg class="fo-links" aria-hidden="true" focusable="false">
-            <path class="fo-link fo-link-1" pathLength="1" d="M0 0"></path>
-            <path class="fo-link fo-link-2" pathLength="1" d="M0 0"></path>
-            <circle class="fo-dot fo-dot-0" r="5" cx="-20" cy="-20"></circle>
-            <circle class="fo-dot fo-dot-1" r="5" cx="-20" cy="-20"></circle>
-            <circle class="fo-dot fo-dot-2" r="5" cx="-20" cy="-20"></circle>
-          </svg>
-          <div class="fo-block fo-orders">
-            <p class="fo-name">orders</p>
-            <div class="fo-table">
-              <div class="fo-tr fo-th"><span>order_id</span><span>amount</span></div>
-              <div class="fo-tr fo-o1"><span>7</span><span>40</span></div>
-            </div>
-          </div>
-          <div class="fo-block fo-payments">
-            <p class="fo-name">payments</p>
-            <div class="fo-table">
-              <div class="fo-tr fo-th"><span>payment_id</span><span>order_id</span></div>
-              <div class="fo-tr fo-p1"><span>1</span><span>7</span></div>
-              <div class="fo-tr fo-p2"><span>2</span><span>7</span></div>
-            </div>
-            <p class="fo-note fo-note-pay">2 payments for order 7</p>
-          </div>
-          <div class="fo-join" aria-hidden="true">
-            <span class="fo-stem"></span>
-            <span class="fo-pill">LEFT JOIN on order_id</span>
-            <span class="fo-stem"></span>
-            <span class="fo-head"></span>
-          </div>
-          <div class="fo-block fo-out">
-            <p class="fo-name">query output</p>
-            <div class="fo-outwrap">
-              <div class="fo-table">
-                <div class="fo-tr fo-th"><span>order_id</span><span>total_amount</span></div>
-                <div class="fo-tr fo-r1"><span>7</span><span>40</span></div>
-                <div class="fo-tr fo-r2"><span>7</span><span>40</span></div>
+        <div class="card hero-card">
+          <div class="card-tabs"><span class="card-tab">0 join</span><span class="f-tag">illustration</span></div>
+          <div class="card-body">
+            <div class="fo" id="fanout">
+              <svg class="fo-links" aria-hidden="true" focusable="false">
+                <path class="fo-link fo-link-1" pathLength="1" d="M0 0"></path>
+                <path class="fo-link fo-link-2" pathLength="1" d="M0 0"></path>
+                <circle class="fo-dot fo-dot-0" r="3.5" cx="-20" cy="-20"></circle>
+                <circle class="fo-dot fo-dot-1" r="3.5" cx="-20" cy="-20"></circle>
+                <circle class="fo-dot fo-dot-2" r="3.5" cx="-20" cy="-20"></circle>
+              </svg>
+              <div class="fo-block fo-orders">
+                <p class="fo-name">orders</p>
+                <div class="fo-table">
+                  <div class="fo-tr fo-th"><span>order_id</span><span>amount</span></div>
+                  <div class="fo-tr fo-o1"><span>7</span><span>40</span></div>
+                </div>
               </div>
-              <p class="fo-note fo-note-dup">row duplicated</p>
+              <div class="fo-block fo-payments">
+                <p class="fo-name">payments</p>
+                <div class="fo-table">
+                  <div class="fo-tr fo-th"><span>payment_id</span><span>order_id</span></div>
+                  <div class="fo-tr fo-p1"><span>1</span><span>7</span></div>
+                  <div class="fo-tr fo-p2"><span>2</span><span>7</span></div>
+                </div>
+                <p class="fo-note fo-note-pay">2 payments for order 7</p>
+              </div>
+              <div class="fo-join" aria-hidden="true">
+                <span class="fo-stem"></span>
+                <span class="fo-pill"><b>LEFT JOIN</b> on order_id</span>
+                <span class="fo-stem"></span>
+                <span class="fo-head"></span>
+              </div>
+              <div class="fo-block fo-out">
+                <p class="fo-name">query output</p>
+                <div class="fo-outwrap">
+                  <div class="fo-table">
+                    <div class="fo-tr fo-th"><span>order_id</span><span>total_amount</span></div>
+                    <div class="fo-tr fo-r1"><span>7</span><span>40</span></div>
+                    <div class="fo-tr fo-r2"><span>7</span><span>40</span></div>
+                  </div>
+                  <p class="fo-note fo-note-dup">row duplicated</p>
+                </div>
+              </div>
+              <div class="fo-total stats">
+                <span class="stat-label">total</span>
+                <span class="stat"><span class="stat-num">40</span><span class="stat-cap">in orders</span></span>
+                <span class="fo-shift">
+                  <span class="stat-arrow" aria-hidden="true">&rarr;</span>
+                  <span class="stat"><span class="stat-num fail">80</span><span class="stat-cap">in the output</span></span>
+                </span>
+              </div>
             </div>
           </div>
-          <div class="fo-total">
-            <span class="fo-total-label">Total</span>
-            <span class="fo-sum"><span class="fo-num">40</span><span class="fo-sum-cap">in orders</span></span>
-            <span class="fo-shift">
-              <span class="fo-arrow" aria-hidden="true">&rarr;</span>
-              <span class="fo-sum"><span class="fo-num fo-num-bad">80</span><span class="fo-sum-cap">in the output</span></span>
-            </span>
-          </div>
+          <p class="caption"><b>A drawn example.</b> One order of 40 has two payments. The LEFT JOIN repeats the order row once per payment. So the total becomes 80.</p>
+          <div class="f-status"><span>orders <b>1</b></span><span>payments <b>2</b></span><span>output rows <b>2</b></span><span class="push">total <b class="fail">40 &rarr; 80</b></span></div>
         </div>
-        <figcaption id="fo-caption">A drawn example. One order of 40 has two payments. The LEFT JOIN repeats the order row once per payment. So the total becomes 80.</figcaption>
-      </figure>
-    </div>
-  </section>
+        <div class="card hero-term">
+          <div class="card-tabs"><span class="card-tab">sqlws check</span><span class="f-tag is-fail">real output</span></div>
+          <pre class="term" id="hero-term"></pre>
+        </div>
+      </section>
 
-  <section class="band story section" id="how" aria-labelledby="how-title">
-    <div class="wrap">
-      <div class="section-head">
-        <h2 class="title" id="how-title">How it works</h2>
-        <p>One query, five steps. The picture changes as you read.</p>
-      </div>
-      <div class="story-grid">
+      <section class="story" id="how" aria-labelledby="how-title">
+        <div class="sec-head">
+          <span class="f-eyebrow">01 / how it works</span>
+          <h2 class="f-display title" id="how-title">How it works</h2>
+          <p>One query, five steps. The picture changes as you read.</p>
+        </div>
         <ol class="steps">
-          <li class="step" data-step="0" id="step-query">
+          <li class="step" data-state="1" id="step-query">
+            <p class="step-label"><span>1</span> query</p>
             <h3>You write a query</h3>
             <p>Here is an everyday query. It lists each order with its amount. It also joins payments. In tests, each order has one payment. So the output looks right.</p>
             <div class="step-pic"></div>
           </li>
-          <li class="step" data-step="1" id="step-law">
+          <li class="step" data-state="2" id="step-law">
+            <p class="step-label"><span>2</span> law</p>
             <h3>You add a law</h3>
             <p>A law is a rule the result must always follow. You write it as a comment above the query. This law says the total of amount must not change. Money in must equal money out.</p>
             <div class="step-pic"></div>
           </li>
-          <li class="step" data-step="2" id="step-search">
+          <li class="step" data-state="3" id="step-search">
+            <p class="step-label"><span>3</span> search</p>
             <h3>sqlws checks every small database</h3>
             <p>sqlws reads your schema.toml. That file lists your tables, your columns and the rules your database enforces.</p>
             <p>Then it asks the Z3 solver one question. Is there any database, up to 3 rows per table, that breaks the law? That row limit is called the bound. You can change it.</p>
             <div class="step-pic"></div>
           </li>
-          <li class="step" data-step="3" id="step-fail">
+          <li class="step" data-state="4" id="step-fail">
+            <p class="step-label"><span>4</span> break</p>
             <h3>It finds one that breaks the law</h3>
             <p>sqlws tries 1 row per table, then 2, then 3. It stops at the first size that breaks the law. Here that is 2 rows.</p>
             <p>Order -1 has two payments. The join repeats its row, so its amount counts twice. The total goes from -1 to -2. These tables are a counterexample: real rows that show the law can break.</p>
@@ -504,7 +527,8 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
             </details>
             <div class="step-pic"></div>
           </li>
-          <li class="step" data-step="4" id="step-pass">
+          <li class="step" data-state="5" id="step-pass">
+            <p class="step-label"><span>5</span> proof</p>
             <h3>Or it proves none exists up to N rows</h3>
             <p>Maybe your database allows only one payment per order. Then tell sqlws in schema.toml. A rule your database already enforces is called an axiom.</p>
             <p>Run again. Now no database up to 3 rows per table breaks the law. sqlws prints PASS and exits with code 0.</p>
@@ -512,118 +536,139 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
             <div class="step-pic"></div>
           </li>
         </ol>
-        <div class="story-panel" aria-hidden="true">
-          <div class="layer"></div>
-          <div class="layer"></div>
-          <div class="layer"></div>
-          <div class="layer"></div>
-          <div class="layer"></div>
-        </div>
-      </div>
+      </section>
     </div>
-  </section>
 
-  <section class="band try section" id="try" aria-labelledby="try-title">
-    <div class="wrap">
-      <div class="section-head">
-        <h2 class="title" id="try-title">Break it yourself</h2>
+    <div class="inst-col">
+      <aside class="inst" aria-label="Story picture">
+        <div class="inst-tabs">
+          <div class="inst-tablist" id="inst-tabs" role="group" aria-label="Story steps"></div>
+        </div>
+        <div class="inst-head"><span class="inst-fig">fig. <b id="inst-fig">0</b> / 5</span><span class="f-tag" id="inst-tag">illustration</span></div>
+        <div class="inst-stage" id="inst-stage"></div>
+        <p class="caption" id="inst-caption"><b>A drawn example.</b> One order of 40 has two payments. The LEFT JOIN repeats the order row once per payment. So the total becomes 80.</p>
+        <div class="f-status" id="inst-status"><span>orders <b>1</b></span><span>payments <b>2</b></span><span>output rows <b>2</b></span><span class="push">total <b class="fail">40 &rarr; 80</b></span></div>
+      </aside>
+    </div>
+  </div>
+
+  <section class="sec" id="try" aria-labelledby="try-title">
+    <div class="sec-in">
+      <div class="sec-head">
+        <span class="f-eyebrow">02 / try it</span>
+        <h2 class="f-display title" id="try-title">Break it yourself</h2>
         <p>Now you are the database. Pick a query and a law. Edit the rows. The verdict updates as you type.</p>
       </div>
       <div class="try-grid">
         <div class="try-left">
           <fieldset class="pick" id="query-pick">
             <legend>Query</legend>
-            <div class="pills" id="query-options"></div>
+            <div class="opts" id="query-options"></div>
           </fieldset>
           <fieldset class="pick" id="law-pick">
             <legend>Law</legend>
-            <div class="pills" id="law-options"></div>
+            <div class="opts" id="law-options"></div>
           </fieldset>
           <div class="data" id="try-data">
-            <h3>Your data</h3>
+            <h3 class="data-title">Your data</h3>
             <p class="hint">Try this: press Add payment. The new payment goes to order 1, which already has one.</p>
             <div class="editors">
               <div class="editor" id="editor-orders">
                 <div class="editor-head"><h4>orders</h4><span id="orders-count"></span></div>
-                <div class="scroll-x">
-                  <table class="edit-table">
-                    <thead><tr><th scope="col">order_id</th><th scope="col">amount</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
-                    <tbody id="orders-rows"></tbody>
-                  </table>
+                <div class="editor-body">
+                  <div class="scroll-x">
+                    <table class="edit-table">
+                      <thead><tr><th scope="col">order_id</th><th scope="col">amount</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
+                      <tbody id="orders-rows"></tbody>
+                    </table>
+                  </div>
+                  <button type="button" class="f-btn btn-add" id="add-order" data-table="orders">+ Add order</button>
                 </div>
-                <button type="button" class="btn-add" id="add-order" data-table="orders">+ Add order</button>
               </div>
               <div class="editor" id="editor-payments">
                 <div class="editor-head"><h4>payments</h4><span id="payments-count"></span></div>
-                <div class="scroll-x">
-                  <table class="edit-table">
-                    <thead><tr><th scope="col">payment_id</th><th scope="col">order_id</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
-                    <tbody id="payments-rows"></tbody>
-                  </table>
+                <div class="editor-body">
+                  <div class="scroll-x">
+                    <table class="edit-table">
+                      <thead><tr><th scope="col">payment_id</th><th scope="col">order_id</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
+                      <tbody id="payments-rows"></tbody>
+                    </table>
+                  </div>
+                  <button type="button" class="f-btn btn-add" id="add-payment" data-table="payments">+ Add payment</button>
                 </div>
-                <button type="button" class="btn-add" id="add-payment" data-table="payments">+ Add payment</button>
               </div>
             </div>
             <p class="axiom-warn" id="axiom-warn" role="status" hidden></p>
           </div>
         </div>
         <div class="try-right">
-          <div class="verdict" id="verdict" aria-live="polite">
-            <p class="verdict-big" id="verdict-big"></p>
-            <p class="verdict-line" id="verdict-line"></p>
-            <p class="verdict-rule" id="verdict-rule"></p>
-            <p class="verdict-sub">This checks only the rows on this page. sqlws checks every small database.</p>
-          </div>
-          <div class="out">
-            <h3>Query output <span id="out-count"></span></h3>
-            <div class="scroll-x"><table class="out-table" id="out-table"></table></div>
-          </div>
-          <div class="code-box">
-            <div class="code-bar"><span>query.sql</span></div>
-            <pre><code id="try-sql"></code></pre>
+          <div class="card tool">
+            <div class="card-tabs"><span class="card-tab">query.sql</span><span class="f-tag">toy check</span></div>
+            <div class="tool-body">
+              <div class="verdict" id="verdict" aria-live="polite">
+                <p class="verdict-big" id="verdict-big"></p>
+                <p class="verdict-line" id="verdict-line"></p>
+                <p class="verdict-rule" id="verdict-rule"></p>
+                <p class="verdict-sub">This checks only the rows on this page. sqlws checks every small database.</p>
+              </div>
+              <div class="out">
+                <h3>Query output <span id="out-count"></span></h3>
+                <div class="scroll-x"><table class="mt out-table" id="out-table"></table></div>
+              </div>
+              <pre><code id="try-sql"></code></pre>
+            </div>
+            <div class="f-status"><span>query <b id="tool-query"></b></span><span>law <b id="tool-law"></b></span><span>rows <b id="tool-rows"></b></span><span class="push">state <b id="tool-state"></b></span></div>
           </div>
         </div>
       </div>
 
-      <div class="search" id="search">
-        <div class="search-main">
-          <h3>Or let the page search for you</h3>
-          <p class="search-lede">It tries every small database, from 1 row per table up to 3. It stops at the first one that breaks the law.</p>
-          <fieldset class="axioms">
-            <legend>Extra axioms: rules your database enforces</legend>
-            <div id="axiom-options"></div>
-          </fieldset>
-          <button type="button" class="btn btn-primary" id="search-run">Let sqlws-style search find a break</button>
+      <div class="card search" id="search">
+        <div class="card-tabs"><span class="card-tab">sqlws-style search</span><span class="f-tag">toy search</span></div>
+        <div class="search-body">
+          <div class="search-main">
+            <h3>Or let the page search for you</h3>
+            <p class="search-lede">It tries every small database, from 1 row per table up to 3. It stops at the first one that breaks the law.</p>
+            <fieldset class="axioms">
+              <legend>Extra axioms: rules your database enforces</legend>
+              <div id="axiom-options"></div>
+            </fieldset>
+            <button type="button" class="f-btn is-primary" id="search-run">Let sqlws-style search find a break <span aria-hidden="true">&rarr;</span></button>
+          </div>
+          <div class="search-progress">
+            <ol class="trace" id="trace" aria-label="Search progress by bound"></ol>
+            <p class="search-result" id="search-result" aria-live="polite"></p>
+          </div>
+          <p class="search-note"><strong>How this differs from sqlws</strong><span id="search-note"></span></p>
         </div>
-        <div class="search-progress">
-          <ol class="trace" id="trace" aria-label="Search progress by bound"></ol>
-          <p class="search-result" id="search-result" aria-live="polite"></p>
-        </div>
-        <p class="search-note"><strong>How this differs from sqlws</strong><span id="search-note"></span></p>
+        <div class="f-status"><span>values <b>-1 0 1</b></span><span>bound <b>3</b></span><span>tried <b id="search-tried">0</b></span><span class="push">state <b id="search-state">idle</b></span></div>
       </div>
     </div>
   </section>
 
-  <section class="band section" id="laws" aria-labelledby="laws-title">
-    <div class="wrap">
-      <div class="section-head">
-        <h2 class="title" id="laws-title">Seven laws you can write</h2>
+  <section class="sec" id="laws" aria-labelledby="laws-title">
+    <div class="sec-in">
+      <div class="sec-head">
+        <span class="f-eyebrow">03 / laws</span>
+        <h2 class="f-display title" id="laws-title">Seven laws you can write</h2>
         <p>Write a law as a comment above the query. One query can carry many laws. sqlws checks each one on its own.</p>
       </div>
+      <div class="law-head" aria-hidden="true"><span>law</span><span>write it as</span><span>what it means</span></div>
       <dl class="law-list" id="law-list"></dl>
     </div>
   </section>
 
-  <section class="band pass section" id="pass" aria-labelledby="pass-title">
-    <div class="wrap">
+  <section class="sec" id="pass" aria-labelledby="pass-title">
+    <div class="sec-in">
       <div class="pass-grid">
-        <div>
-          <h2 class="title" id="pass-title">What a PASS means</h2>
+        <div class="pass-copy">
+          <span class="f-eyebrow">04 / what a pass means</span>
+          <h2 class="f-display title" id="pass-title">What a PASS means</h2>
           <p>PASS means no database within the bound breaks the law. The bound is the most rows sqlws puts in each table.</p>
           <p>The default bound is 3. Change it with <code>--bound</code>.</p>
           <p>sqlws checks bound 1, then 2, then 3. Each bound also covers smaller and empty tables. So a FAIL always shows the smallest tables that break the law.</p>
         </div>
-        <figure class="bound-fig">
+        <figure class="card bound-fig">
+          <div class="card-tabs"><span class="card-tab">bound</span><span class="f-tag">illustration</span></div>
           <div class="bounds" role="img" aria-label="Bound 1 covers tables with 0 or 1 rows. Bound 2 covers 0 to 2 rows. Bound 3 covers 0 to 3 rows. Tables with 4 or more rows are not checked.">
             <span class="b-k" style="grid-row:1">k = 1</span>
             <span class="b-bar" style="grid-row:1;grid-column:2 / span 2">0&ndash;1</span>
@@ -641,7 +686,8 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
             <span class="b-axis" style="grid-row:4;grid-column:8">6+</span>
             <span class="b-axis-title" style="grid-row:5">Rows in each table</span>
           </div>
-          <figcaption>With the default bound of 3, every table holds 0, 1, 2 or 3 rows. Bigger tables are never tried.</figcaption>
+          <figcaption class="caption">With the default bound of 3, every table holds 0, 1, 2 or 3 rows. Bigger tables are never tried.</figcaption>
+          <div class="f-status"><span>default <b>3</b></span><span>checks <b>k = 1, 2, 3</b></span><span class="push">flag <b class="accent">--bound</b></span></div>
         </figure>
       </div>
       <div class="pass-lists">
@@ -652,62 +698,66 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
         <div>
           <h3>A PASS does not cover</h3>
           <ul class="uncovered">
-            <li>Bugs that need more rows than the bound. Raise <code>--bound</code> to look further.</li>
-            <li>64-bit overflow. INT is treated as a whole number with no size limit.</li>
-            <li>Text order and length. TEXT only models equality.</li>
+            <li><span>Bugs that need more rows than the bound. Raise <code>--bound</code> to look further.</span></li>
+            <li><span>64-bit overflow. INT is treated as a whole number with no size limit.</span></li>
+            <li><span>Text order and length. TEXT only models equality.</span></li>
           </ul>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="band section" id="get-started" aria-labelledby="start-title">
-    <div class="wrap">
-      <div class="section-head">
-        <h2 class="title" id="start-title">Get started</h2>
+  <section class="sec" id="get-started" aria-labelledby="start-title">
+    <div class="sec-in">
+      <div class="sec-head">
+        <span class="f-eyebrow">05 / get started</span>
+        <h2 class="f-display title" id="start-title">Get started</h2>
         <p>Three steps. You need a schema file and a query file.</p>
       </div>
       <ol class="start-steps">
         <li class="start-step">
           <div>
+            <span class="start-num">01</span>
             <h3>Install</h3>
             <p>You need Rust 1.93 or newer. Then install the sqlws command with Cargo.</p>
           </div>
           <div class="start-code">
-            <div class="code-box">
-              <div class="code-bar"><span>Terminal</span><button type="button" class="copy" id="copy-install" data-copy="code-install">Copy</button></div>
-              <pre><code id="code-install"></code></pre>
+            <div class="card code-card">
+              <div class="card-tabs"><span class="card-tab">terminal</span><button type="button" class="copy" id="copy-install" data-copy="code-install">Copy</button></div>
+              <pre><span class="tok-prompt" aria-hidden="true">$ </span><code id="code-install"></code></pre>
             </div>
           </div>
         </li>
         <li class="start-step">
           <div>
+            <span class="start-num">02</span>
             <h3>Write schema.toml</h3>
             <p>List your tables, their columns and their types. Say which columns can be NULL.</p>
             <p>Add axioms for rules your database enforces, such as unique keys.</p>
           </div>
           <div class="start-code">
-            <div class="code-box schema">
-              <div class="code-bar"><span>schema.toml</span><button type="button" class="copy" id="copy-schema" data-copy="code-schema">Copy</button></div>
+            <div class="card code-card schema">
+              <div class="card-tabs"><span class="card-tab">schema.toml</span><button type="button" class="copy" id="copy-schema" data-copy="code-schema">Copy</button></div>
               <pre><code id="code-schema"></code></pre>
             </div>
           </div>
         </li>
         <li class="start-step">
           <div>
+            <span class="start-num">03</span>
             <h3>Annotate a query and run it</h3>
             <p>Put one <code>-- @law</code> line per law at the top of your .sql file. Then run sqlws check.</p>
             <p>Add <code>--bound 5</code> to check up to 5 rows per table. Add <code>--format json</code> for output a script can read.</p>
             <dl class="exit-codes" id="exit-codes"></dl>
           </div>
           <div class="start-code">
-            <div class="code-box">
-              <div class="code-bar"><span>order_revenue.sql</span><button type="button" class="copy" id="copy-sql" data-copy="code-sql">Copy</button></div>
+            <div class="card code-card">
+              <div class="card-tabs"><span class="card-tab">order_revenue.sql</span><button type="button" class="copy" id="copy-sql" data-copy="code-sql">Copy</button></div>
               <pre><code id="code-sql"></code></pre>
             </div>
-            <div class="code-box">
-              <div class="code-bar"><span>Terminal</span><button type="button" class="copy" id="copy-command" data-copy="code-command">Copy</button></div>
-              <pre><code id="code-command"></code></pre>
+            <div class="card code-card">
+              <div class="card-tabs"><span class="card-tab">terminal</span><button type="button" class="copy" id="copy-command" data-copy="code-command">Copy</button></div>
+              <pre><span class="tok-prompt" aria-hidden="true">$ </span><code id="code-command"></code></pre>
             </div>
           </div>
         </li>
@@ -717,14 +767,12 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
 </main>
 
 <footer class="foot">
-  <div class="wrap">
+  <div class="foot-in">
+    <p class="foot-mark" aria-hidden="true">sql<i></i>ws</p>
     <div class="foot-grid">
-      <div>
-        <p class="foot-mark">sqlws</p>
-        <p>A static SQL verifier. Written in Rust. Powered by Z3.</p>
-      </div>
+      <p>A static SQL verifier. Written in Rust. Powered by Z3.</p>
       <ul class="foot-links">
-        <li><a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub</a></li>
+        <li><a href="https://github.com/iankressin/sqlws" target="_blank" rel="noopener">GitHub &nearr;</a></li>
         <li><a href="../articles/index.html">Articles</a></li>
         <li><a href="#how">How it works</a></li>
         <li><a href="#try">Try it</a></li>
@@ -733,6 +781,7 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     <p class="foot-license">Licensed under MIT or Apache-2.0, at your option.</p>
   </div>
 </footer>
+</div>
 
 <script src="../shared/examples.js"></script>
 <script src="../shared/toy.js"></script>
@@ -742,7 +791,12 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
   const TOY = window.SQLWS_TOY;
   const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   const MAX_ROWS = 8;
-  const SQL_WORDS = /\b(SELECT|DISTINCT|FROM|LEFT|JOIN|ON|AS|SUM|COUNT|WHERE|GROUP|BY)\b/g;
+  const SQL_TOKENS = /\b(SELECT|DISTINCT|FROM|LEFT|JOIN|ON|AS|SUM|COUNT|WHERE|GROUP|BY)\b|\b(\d+)\b/g;
+  const SQL_CLASSES = ["tok-kw", "tok-num"];
+  const TOML_TOKENS = /(\[\[[a-z_]+\]\])|("[^"]*")|\b(true|false)\b/g;
+  const TOML_CLASSES = ["tok-kw", "tok-str", "tok-num"];
+  const TERM_TOKENS = /(==>|^\$ )|\b(FAIL)\b|\b(PASS)\b|(Violation:)/g;
+  const TERM_CLASSES = ["tok-prompt", "t-fail", "t-pass", "t-fail"];
   const GRID_SHAPES = [
     [1, [[0, 0], [1, 0], [0, 1], [1, 1]]],
     [2, [[2, 0], [0, 2], [2, 1], [1, 2], [2, 2]]],
@@ -758,29 +812,39 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
 
   const plural = (count, one, many) => `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
 
-  const highlightInto = (target, line) => {
+  const tokenize = (target, line, pattern, classes) => {
     let last = 0;
-    for (const match of line.matchAll(SQL_WORDS)) {
+    for (const match of line.matchAll(pattern)) {
+      const group = match.slice(1).findIndex((value) => value !== undefined);
       target.append(line.slice(last, match.index));
-      target.append(make("span", "kw", match[0]));
+      target.append(make("span", classes[group], match[0]));
       last = match.index + match[0].length;
     }
     target.append(line.slice(last));
+    return target;
   };
 
-  const sqlLine = (line) => {
-    const isComment = line.trimStart().startsWith("--");
-    const span = make("span", isComment ? "ln cm law" : "ln");
-    if (isComment) span.textContent = line;
-    else highlightInto(span, line);
+  const sqlSpan = (line, className) => {
+    const span = make("span", className);
+    if (!line.trimStart().startsWith("--")) return tokenize(span, line, SQL_TOKENS, SQL_CLASSES);
+    span.classList.add("law");
+    span.append(make("span", "tok-law", line));
     return span;
   };
+  const tomlSpan = (line, className) => tokenize(make("span", className), line, TOML_TOKENS, TOML_CLASSES);
+  const termSpan = (line, className) => tokenize(make("span", className), line, TERM_TOKENS, TERM_CLASSES);
 
-  const fillSql = (code, text) => {
-    code.replaceChildren();
+  const codeBlock = (text, lineFn) => {
+    const pre = make("pre", "code");
+    text.split("\n").forEach((line) => pre.append(lineFn(line, "ln")));
+    return pre;
+  };
+
+  const fillInline = (target, text, lineFn) => {
+    target.replaceChildren();
     text.split("\n").forEach((line, index) => {
-      if (index > 0) code.append("\n");
-      code.append(sqlLine(line));
+      if (index > 0) target.append("\n");
+      target.append(lineFn(line, "cl"));
     });
   };
 
@@ -821,12 +885,12 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     return hit ? hit[0] : null;
   };
 
-  const cxTable = (section, repeated, markClass, tagText) => {
-    const block = make("div", "cx-block");
-    const name = make("p", "cx-name", section.title);
-    if (tagText) name.append(make("span", "tag", tagText));
+  const monoTable = (section, repeated, markClass, tagText) => {
+    const block = make("div", "mt-block");
+    const name = make("p", "mt-name", section.title);
+    if (tagText) name.append(make("span", "f-tag is-fail", tagText));
     const scroll = make("div", "scroll-x");
-    const table = make("table", "cx-table");
+    const table = make("table", "mt");
     const head = make("thead");
     const headRow = make("tr");
     const columns = section.head ?? [];
@@ -850,26 +914,40 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     return block;
   };
 
-  const buildQueryPic = (withLaw) => {
-    const lines = EX.EXAMPLES[0].sql.split("\n").filter((line) => withLaw || !line.startsWith("--"));
-    const pic = make("div", "pic");
-    pic.append(make("p", "pic-title", "order_revenue.sql"));
-    const pre = make("pre", "pic-code");
-    lines.forEach((line) => pre.append(sqlLine(line)));
-    pic.append(pre);
-    if (withLaw) {
-      pic.append(make("p", "pic-note", "The law line is a SQL comment. Your database ignores it. sqlws reads it."));
-      return pic;
-    }
-    pic.append(make("p", "pic-title", "A typical test: one payment per order"));
-    const row = make("div", "cx-inputs");
+  const stat = (value, caption, tone) => {
+    const box = make("span", "stat");
+    box.append(make("span", tone ? `stat-num ${tone}` : "stat-num", value), make("span", "stat-cap", caption));
+    return box;
+  };
+
+  const buildQueryBody = () => {
+    const body = make("div", "pic");
+    const sql = EX.EXAMPLES[0].sql.split("\n").filter((line) => !line.startsWith("--")).join("\n");
+    body.append(make("p", "layer-head", "order_revenue.sql"), codeBlock(sql, sqlSpan));
+    body.append(make("p", "layer-head layer-gap", "a typical test: one payment per order"));
+    const row = make("div", "mt-row");
     row.append(
-      cxTable({ title: "orders", head: ["order_id", "amount"], rows: [["7", "40"]] }, null, ""),
-      cxTable({ title: "payments", head: ["payment_id", "order_id"], rows: [["1", "7"]] }, null, ""),
-      cxTable({ title: "output", head: ["order_id", "total_amount"], rows: [["7", "40"]] }, null, ""),
+      monoTable({ title: "orders", head: ["order_id", "amount"], rows: [["7", "40"]] }, null, ""),
+      monoTable({ title: "payments", head: ["payment_id", "order_id"], rows: [["1", "7"]] }, null, ""),
+      monoTable({ title: "output", head: ["order_id", "total_amount"], rows: [["7", "40"]] }, null, ""),
     );
-    pic.append(row, make("p", "pic-note", "Total in: 40. Total out: 40. The test passes."));
-    return pic;
+    const stats = make("div", "stats layer-gap");
+    stats.append(stat("40", "total in"), make("span", "stat-arrow", "→"), stat("40", "total out", "pass"));
+    body.append(row, stats);
+    return body;
+  };
+
+  const buildLawBody = () => {
+    const body = make("div", "pic");
+    body.append(make("p", "layer-head", "order_revenue.sql"), codeBlock(EX.EXAMPLES[0].sql, sqlSpan));
+    const parts = make("div", "law-parts layer-gap");
+    [["preserves_sum", "law"], ["orders.amount", "input column"], ["total_amount", "output column"]].forEach(([value, caption]) => {
+      const part = make("span", "stat");
+      part.append(make("span", "part-v", value), make("span", "stat-cap", caption));
+      parts.append(part);
+    });
+    body.append(parts);
+    return body;
   };
 
   const miniDb = (orders, payments, index) => {
@@ -883,9 +961,9 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     return box;
   };
 
-  const buildGridPic = () => {
-    const pic = make("div", "pic");
-    pic.append(make("p", "pic-title", "Every database shape with 0 to 3 rows per table"));
+  const buildGridBody = () => {
+    const body = make("div", "pic");
+    body.append(make("p", "layer-head", "every database shape with 0 to 3 rows per table"));
     const grid = make("div", "mini-grid");
     let index = 0;
     GRID_SHAPES.forEach(([k, shapes]) => {
@@ -904,89 +982,173 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     const keyPayments = make("span");
     keyPayments.append(make("i", "key-p"), "a row in payments");
     key.append(keyOrders, keyPayments);
-    pic.append(grid, key, make("p", "pic-note", "A drawing only. Each box stands for every value its rows could hold. Z3 does not list databases one by one. It reasons about all of them at once."));
-    return pic;
+    body.append(grid, key);
+    return body;
   };
 
-  const buildCxPic = () => {
-    const parsed = parseOutput(EX.EXAMPLES[0].output);
-    const output = parsed.sections.find((section) => section.title.startsWith("Query output"));
-    const inputs = parsed.sections.filter((section) => section !== output);
+  const failParsed = parseOutput(EX.EXAMPLES[0].output);
+
+  const buildCxBody = () => {
+    const output = failParsed.sections.find((section) => section.title.startsWith("Query output"));
+    const inputs = failParsed.sections.filter((section) => section !== output);
     const repeated = repeatedOrderId(output);
-    const pic = make("div", "pic");
-    pic.append(make("p", "pic-title", "What sqlws prints, as tables"));
-    const status = make("p", "cx-status");
-    status.append(make("span", "badge badge-fail", parsed.status), make("code", "cx-law", parsed.law));
-    pic.append(status, make("p", "cx-found", parsed.found), make("p", "cx-violation", `Violation: ${parsed.violation}`));
-    const row = make("div", "cx-inputs");
-    inputs.forEach((section) => row.append(cxTable(section, repeated, "is-match")));
-    pic.append(row);
-    if (output) pic.append(cxTable(output, repeated, "is-dup", repeated === null ? undefined : `order ${repeated} twice`));
-    pic.append(make("p", "pic-note", EX.EXAMPLES[0].explain));
-    return pic;
+    const body = make("div", "pic");
+    body.append(make("p", "layer-head", "order_revenue.sql · bound 3"));
+    const status = make("div", "cx-status");
+    status.append(make("span", "f-tag badge-fail", failParsed.status), make("code", "cx-law", failParsed.law));
+    body.append(status, make("p", "cx-found", `[${failParsed.found}]`), make("p", "cx-violation", `Violation: ${failParsed.violation}`));
+    const row = make("div", "mt-row");
+    inputs.forEach((section) => row.append(monoTable(section, repeated, "is-match")));
+    body.append(row);
+    if (output) {
+      const outBlock = monoTable(output, repeated, "is-dup", repeated === null ? undefined : `order ${repeated} twice`);
+      outBlock.classList.add("layer-gap");
+      body.append(outBlock);
+    }
+    return body;
   };
 
-  const buildPassPic = () => {
+  const buildPassBody = () => {
     const example = EX.EXAMPLES[2];
-    const pic = make("div", "pic pass-pic");
-    pic.append(make("p", "pic-title", "One more axiom in schema.toml"));
-    const toml = make("pre", "pic-code");
-    example.schemaAddition.split("\n").forEach((line) => toml.append(make("span", "ln", line)));
+    const body = make("div", "pic pass-pic");
+    body.append(make("p", "layer-head", "schema.toml · one more axiom"), codeBlock(example.schemaAddition, tomlSpan));
     const stamp = make("div", "stamp");
     stamp.append(make("span", "stamp-word", "PASS"), make("span", "stamp-sub", "proven up to 3 rows per table"));
-    pic.append(toml, stamp, make("p", "pic-title", "What sqlws prints"), make("pre", "term", example.output));
-    return pic;
+    const term = make("pre", "term");
+    fillInline(term, example.output, termSpan);
+    body.append(stamp, make("p", "layer-head", "what sqlws prints"), term);
+    return body;
   };
 
-  const PICTURES = [() => buildQueryPic(false), () => buildQueryPic(true), buildGridPic, buildCxPic, buildPassPic];
-  const steps = [...document.querySelectorAll(".step")];
-  const layers = [...document.querySelectorAll(".story-panel .layer")];
-  steps.forEach((step, index) => {
-    const picture = PICTURES[index]();
-    step.querySelector(".step-pic").append(picture);
-    layers[index].append(picture.cloneNode(true));
+  const inputRows = (failParsed.found.match(/(\d+) input rows/) ?? [])[1] ?? "?";
+  const STATES = [
+    { key: "join", tab: "0 join", tag: "illustration", tone: "", lead: "A drawn example.", text: "One order of 40 has two payments. The LEFT JOIN repeats the order row once per payment. So the total becomes 80.", status: [["orders", "1"], ["payments", "2"], ["output rows", "2"], ["total", "40 → 80", "fail"]] },
+    { key: "query", tab: "1 query", tag: "readme example", tone: "", lead: "A typical test: one payment per order.", text: "Total in: 40. Total out: 40. The test passes.", status: [["file", "order_revenue.sql"], ["laws", "0"], ["test", "passes", "pass"]], build: buildQueryBody },
+    { key: "law", tab: "2 law", tag: "readme example", tone: "", lead: "The law line is a SQL comment.", text: "Your database ignores it. sqlws reads it.", status: [["file", "order_revenue.sql"], ["laws", "1"], ["law", "preserves_sum", "accent"]], build: buildLawBody },
+    { key: "search", tab: "3 search", tag: "illustration", tone: "", lead: "A drawing only.", text: "Each box stands for every value its rows could hold. Z3 does not list databases one by one. It reasons about all of them at once.", status: [["bound", "1 → 3"], ["shapes", "16"], ["solver", "Z3", "accent"]], build: buildGridBody },
+    { key: "break", tab: "4 break", tag: "real output", tone: "is-fail", lead: "What sqlws prints, as tables.", text: EX.EXAMPLES[0].explain, status: [["bound", "3"], ["input rows", inputRows], ["exit", "1"], ["state", "■ FAIL", "fail"]], build: buildCxBody },
+    { key: "proof", tab: "5 proof", tag: "real output", tone: "is-pass", lead: "One more axiom in schema.toml.", text: "Run again. sqlws prints PASS: proven up to 3 rows per table.", status: [["bound", "3"], ["axioms", "+1"], ["exit", "0"], ["state", "■ PASS", "pass"]], build: buildPassBody },
+  ];
+
+  const statusItems = (items) => items.map(([label, value, tone], index) => {
+    const span = make("span", index === items.length - 1 ? "push" : "");
+    span.append(`${label} `, make("b", tone ?? "", value));
+    return span;
   });
-  document.getElementById("raw-fail").textContent = `$ ${EX.EXAMPLES[0].command}\n${EX.EXAMPLES[0].output}`;
+  const captionContent = (state) => [make("b", "", state.lead), ` ${state.text}`];
+  const tagFor = (state) => make("span", `f-tag ${state.tone}`.trim(), state.tag);
 
-  const setActiveStep = (active) => {
-    steps.forEach((step, index) => step.classList.toggle("is-active", index === active));
-    layers.forEach((layer, index) => layer.classList.toggle("is-active", index === active));
+  const card = (state, body) => {
+    const panel = make("div", "card");
+    const tabs = make("div", "card-tabs");
+    tabs.append(make("span", "card-tab", state.tab), tagFor(state));
+    const inner = make("div", "card-body");
+    inner.append(body);
+    const caption = make("p", "caption");
+    caption.append(...captionContent(state));
+    const status = make("div", "f-status");
+    status.append(...statusItems(state.status));
+    panel.append(tabs, inner, caption, status);
+    return panel;
   };
-  setActiveStep(0);
+
+  const steps = [...document.querySelectorAll(".step")];
+  const stage = document.getElementById("inst-stage");
+  const tabRoot = document.getElementById("inst-tabs");
+  const instTag = document.getElementById("inst-tag");
+  const instCaption = document.getElementById("inst-caption");
+  const instStatus = document.getElementById("inst-status");
+  const heroFanout = document.getElementById("fanout");
+
+  const layers = STATES.map((state, index) => {
+    const layer = make("div", "layer");
+    if (index === 0) {
+      const clone = heroFanout.cloneNode(true);
+      clone.removeAttribute("id");
+      layer.append(clone);
+    } else {
+      layer.append(state.build());
+    }
+    stage.append(layer);
+    return layer;
+  });
+
+  steps.forEach((step) => {
+    const state = STATES[Number(step.dataset.state)];
+    step.querySelector(".step-pic").append(card(state, state.build()));
+  });
+
+  const targets = [document.getElementById("hero"), ...steps];
+  let activeState = -1;
+  const tabs = [];
+  const setActiveState = (active) => {
+    if (active === activeState) return;
+    activeState = active;
+    tabs.forEach((tab, index) => {
+      tab.classList.toggle("is-active", index === active);
+      if (index === active) tab.setAttribute("aria-current", "step");
+      else tab.removeAttribute("aria-current");
+    });
+    layers.forEach((layer, index) => layer.classList.toggle("is-active", index === active));
+    steps.forEach((step) => step.classList.toggle("is-active", Number(step.dataset.state) === active));
+    const state = STATES[active];
+    instTag.className = `f-tag ${state.tone}`.trim();
+    instTag.textContent = state.tag;
+    document.getElementById("inst-fig").textContent = String(active);
+    instCaption.replaceChildren(...captionContent(state));
+    instStatus.replaceChildren(...statusItems(state.status));
+  };
+  const goToState = (index) => {
+    setActiveState(index);
+    targets[index].scrollIntoView({ behavior: motionQuery.matches ? "auto" : "smooth", block: "start" });
+  };
+  STATES.forEach((state, index) => {
+    const button = make("button", "inst-tab", state.tab);
+    button.type = "button";
+    button.id = `inst-tab-${state.key}`;
+    button.addEventListener("click", () => goToState(index));
+    tabRoot.append(button);
+    tabs.push(button);
+  });
+  setActiveState(0);
+
   const stepObserver = new IntersectionObserver((entries) => {
     entries.forEach((entry) => {
-      if (entry.isIntersecting) setActiveStep(Number(entry.target.dataset.step));
+      if (entry.isIntersecting) setActiveState(Number(entry.target.dataset.state));
     });
   }, { rootMargin: "-45% 0px -54% 0px" });
-  steps.forEach((step) => stepObserver.observe(step));
+  targets.forEach((target) => stepObserver.observe(target));
 
-  const fanout = document.getElementById("fanout");
-  const linkSvg = fanout.querySelector(".fo-links");
-  const linkPaths = [...fanout.querySelectorAll(".fo-link")];
-  const linkDots = [...fanout.querySelectorAll(".fo-dot")];
-  const drawLinks = () => {
+  const drawLinks = (fanout) => {
     const box = fanout.getBoundingClientRect();
     if (box.width === 0) return;
-    linkSvg.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
+    const svg = fanout.querySelector(".fo-links");
+    const paths = [...fanout.querySelectorAll(".fo-link")];
+    const dots = [...fanout.querySelectorAll(".fo-dot")];
+    svg.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
     const from = fanout.querySelector(".fo-o1").getBoundingClientRect();
-    const targets = [...fanout.querySelectorAll(".fo-p1, .fo-p2")].map((row) => row.getBoundingClientRect());
-    const sideBySide = targets[0].left > from.right + 8;
+    const targetRows = [...fanout.querySelectorAll(".fo-p1, .fo-p2")].map((row) => row.getBoundingClientRect());
+    const sideBySide = targetRows[0].left > from.right + 8;
     const fx = (sideBySide ? from.right : from.left) - box.left;
     const fy = from.top + from.height / 2 - box.top;
-    linkDots[0].setAttribute("cx", String(fx));
-    linkDots[0].setAttribute("cy", String(fy));
-    targets.forEach((target, index) => {
+    dots[0].setAttribute("cx", String(fx));
+    dots[0].setAttribute("cy", String(fy));
+    targetRows.forEach((target, index) => {
       const tx = target.left - box.left;
       const ty = target.top + target.height / 2 - box.top;
-      const bend = sideBySide ? (fx + tx) / 2 : Math.min(fx, tx) - 24;
-      linkPaths[index].setAttribute("d", `M ${fx} ${fy} C ${bend} ${fy}, ${bend} ${ty}, ${tx} ${ty}`);
-      linkDots[index + 1].setAttribute("cx", String(tx));
-      linkDots[index + 1].setAttribute("cy", String(ty));
+      const bend = sideBySide ? (fx + tx) / 2 : Math.min(fx, tx) - 22;
+      paths[index].setAttribute("d", `M ${fx} ${fy} C ${bend} ${fy}, ${bend} ${ty}, ${tx} ${ty}`);
+      dots[index + 1].setAttribute("cx", String(tx));
+      dots[index + 1].setAttribute("cy", String(ty));
     });
   };
-  const heroResize = new ResizeObserver(drawLinks);
-  heroResize.observe(fanout);
-  if (document.fonts) document.fonts.ready.then(drawLinks);
+  const fanouts = [...document.querySelectorAll(".fo")];
+  const heroResize = new ResizeObserver((entries) => entries.forEach((entry) => drawLinks(entry.target)));
+  fanouts.forEach((fanout) => heroResize.observe(fanout));
+  if (document.fonts) document.fonts.ready.then(() => fanouts.forEach(drawLinks));
+
+  fillInline(document.getElementById("hero-term"), [`$ ${EX.EXAMPLES[0].command}`, ...EX.EXAMPLES[0].output.split("\n").slice(0, 3)].join("\n"), termSpan);
+  fillInline(document.getElementById("raw-fail"), `$ ${EX.EXAMPLES[0].command}\n${EX.EXAMPLES[0].output}`, termSpan);
 
   const state = {
     query: "left_join",
@@ -1006,10 +1168,12 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
   const outTable = document.getElementById("out-table");
   const outCount = document.getElementById("out-count");
   const axiomWarn = document.getElementById("axiom-warn");
+  const toolRows = document.getElementById("tool-rows");
+  const toolState = document.getElementById("tool-state");
   const addButtons = { orders: document.getElementById("add-order"), payments: document.getElementById("add-payment") };
 
-  const pill = (group, id, main, sub, checked, subIsCode) => {
-    const wrap = make("span", "pill");
+  const option = (group, id, main, sub, checked) => {
+    const wrap = make("span", "opt");
     const input = make("input");
     input.type = "radio";
     input.name = group;
@@ -1018,21 +1182,21 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     input.checked = checked;
     const label = make("label");
     label.htmlFor = input.id;
-    label.append(make("span", "pill-main", main), make("span", subIsCode ? "pill-sub code" : "pill-sub", sub));
+    label.append(make("span", "opt-main", main), make("span", "opt-sub", sub));
     wrap.append(input, label);
     return wrap;
   };
 
   const renderQueryOptions = () => {
     const root = document.getElementById("query-options");
-    root.replaceChildren(...Object.entries(TOY.QUERIES).map(([id, query]) => pill("query", id, query.label, query.short, id === state.query, false)));
+    root.replaceChildren(...Object.entries(TOY.QUERIES).map(([id, query]) => option("query", id, query.label, query.short, id === state.query)));
   };
 
   const renderLawOptions = () => {
     const allowed = TOY.lawsFor(state.query);
     if (!allowed.includes(state.law)) state.law = allowed[0];
     const root = document.getElementById("law-options");
-    root.replaceChildren(...allowed.map((id) => pill("law", id, TOY.LAWS[id].plain, TOY.LAWS[id].label, id === state.law, true)));
+    root.replaceChildren(...allowed.map((id) => option("law", id, TOY.LAWS[id].label, TOY.LAWS[id].plain, id === state.law)));
   };
 
   const renderAxiomOptions = () => {
@@ -1141,6 +1305,8 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     verdictLine.textContent = line;
     verdictLine.hidden = line === "";
     verdictRule.textContent = rule;
+    const labels = { holds: ["■ holds", "pass"], broken: ["■ broken", "fail"], invalid: ["■ fix input", ""] };
+    [toolState.textContent, toolState.className] = labels[name];
   };
 
   const renderOutput = (rows) => {
@@ -1170,10 +1336,13 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     }
     outTable.replaceChildren(head, body);
     outCount.textContent = rows === null ? "" : `(${plural(rows.length, "row", "rows")})`;
+    toolRows.textContent = rows === null ? "–" : String(rows.length);
   };
 
   const renderSql = () => {
-    fillSql(document.getElementById("try-sql"), `-- @law ${TOY.LAWS[state.law].label}\n${TOY.QUERIES[state.query].sql}`);
+    fillInline(document.getElementById("try-sql"), `-- @law ${TOY.LAWS[state.law].label}\n${TOY.QUERIES[state.query].sql}`, sqlSpan);
+    document.getElementById("tool-query").textContent = state.query;
+    document.getElementById("tool-law").textContent = state.law;
   };
 
   const recompute = () => {
@@ -1240,6 +1409,8 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
 
   const traceRoot = document.getElementById("trace");
   const searchResult = document.getElementById("search-result");
+  const searchTried = document.getElementById("search-tried");
+  const searchState = document.getElementById("search-state");
   const traceRows = [1, 2, 3].map((k) => {
     const row = make("li", "trace-row");
     row.id = `trace-${k}`;
@@ -1256,6 +1427,12 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
   });
   let searchToken = 0;
 
+  const setSearchStatus = (tried, label, tone) => {
+    searchTried.textContent = tried.toLocaleString("en-US");
+    searchState.textContent = label;
+    searchState.className = tone;
+  };
+
   const resetTrace = () => {
     traceRows.forEach((entry) => {
       entry.row.dataset.state = "idle";
@@ -1263,6 +1440,7 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
       entry.count.textContent = "0 databases";
       entry.stateText.textContent = "not run yet";
     });
+    setSearchStatus(0, "idle", "");
   };
 
   const cancelSearch = () => {
@@ -1273,7 +1451,7 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
 
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 
-  const countUp = async (entry, total, scale, token) => {
+  const countUp = async (entry, total, scale, base, token) => {
     const duration = 700;
     const start = performance.now();
     for (;;) {
@@ -1283,6 +1461,7 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
       const shown = Math.round(total * progress);
       entry.count.textContent = plural(shown, "database", "databases");
       entry.fill.style.width = `${(shown / scale) * 100}%`;
+      searchTried.textContent = (base + shown).toLocaleString("en-US");
       if (progress === 1) return true;
     }
   };
@@ -1303,16 +1482,17 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
 
   const showSearchResult = (result) => {
     if (result.verdict === "pass") {
+      setSearchStatus(result.tried, `■ PASS up to ${result.maxBound}`, "pass");
       searchResult.replaceChildren(`No break up to ${result.maxBound} rows per table. ${plural(result.tried, "database", "databases")} tried.`);
       return;
     }
+    setSearchStatus(result.tried, `■ FAIL at k = ${result.bound}`, "fail");
     loadCounterexample(result.db);
     const jump = make("a", "", "See the tables");
     jump.href = "#try-data";
     searchResult.replaceChildren(
       `Break found at k = ${result.bound}, after ${plural(result.tried, "database", "databases")}. It is now in your tables. `,
       jump,
-      make("br"),
       make("code", "", `Violation: ${result.violation}`),
     );
   };
@@ -1323,7 +1503,9 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
     const result = TOY.search({ query: state.query, law: state.law, axioms: [...state.axioms], bound: 3 });
     const scale = Math.max(1, ...result.trace.map((entry) => entry.tried));
     resetTrace();
+    setSearchStatus(0, "searching", "accent");
     searchResult.textContent = "Searching…";
+    let base = 0;
     for (const [index, entry] of traceRows.entries()) {
       const step = result.trace.find((item) => item.k === index + 1);
       if (!step) {
@@ -1337,9 +1519,10 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
         entry.count.textContent = plural(step.tried, "database", "databases");
         entry.fill.style.width = `${(step.tried / scale) * 100}%`;
       } else {
-        const finished = await countUp(entry, step.tried, scale, token);
+        const finished = await countUp(entry, step.tried, scale, base, token);
         if (!finished) return;
       }
+      base += step.tried;
       entry.row.dataset.state = step.found ? "found" : "clear";
       entry.stateText.textContent = step.found ? "break found" : "no break";
     }
@@ -1348,7 +1531,7 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
   };
 
   document.getElementById("search-run").addEventListener("click", runSearch);
-  document.getElementById("search-note").textContent = ` ${TOY.NOTE}`;
+  document.getElementById("search-note").textContent = TOY.NOTE;
 
   document.getElementById("query-options").addEventListener("change", (event) => {
     state.query = event.target.value;
@@ -1385,7 +1568,11 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
   });
 
   const coveredList = document.getElementById("covered-list");
-  EX.EDGE_CASES.forEach((item) => coveredList.append(make("li", "", item)));
+  EX.EDGE_CASES.forEach((item) => {
+    const li = make("li");
+    li.append(make("span", "", item));
+    coveredList.append(li);
+  });
 
   const exitCodes = document.getElementById("exit-codes");
   EX.EXIT_CODES.forEach((item) => {
@@ -1395,8 +1582,8 @@ details.raw summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;
   });
 
   document.getElementById("code-install").textContent = EX.INSTALL;
-  document.getElementById("code-schema").textContent = TOY.SCHEMA_TOML;
-  fillSql(document.getElementById("code-sql"), EX.EXAMPLES[2].sql);
+  fillInline(document.getElementById("code-schema"), TOY.SCHEMA_TOML, tomlSpan);
+  fillInline(document.getElementById("code-sql"), EX.EXAMPLES[2].sql, sqlSpan);
   document.getElementById("code-command").textContent = EX.COMMAND;
 
   document.addEventListener("click", async (event) => {
