@@ -69,8 +69,8 @@ fn equal_rows<'c>(
     kept.project(items)
 }
 
-// SQL `IS NOT DISTINCT FROM` on every column tells two rows apart, so a row is never paired with
-// itself here; equal copies are left to the grouped probe.
+// A SQL self-join pairs every row with itself; `IS DISTINCT FROM` on some column, where NULL
+// matches NULL, keeps only pairs of two different rows.
 fn distinct_rows<'c>(
     rows: Relation<'c>,
     columns: &[ColumnName],
