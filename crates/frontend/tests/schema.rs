@@ -1076,7 +1076,7 @@ const AXIOM_MESSAGES: &[(&str, &str)] = &[
     ("kind = 1\ntable = \"users\"", "invalid type for `kind`: expected a string"),
     (
         "kind = \"uniq\"\ntable = \"users\"",
-        "unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`, `finite`",
+        "unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`, `no_overlap`, `at_most_once`, `at_least_once`, `finite`",
     ),
     (
         "kind = \"preserves_sum\"\ntable = \"users\"",
@@ -1289,6 +1289,176 @@ fn filtered_axiom_is_refused() {
         }
     );
     assert_eq!(span, None);
+}
+
+const CANDLES_TABLES_TOML: &str = r#"
+[[tables]]
+name = "candles"
+columns = [
+  { name = "token", type = "text" },
+  { name = "interval", type = "int" },
+  { name = "open_time", type = "timestamptz" },
+  { name = "close_time", type = "timestamptz" },
+  { name = "open_date", type = "date" },
+  { name = "close_at", type = "timestamp" },
+]
+
+[[tables]]
+schema = "analytics"
+name = "candles"
+columns = [
+  { name = "token", type = "text" },
+  { name = "interval", type = "int" },
+  { name = "open_time", type = "int" },
+  { name = "close_time", type = "numeric" },
+]
+"#;
+
+const NO_OVERLAP_AXIOMS_TOML: &str = r#"
+[[axioms]]
+kind = "no_overlap"
+table = "candles"
+start = "open_time"
+end = "close_time"
+
+[[axioms]]
+kind = "no_overlap"
+table = "candles"
+start = "open_time"
+end = "close_time"
+by = []
+
+[[axioms]]
+kind = "no_overlap"
+table = "candles"
+start = "open_time"
+end = "close_time"
+by = ["token"]
+
+[[axioms]]
+kind = "no_overlap"
+schema = "analytics"
+table = "candles"
+start = "open_time"
+end = "close_time"
+by = ["token", "interval"]
+"#;
+
+fn no_overlap_axiom_error(fields: &str) -> FrontendError {
+    let input = format!(
+        "{CANDLES_TABLES_TOML}\n[[axioms]]\nkind = \"no_overlap\"\ntable = \"candles\"\n{fields}\n"
+    );
+    parse_schema_toml(&input).expect_err("a bad no_overlap axiom must be refused")
+}
+
+#[test]
+fn no_overlap_axioms_bind_and_reject_bad_bounds() {
+    let input = format!("{CANDLES_TABLES_TOML}{NO_OVERLAP_AXIOMS_TOML}");
+    let spec = parse_schema_toml(&input).expect("no_overlap axioms should load and bind");
+    let public = Some(TableName::public("candles"));
+    let analytics = Some(TableName::qualified("analytics", "candles"));
+    assert_eq!(
+        axiom_labels(&spec),
+        vec![
+            ("no_overlap(public.candles.open_time, public.candles.close_time)", public.clone()),
+            ("no_overlap(public.candles.open_time, public.candles.close_time)", public.clone()),
+            ("no_overlap(public.candles.open_time, public.candles.close_time, by = token)", public,),
+            (
+                "no_overlap(analytics.candles.open_time, analytics.candles.close_time, by = (token, interval))",
+                analytics,
+            ),
+        ]
+    );
+
+    let err = no_overlap_axiom_error("start = \"token\"\nend = \"close_time\"");
+    assert_eq!(err.to_string(), "`no_overlap`: `token` is TEXT, which has no ordering");
+    assert!(matches!(
+        err,
+        FrontendError::Law { source: LawError::NotOrderable { .. }, span: None }
+    ));
+    let err = no_overlap_axiom_error("start = \"open_date\"\nend = \"close_at\"");
+    assert_eq!(
+        err.to_string(),
+        "`no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP"
+    );
+    assert!(matches!(
+        err,
+        FrontendError::Law { source: LawError::BoundTypeMismatch { .. }, span: None }
+    ));
+    let err = no_overlap_axiom_error(
+        "start = \"open_time\"\nend = \"close_time\"\nby = [\"token\", \"token\"]",
+    );
+    assert_eq!(err.to_string(), "duplicate column name `token`");
+    let FrontendError::Ir { source, .. } = err else {
+        panic!("expected Ir, got {err:?}");
+    };
+    assert_eq!(source, IrError::DuplicateColumnName(ColumnName::new("token")));
+}
+
+fn bounded_axioms_toml(law: &str) -> String {
+    format!(
+        "{KEYED_TABLES_TOML}\n\
+         [[axioms]]\n\
+         kind = \"{law}\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         \n\
+         [[axioms]]\n\
+         kind = \"{law}\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         output_column = \"tx_count\"\n\
+         \n\
+         [[axioms]]\n\
+         kind = \"{law}\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         output_column = \"total\"\n\
+         by = [[\"block_hash\", \"hash\"]]\n"
+    )
+}
+
+fn filtered_bounded_axiom_toml(law: &str) -> String {
+    format!(
+        "{KEYED_TABLES_TOML}\n\
+         [[axioms]]\n\
+         kind = \"{law}\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         filtered = true\n"
+    )
+}
+
+#[test]
+fn at_most_once_and_at_least_once_axioms_bind_and_refuse_filtered() {
+    for law in ["at_most_once", "at_least_once"] {
+        let spec = parse_schema_toml(&bounded_axioms_toml(law)).expect("bound axioms should bind");
+        let blocks = Some(TableName::public("blocks"));
+        let expected = [
+            format!("{law}(public.transactions)"),
+            format!("{law}(public.transactions -> public.blocks.tx_count)"),
+            format!("{law}(public.transactions -> public.blocks.total, by = (block_hash -> hash))"),
+        ];
+        let expected: Vec<(&str, Option<TableName>)> =
+            expected.iter().map(|text| (text.as_str(), blocks.clone())).collect();
+        assert_eq!(axiom_labels(&spec), expected);
+        assert!(spec.axioms().iter().all(|claim| claim.label.law == LawName::new(law)));
+
+        let err = parse_schema_toml(&filtered_bounded_axiom_toml(law))
+            .expect_err("filtered cannot be used in an axiom");
+        assert_eq!(
+            err.to_string(),
+            format!("`{law}`: `filtered = true` cannot be used in an axiom")
+        );
+        let FrontendError::Law { source, span } = err else {
+            panic!("expected Law, got {err:?}");
+        };
+        assert_eq!(
+            source,
+            LawError::FilteredRefused { law: LawName::new(law), reason: FilterRefusal::InAxiom }
+        );
+        assert_eq!(span, None);
+    }
 }
 
 const READINGS_TOML: &str = r#"

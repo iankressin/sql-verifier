@@ -8,8 +8,11 @@ use crate::site::Site;
 pub(crate) fn label(params: &Params, call: &Call, site: &Site<'_>) -> Result<ClaimLabel, LawError> {
     let mut printer = Printer { args: Args::new(call), call, site: *site };
     let mut parts = Vec::new();
-    for param in params.positional.iter().chain(params.options) {
+    for param in params.positional {
         parts.extend(printer.part(param)?);
+    }
+    for param in params.options {
+        parts.extend(printer.option_part(param)?);
     }
     Ok(ClaimLabel {
         law: call.law().clone(),
@@ -61,6 +64,24 @@ impl Printer<'_, '_> {
         }
     }
 
+    fn option_part(&mut self, param: &Param) -> Result<Option<String>, LawError> {
+        match *param {
+            Param::Column(field) => {
+                Ok(self.args.optional_column(field)?.map(|column| format!("{field} = {column}")))
+            }
+            Param::Columns(field) => {
+                let columns = self.args.optional_columns(field)?;
+                Ok(column_option(&columns).map(|list| format!("{field} = {list}")))
+            }
+            Param::Flag(_)
+            | Param::KeyMap(_)
+            | Param::Table { .. }
+            | Param::TableColumn { .. }
+            | Param::Arrow(..)
+            | Param::OptionalArrow(..) => self.part(param),
+        }
+    }
+
     fn subject_column(&self, column: &ColumnName) -> String {
         match self.on() {
             Some(table) => format!("{table}.{column}"),
@@ -83,6 +104,17 @@ impl Printer<'_, '_> {
         match self.site.form {
             Form::Law => None,
             Form::Axiom => self.site.subject.table(),
+        }
+    }
+}
+
+fn column_option(columns: &[ColumnName]) -> Option<String> {
+    match columns {
+        [] => None,
+        [only] => Some(only.to_string()),
+        [..] => {
+            let names: Vec<String> = columns.iter().map(ToString::to_string).collect();
+            Some(format!("({})", names.join(", ")))
         }
     }
 }
@@ -128,6 +160,22 @@ mod tests {
         options: &[Param::Flag("filtered")],
         subject: SubjectFields::OUTPUT,
     };
+
+    const RANGES: Params = Params {
+        positional: &[Param::Column("start"), Param::Column("end")],
+        options: &[Param::Columns("by")],
+        subject: SubjectFields::TABLE,
+    };
+
+    fn ranges(by: Option<Value>) -> Call {
+        let call = Call::new(LawName::new("no_overlap"))
+            .with("start", Value::column("a"))
+            .with("end", Value::column("b"));
+        match by {
+            Some(by) => call.with("by", by),
+            None => call,
+        }
+    }
 
     fn mapped(by: Option<Value>) -> Call {
         let call = Call::new(LawName::new("mapped"))
@@ -192,5 +240,28 @@ mod tests {
         }
         assert_eq!(text_at(&COUNTED, Form::Axiom, &target), "law(public.t -> public.t.b)");
         assert_eq!(text_at(&COUNTED, Form::Axiom, &counted()), "law(public.t)");
+    }
+
+    #[test]
+    fn label_prints_columns_options_unqualified_in_both_forms() {
+        let cases = [
+            (None, "no_overlap(a, b)", "no_overlap(public.t.a, public.t.b)"),
+            (Some(Value::columns(&[])), "no_overlap(a, b)", "no_overlap(public.t.a, public.t.b)"),
+            (
+                Some(Value::columns(&["a"])),
+                "no_overlap(a, b, by = a)",
+                "no_overlap(public.t.a, public.t.b, by = a)",
+            ),
+            (
+                Some(Value::columns(&["a", "b"])),
+                "no_overlap(a, b, by = (a, b))",
+                "no_overlap(public.t.a, public.t.b, by = (a, b))",
+            ),
+        ];
+        for (by, law, axiom) in cases {
+            let call = ranges(by);
+            assert_eq!(text_at(&RANGES, Form::Law, &call), law);
+            assert_eq!(text_at(&RANGES, Form::Axiom, &call), axiom);
+        }
     }
 }

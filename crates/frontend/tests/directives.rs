@@ -685,12 +685,17 @@ fn prepare_query_rejects_unknown_schema_and_ignores_aliases_and_ctes_in_preserve
 const DIRECTIVE_ERRORS: &[(&str, &str)] = &[
     (
         "uniq(a)",
-        "unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`, `preserves_count`, or `finite`",
+        "unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`",
     ),
     (
         "(a)",
-        "expected law kind (`unique`, `not_null`, `preserves_sum`, `preserves_count`, or `finite`)",
+        "expected law kind (`unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`)",
     ),
+    ("no_overlap()", "`no_overlap` needs `start`"),
+    ("no_overlap(open_time)", "`no_overlap` needs `end`"),
+    ("no_overlap(a, b, c)", "too many arguments for `no_overlap`"),
+    ("no_overlap(a, b, by = ())", "expected identifier"),
+    ("no_overlap(a, b, by = (x -> y))", "expected `)`"),
     ("unique(id,)", "expected identifier"),
     ("unique(\"\")", "quoted identifier cannot be empty"),
     ("unique(\"x", "unterminated quoted identifier"),
@@ -736,11 +741,19 @@ fn directive_errors_have_their_texts() {
 
 #[test]
 fn directive_laws_are_the_law_forms() {
-    let expected: Vec<LawName> =
-        ["unique", "not_null", "preserves_sum", "preserves_count", "finite"]
-            .into_iter()
-            .map(LawName::new)
-            .collect();
+    let expected: Vec<LawName> = [
+        "unique",
+        "not_null",
+        "preserves_sum",
+        "preserves_count",
+        "no_overlap",
+        "at_most_once",
+        "at_least_once",
+        "finite",
+    ]
+    .into_iter()
+    .map(LawName::new)
+    .collect();
     assert_eq!(directive_laws(), expected);
 }
 
@@ -811,6 +824,90 @@ fn by_key_type_mismatch_is_reported_at_the_directive() {
     );
 }
 
+fn candles_schema() -> SchemaSpec {
+    parse_schema_toml(
+        "[[tables]]\n\
+         name = \"candles\"\n\
+         columns = [\n\
+           { name = \"token\", type = \"text\" },\n\
+           { name = \"interval\", type = \"int\" },\n\
+           { name = \"open_time\", type = \"int\" },\n\
+           { name = \"close_time\", type = \"numeric\" },\n\
+           { name = \"open_date\", type = \"date\" },\n\
+           { name = \"close_at\", type = \"timestamp\" },\n\
+         ]\n",
+    )
+    .expect("valid candles schema")
+}
+
+fn no_overlap_call(by: Option<&[&str]>) -> Call {
+    let call = Call::new(LawName::new("no_overlap"))
+        .with("start", Value::column("open_time"))
+        .with("end", Value::column("close_time"));
+    match by {
+        Some(by) => call.with("by", Value::columns(by)),
+        None => call,
+    }
+}
+
+fn assert_spanned_law_error(directive: &str, expected_message: &str) -> FrontendError {
+    let sql = format!("-- @law {directive}\nSELECT * FROM candles\n");
+    let err = prepare_query(&sql, &candles_schema(), None).expect_err("the directive must fail");
+    assert_eq!(err.to_string(), expected_message, "for `{directive}`");
+    let span = err.span().expect("expected directive span");
+    let expected_slice = format!("@law {directive}");
+    assert_eq!(span_slice(&sql, span.offset, span.len), Some(expected_slice.as_str()));
+    err
+}
+
+#[test]
+fn no_overlap_directives_parse_and_report_spanned_errors() {
+    let sql = "\
+        -- @law no_overlap(open_time, close_time)\n\
+        -- @law no_overlap(open_time, close_time, by = token)\n\
+        -- @law no_overlap(open_time, close_time, by = (token, interval))\n\
+        SELECT token, interval, open_time, close_time FROM candles\n";
+    let directives = parse_sql_directives(sql).expect("no_overlap forms should parse");
+    assert_eq!(
+        calls(directives),
+        vec![
+            no_overlap_call(None),
+            no_overlap_call(Some(&["token"])),
+            no_overlap_call(Some(&["token", "interval"])),
+        ]
+    );
+    let prepared = prepare_query(sql, &candles_schema(), None).expect("no_overlap laws bind");
+    let labels: Vec<&str> =
+        prepared.spec.laws.iter().map(|claim| claim.label.text.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "no_overlap(open_time, close_time)",
+            "no_overlap(open_time, close_time, by = token)",
+            "no_overlap(open_time, close_time, by = (token, interval))",
+        ]
+    );
+
+    let err = assert_spanned_law_error(
+        "no_overlap(token, close_time)",
+        "`no_overlap`: `token` is TEXT, which has no ordering",
+    );
+    assert!(matches!(err, FrontendError::Law { source: LawError::NotOrderable { .. }, .. }));
+    let err = assert_spanned_law_error(
+        "no_overlap(open_date, close_at)",
+        "`no_overlap`: range bound `open_date` is DATE, but `close_at` is TIMESTAMP",
+    );
+    assert!(matches!(err, FrontendError::Law { source: LawError::BoundTypeMismatch { .. }, .. }));
+    let err = assert_spanned_law_error(
+        "no_overlap(open_time, close_time, by = (token, token))",
+        "duplicate column name `token`",
+    );
+    let FrontendError::Ir { source, .. } = err else {
+        panic!("expected Ir, got {err:?}");
+    };
+    assert_eq!(source, IrError::DuplicateColumnName(ColumnName::new("token")));
+}
+
 fn transactions_schema() -> SchemaSpec {
     let toml = "[[tables]]\n\
                 name = \"transactions\"\n\
@@ -871,6 +968,121 @@ fn filtered_on_a_self_join_is_refused_at_the_directive() {
         span_slice(sql, span.offset, span.len),
         Some("@law preserves_count(transactions, filtered = true)")
     );
+}
+
+fn listed_tokens_schema() -> SchemaSpec {
+    let toml = "[[tables]]\n\
+                name = \"listed_tokens\"\n\
+                columns = [\n\
+                  { name = \"symbol\", type = \"text\", nullable = false },\n\
+                  { name = \"active\", type = \"int\", nullable = true },\n\
+                ]\n";
+    parse_schema_toml(toml).expect("valid listed_tokens schema")
+}
+
+fn bounded_calls(law: &str) -> Vec<Call> {
+    let plain = Call::new(LawName::new(law)).with("input_table", Value::table("listed_tokens"));
+    let summing = plain.clone().with("output_column", Value::column("match_count"));
+    let keyed = summing
+        .clone()
+        .with("by", Value::pairs(&[("symbol", "token")]))
+        .with("filtered", Value::Flag(true));
+    let unfiltered = plain.clone().with("filtered", Value::Flag(false));
+    let by_symbol = summing
+        .clone()
+        .with("by", Value::pairs(&[("symbol", "symbol")]))
+        .with("filtered", Value::Flag(true));
+    vec![plain, summing, keyed, unfiltered, by_symbol]
+}
+
+fn bounded_labels(law: &str) -> Vec<String> {
+    vec![
+        format!("{law}(public.listed_tokens)"),
+        format!("{law}(public.listed_tokens -> match_count)"),
+        format!(
+            "{law}(public.listed_tokens -> match_count, by = (symbol -> token), filtered = true)"
+        ),
+        format!("{law}(public.listed_tokens)"),
+        format!("{law}(public.listed_tokens -> match_count, by = symbol, filtered = true)"),
+    ]
+}
+
+fn assert_bounded_directives_bind(law: &str) {
+    let sql = format!(
+        "-- @law {law}(listed_tokens)\n\
+         -- @law {law}(listed_tokens -> match_count)\n\
+         -- @law {law}(listed_tokens -> match_count, by = (symbol -> token), filtered = true)\n\
+         -- @law {law}(listed_tokens, filtered = false)\n\
+         -- @law {law}(listed_tokens -> match_count, by = symbol, filtered = true)\n\
+         SELECT symbol, symbol AS token, active AS match_count FROM listed_tokens WHERE active = 1\n"
+    );
+    let directives = parse_sql_directives(&sql).expect("bound forms should parse");
+    assert_eq!(calls(directives), bounded_calls(law));
+
+    let prepared = prepare_query(&sql, &listed_tokens_schema(), None).expect("bound forms bind");
+    let labels: Vec<(&str, &str)> = prepared
+        .spec
+        .laws
+        .iter()
+        .map(|claim| (claim.label.law.as_str(), claim.label.text.as_str()))
+        .collect();
+    let expected = bounded_labels(law);
+    let expected: Vec<(&str, &str)> = expected.iter().map(|text| (law, text.as_str())).collect();
+    assert_eq!(labels, expected);
+    assert!(prepared.spec.laws.iter().all(|claim| claim.label.on.is_none()));
+}
+
+fn assert_spanned_bound_error(sql: &str, schema: &SchemaSpec, expected: &LawError, message: &str) {
+    let err = prepare_query(sql, schema, None).expect_err("the directive should be refused");
+    assert_eq!(err.to_string(), message);
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(&source, expected);
+    let span = span.expect("expected directive span");
+    let directive = sql.lines().next().and_then(|line| line.strip_prefix("-- "));
+    assert_eq!(span_slice(sql, span.offset, span.len), directive);
+}
+
+fn assert_bounded_errors_name_the_law(law: &str) {
+    let self_join = format!(
+        "-- @law {law}(transactions, filtered = true)\n\
+         SELECT a.hash FROM transactions a JOIN transactions b ON a.hash = b.hash \
+         WHERE a.status = 1\n"
+    );
+    let refused = LawError::FilteredRefused {
+        law: LawName::new(law),
+        reason: FilterRefusal::ReadsTableTwice {
+            table: TableName::public("transactions"),
+            scans: 2,
+        },
+    };
+    let message = format!(
+        "`{law}`: `filtered = true` needs a query that reads `public.transactions` once, and this query reads it 2 times"
+    );
+    assert_spanned_bound_error(&self_join, &transactions_schema(), &refused, &message);
+
+    let mismatched = format!(
+        "-- @law {law}(listed_tokens, by = (symbol -> active))\n\
+         SELECT symbol, active FROM listed_tokens\n"
+    );
+    let mismatch = LawError::KeyTypeMismatch {
+        law: LawName::new(law),
+        input: ColumnName::new("symbol"),
+        input_type: SqlType::Text,
+        output: ColumnName::new("active"),
+        output_type: SqlType::Int,
+    };
+    let message = format!("`{law}`: key `symbol` is TEXT, but `active` is INT");
+    assert_spanned_bound_error(&mismatched, &listed_tokens_schema(), &mismatch, &message);
+}
+
+#[test]
+fn at_most_once_and_at_least_once_directives_parse_and_bind() {
+    for law in ["at_most_once", "at_least_once"] {
+        assert_bounded_directives_bind(law);
+        assert_bounded_errors_name_the_law(law);
+    }
 }
 
 fn search_path_schema(search_path: &str) -> SchemaSpec {

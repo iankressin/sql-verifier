@@ -8,7 +8,7 @@ use sqlws_ir::{
     BinaryOp, CellValue, ClaimResult, Counterexample, JoinKind, LawName, Outcome, OutputSchema,
     RelationalExpression, SchemaName, SqlType, TableInstance, TableName, Timestamp, validate_plan,
 };
-use sqlws_laws::{Call, Value, as_axiom};
+use sqlws_laws::{Call, Param, Value, as_axiom, params};
 
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
@@ -332,16 +332,36 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
 }
 
 fn law_kind(call: &Call) -> String {
-    let options =
-        call.fields().filter(|(_, value)| sets_option(value)).map(|(field, _)| format!(" {field}"));
+    let law_params = params(call.law()).expect("a fuzzed law has params");
+    let option_fields: BTreeSet<&str> =
+        law_params.options.iter().filter_map(option_field).collect();
+    let options = call
+        .fields()
+        .filter(|(field, value)| option_fields.contains(field) && sets_option(value))
+        .map(|(field, _)| format!(" {field}"));
     std::iter::once(call.law().to_string()).chain(options).collect()
+}
+
+const fn option_field(param: &Param) -> Option<&'static str> {
+    match *param {
+        Param::Column(field)
+        | Param::Columns(field)
+        | Param::Flag(field)
+        | Param::KeyMap(field) => Some(field),
+        Param::Table { .. }
+        | Param::TableColumn { .. }
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
+    }
 }
 
 fn sets_option(value: &Value) -> bool {
     match value {
         Value::Flag(set) => *set,
         Value::Pairs(pairs) => !pairs.is_empty(),
-        Value::Table(_) | Value::Schema(_) | Value::Column(_) | Value::Columns(_) => false,
+        Value::Column(_) => true,
+        Value::Columns(columns) => !columns.is_empty(),
+        Value::Table(_) | Value::Schema(_) => false,
     }
 }
 
@@ -367,11 +387,24 @@ fn fuzz_draws_every_kind() {
         "law preserves_sum by",
         "law preserves_count by",
         "law preserves_count by filtered",
+        "law no_overlap",
+        "law no_overlap by",
+        "law at_most_once",
+        "law at_most_once filtered",
+        "law at_most_once by",
+        "law at_most_once by filtered",
+        "law at_least_once",
+        "law at_least_once filtered",
+        "law at_least_once by",
+        "law at_least_once by filtered",
         "axiom unique",
         "axiom not_null",
         "axiom preserves_sum",
         "axiom preserves_count",
         "axiom foreign_key",
+        "axiom no_overlap",
+        "axiom at_most_once",
+        "axiom at_least_once",
     ];
     for kind in expected {
         assert!(drawn.contains(kind), "the fuzzer never draws {kind}: {drawn:#?}");
@@ -389,8 +422,10 @@ fn candidates_include_flag_copies() {
     assert!(axioms.contains(&unique_axiom("t", &["a"], true)), "no axiom copy: {axioms:#?}");
 }
 
-fn preserves_count_law(input_table: &str) -> Call {
-    Call::new(LawName::new("preserves_count"))
+const COUNTING_LAWS: [&str; 3] = ["preserves_count", "at_most_once", "at_least_once"];
+
+fn counting_law(law: &str, input_table: &str) -> Call {
+    Call::new(LawName::new(law))
         .with("input_table", Value::table(input_table))
         .with("input_schema", Value::Schema(SchemaName::public()))
 }
@@ -411,7 +446,9 @@ fn self_join(table: &str) -> RelationalExpression {
 fn filtered_counts(calls: &[Call]) -> Vec<&Call> {
     calls
         .iter()
-        .filter(|call| call.law().as_str() == "preserves_count" && call.get("filtered").is_some())
+        .filter(|call| {
+            COUNTING_LAWS.contains(&call.law().as_str()) && call.get("filtered").is_some()
+        })
         .collect()
 }
 
@@ -419,19 +456,20 @@ fn filtered_counts(calls: &[Call]) -> Vec<&Call> {
 fn candidates_drop_refused_flag_copies() {
     let catalog = catalog(vec![table_schema("t", vec![null_col("a", SqlType::Int)])]);
     let axioms = axiom_candidates(&catalog);
-    let count_axiom = as_axiom(&preserves_count_law("t"), &TableName::public("t"))
+    let count_axiom = as_axiom(&counting_law("preserves_count", "t"), &TableName::public("t"))
         .expect("preserves_count has an axiom subject");
     assert!(axioms.contains(&count_axiom), "no preserves_count(t) on t: {axioms:#?}");
     let flagged: Vec<&Call> = axioms.iter().filter(|call| call.get("filtered").is_some()).collect();
     assert!(flagged.is_empty(), "an axiom keeps `filtered`: {flagged:#?}");
 
     let twice = law_candidates(&catalog, &self_join("t"));
-    assert!(twice.contains(&preserves_count_law("t")), "no preserves_count(t): {twice:#?}");
-    assert_eq!(filtered_counts(&twice), Vec::<&Call>::new(), "t is scanned twice");
-
     let once = law_candidates(&catalog, &scan("t", None));
-    let filtered = preserves_count_law("t").with("filtered", Value::Flag(true));
-    assert!(once.contains(&filtered), "no filtered copy over one scan: {once:#?}");
+    for law in COUNTING_LAWS {
+        assert!(twice.contains(&counting_law(law, "t")), "no {law}(t): {twice:#?}");
+        let filtered = counting_law(law, "t").with("filtered", Value::Flag(true));
+        assert!(once.contains(&filtered), "no filtered {law} copy over one scan: {once:#?}");
+    }
+    assert_eq!(filtered_counts(&twice), Vec::<&Call>::new(), "t is scanned twice");
 }
 
 #[test]

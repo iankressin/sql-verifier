@@ -220,6 +220,12 @@ mod tests {
     const KEYED: Params =
         Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
 
+    const INTERVAL: Params = Params {
+        positional: &[Param::Column("start"), Param::Column("end")],
+        options: &[Param::Columns("by")],
+        subject: SubjectFields::TABLE,
+    };
+
     const COUNTED: Params = Params {
         positional: &[Param::OptionalArrow(
             &Param::Table { table: "input_table", schema: "input_schema" },
@@ -272,6 +278,33 @@ mod tests {
             err.to_string(),
             "invalid type for `by`: expected an array of [from, to] string pairs"
         );
+    }
+
+    #[test]
+    fn axiom_columns_option_is_optional_string_list() {
+        let law = LawName::new("interval");
+        let bounds = "table = 't'\nstart = 'a'\nend = 'b'";
+        let expected = Call::new(law.clone())
+            .with("table", Value::table("t"))
+            .with("schema", Value::schema("public"))
+            .with("start", Value::column("a"))
+            .with("end", Value::column("b"));
+
+        let absent = read_call::<Error>(law.clone(), &INTERVAL, entry(bounds)).unwrap();
+        assert_eq!(absent.get("by"), None);
+        assert_eq!(absent, expected);
+
+        let listed = entry(&format!("{bounds}\nby = ['token', 'interval']"));
+        let call = read_call::<Error>(law.clone(), &INTERVAL, listed).unwrap();
+        assert_eq!(call, expected.clone().with("by", Value::columns(&["token", "interval"])));
+
+        let empty = entry(&format!("{bounds}\nby = []"));
+        let call = read_call::<Error>(law.clone(), &INTERVAL, empty).unwrap();
+        assert_eq!(call, expected.with("by", Value::columns(&[])));
+
+        let nested = entry(&format!("{bounds}\nby = [['token', 'token']]"));
+        let err = read_call::<Error>(law, &INTERVAL, nested).unwrap_err();
+        assert_eq!(err.to_string(), "invalid type for `by`: expected an array of strings");
     }
 
     #[test]

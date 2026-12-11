@@ -1,14 +1,20 @@
+use std::collections::BTreeMap;
+
 use sqlws_ir::{
     AggOp, BinaryOp, Catalog, CellValue, Claim, ClaimLabel, ClaimResult, ColumnName,
     Counterexample, IrError, LawName, Literal, Message, Outcome, Piece, Probe,
-    RelationalExpression, Row, ScalarExpression, SqlType, TableName, UnaryOp, VerificationSpec,
+    RelationalExpression, Row, ScalarExpression, SqlType, TableName, Timestamp, UnaryOp,
+    VerificationSpec,
 };
+use sqlws_laws::{Call, Form, Relation, Site, Value, World, bind, holds};
 use sqlws_solver::{SolverError, verify};
 
+use crate::law_checks::pin::pin_dataset;
 use crate::support::dsl::{
-    agg_item, bin, bound, catalog, int_lit, not_null_col, null_col, numeric_cell, numeric_col,
-    proj_item, scan, table_schema, ucol, unary, uref,
+    agg_item, bin, bound, catalog, inputs, int_lit, not_null_col, null_col, numeric_cell,
+    numeric_col, proj_item, row, scan, table_rows, table_schema, ucol, unary, uref,
 };
+use crate::support::host::CatalogHost;
 
 fn orders_catalog() -> Catalog {
     catalog(vec![table_schema(
@@ -260,4 +266,116 @@ fn invalid_claims_are_rejected_before_solving() {
         Err(SolverError::Ir(IrError::ClaimWithoutProbes { claim: String::from("empty") })),
         "law claim without probes"
     );
+}
+
+fn no_overlap_verdicts(ty: SqlType, rows: Vec<Row>) -> (bool, Outcome) {
+    let catalog =
+        catalog(vec![table_schema("spans", vec![null_col("lo", ty), null_col("hi", ty)])]);
+    let spans = TableName::public("spans");
+    let dataset = BTreeMap::from([(spans.clone(), table_rows(&["lo", "hi"], rows))]);
+    let host = CatalogHost { catalog: &catalog };
+    let subject = Relation::from_table(&catalog, &spans).expect("spans is in the catalog");
+    let site = Site { subject: &subject, host: &host, form: Form::Law };
+    let call = Call::new(LawName::new("no_overlap"))
+        .with("start", Value::column("lo"))
+        .with("end", Value::column("hi"));
+    let world = World::new(&dataset[&spans], &dataset);
+    let verdict = holds(&call, &site, &world).expect("holds reads the spans");
+    let claims = bind(&call, &site).expect("no_overlap(lo, hi) binds");
+    let [law]: [Claim; 1] = claims.try_into().expect("one call gives one claim");
+    let axioms = pin_dataset(&catalog, &dataset);
+    let result = outcome(&scan("spans", None), &catalog, &axioms, &law, 2);
+    (verdict, result)
+}
+
+fn assert_no_overlap_agrees(ty: SqlType, rows: Vec<Row>, expected: bool) {
+    let shown = format!("{rows:?}");
+    let (verdict, result) = no_overlap_verdicts(ty, rows);
+    assert_eq!(verdict, expected, "holds on {shown}");
+    if expected {
+        assert!(
+            matches!(result, Outcome::Proven { bound: proven, .. } if proven == bound(2)),
+            "{shown}: {result:#?}"
+        );
+    } else {
+        assert!(matches!(result, Outcome::Violated { .. }), "{shown}: {result:#?}");
+    }
+}
+
+#[test]
+fn no_overlap_follows_postgres_numeric_nan_and_infinity_order() {
+    let number = numeric_cell;
+    let cases = [
+        (vec![row([number("0"), number("NaN")]), row([number("5"), number("10")])], false),
+        (vec![row([number("NaN"), number("NaN")]), row([number("0"), number("10")])], true),
+        (
+            vec![row([number("-Infinity"), number("0")]), row([number("0"), number("Infinity")])],
+            true,
+        ),
+    ];
+    for (rows, expected) in cases {
+        assert_no_overlap_agrees(SqlType::Numeric, rows, expected);
+    }
+    let at = |micros| CellValue::TimestampTz(Timestamp::from_micros(micros).expect("a timestamp"));
+    let (past, future) = (
+        CellValue::TimestampTz(Timestamp::NEG_INFINITY),
+        CellValue::TimestampTz(Timestamp::INFINITY),
+    );
+    let cases = [
+        (vec![row([past.clone(), at(0)]), row([at(0), future.clone()])], true),
+        (vec![row([past, future]), row([at(0), at(1)])], false),
+    ];
+    for (rows, expected) in cases {
+        assert_no_overlap_agrees(SqlType::TimestampTz, rows, expected);
+    }
+}
+
+fn tokens_and_totals() -> Catalog {
+    catalog(vec![
+        table_schema("tokens", vec![not_null_col("id", SqlType::Int)]),
+        table_schema("totals", vec![numeric_col("amount", true)]),
+    ])
+}
+
+fn amount_bound_claim(catalog: &Catalog, law: &str) -> Claim {
+    let subject = Relation::from_table(catalog, &TableName::public("totals"))
+        .expect("totals is in the catalog");
+    let host = CatalogHost { catalog };
+    let site = Site { subject: &subject, host: &host, form: Form::Law };
+    let call = Call::new(LawName::new(law))
+        .with("input_table", Value::table("tokens"))
+        .with("output_column", Value::column("amount"));
+    let claims = bind(&call, &site).unwrap_or_else(|err| panic!("{law} must bind: {err:?}"));
+    let [claim] = <[Claim; 1]>::try_from(claims).expect("one claim");
+    claim
+}
+
+fn one_token_and_amount(law: &str, amount: &str) -> Outcome {
+    let catalog = tokens_and_totals();
+    let dataset = inputs([
+        ("tokens", table_rows(&["id"], vec![row([CellValue::Int(1)])])),
+        ("totals", table_rows(&["amount"], vec![row([numeric_cell(amount)])])),
+    ]);
+    let axioms = pin_dataset(&catalog, &dataset);
+    let claim = amount_bound_claim(&catalog, law);
+    outcome(&scan("totals", None), &catalog, &axioms, &claim, 1)
+}
+
+#[test]
+fn at_most_once_and_at_least_once_follow_postgres_numeric_special_values() {
+    let cases = [
+        ("at_most_once", "-Infinity", true),
+        ("at_least_once", "-Infinity", false),
+        ("at_least_once", "Infinity", true),
+        ("at_most_once", "Infinity", false),
+        ("at_most_once", "NaN", false),
+    ];
+    for (law, amount, holds) in cases {
+        let outcome = one_token_and_amount(law, amount);
+        assert_eq!(
+            matches!(outcome, Outcome::Proven { .. }),
+            holds,
+            "{law} over one token and SUM(amount) = {amount}: {outcome:#?}"
+        );
+    }
 }

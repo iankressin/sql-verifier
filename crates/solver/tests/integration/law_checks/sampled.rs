@@ -15,7 +15,7 @@ use crate::support::host::CatalogHost;
 
 const SAMPLES_PER_SITE: usize = 500;
 const SAMPLE_BOUND: usize = 3;
-const SHARDS: usize = 12;
+const SHARDS: usize = 24;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct SampledSite {
@@ -259,6 +259,66 @@ fn holds_agrees_with_duckdb_shard_10() {
 #[test]
 fn holds_agrees_with_duckdb_shard_11() {
     check_shard(11);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_12() {
+    check_shard(12);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_13() {
+    check_shard(13);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_14() {
+    check_shard(14);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_15() {
+    check_shard(15);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_16() {
+    check_shard(16);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_17() {
+    check_shard(17);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_18() {
+    check_shard(18);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_19() {
+    check_shard(19);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_20() {
+    check_shard(20);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_21() {
+    check_shard(21);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_22() {
+    check_shard(22);
+}
+
+#[test]
+fn holds_agrees_with_duckdb_shard_23() {
+    check_shard(23);
 }
 
 #[test]

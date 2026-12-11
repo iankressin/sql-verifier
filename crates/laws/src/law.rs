@@ -58,6 +58,16 @@ pub enum LawError {
         output: ColumnName,
         output_type: SqlType,
     },
+    #[error("`{law}`: `{column}` is {actual}, which has no ordering")]
+    NotOrderable { law: LawName, column: ColumnName, actual: SqlType },
+    #[error("`{law}`: range bound `{start}` is {start_type}, but `{end}` is {end_type}")]
+    BoundTypeMismatch {
+        law: LawName,
+        start: ColumnName,
+        start_type: SqlType,
+        end: ColumnName,
+        end_type: SqlType,
+    },
     #[error(transparent)]
     Ir(#[from] IrError),
     #[error(transparent)]
@@ -110,13 +120,6 @@ mod tests {
             "`preserves_count`: `label` is TEXT, but a total needs INT or NUMERIC"
         );
 
-        let not_numeric = LawError::NotNumeric {
-            law: LawName::new("finite"),
-            column: ColumnName::new("qty"),
-            actual: SqlType::Int,
-        };
-        assert_eq!(not_numeric.to_string(), "`finite`: `qty` is INT, but the law needs NUMERIC");
-
         let in_axiom =
             LawError::FilteredRefused { law: law.clone(), reason: FilterRefusal::InAxiom };
         assert_eq!(
@@ -144,5 +147,38 @@ mod tests {
             mismatch.to_string(),
             "`preserves_count`: key `block_hash` is TEXT, but `number` is INT"
         );
+
+        let no_overlap = LawName::new("no_overlap");
+        let not_orderable = LawError::NotOrderable {
+            law: no_overlap.clone(),
+            column: ColumnName::new("token"),
+            actual: SqlType::Text,
+        };
+        assert_eq!(
+            not_orderable.to_string(),
+            "`no_overlap`: `token` is TEXT, which has no ordering"
+        );
+
+        let bounds = LawError::BoundTypeMismatch {
+            law: no_overlap,
+            start: ColumnName::new("open_date"),
+            start_type: SqlType::Date,
+            end: ColumnName::new("close_time"),
+            end_type: SqlType::Timestamp,
+        };
+        assert_eq!(
+            bounds.to_string(),
+            "`no_overlap`: range bound `open_date` is DATE, but `close_time` is TIMESTAMP"
+        );
+    }
+
+    #[test]
+    fn not_numeric_names_the_column_and_its_type() {
+        let not_numeric = LawError::NotNumeric {
+            law: LawName::new("finite"),
+            column: ColumnName::new("qty"),
+            actual: SqlType::Int,
+        };
+        assert_eq!(not_numeric.to_string(), "`finite`: `qty` is INT, but the law needs NUMERIC");
     }
 }
