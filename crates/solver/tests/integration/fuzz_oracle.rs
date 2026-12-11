@@ -8,7 +8,7 @@ use sqlws_ir::{
     BinaryOp, CellValue, ClaimResult, Counterexample, JoinKind, LawName, Outcome, OutputSchema,
     RelationalExpression, SchemaName, SqlType, TableInstance, TableName, Timestamp, validate_plan,
 };
-use sqlws_laws::{Call, Value, as_axiom};
+use sqlws_laws::{Call, Param, Value, as_axiom, params};
 
 use crate::fuzz::r#gen::{
     FuzzCase, axiom_candidates, join_aggregate_case_strategy, join_case_strategy, law_candidates,
@@ -332,16 +332,36 @@ fn drawn_kinds(case: &FuzzCase) -> Vec<String> {
 }
 
 fn law_kind(call: &Call) -> String {
-    let options =
-        call.fields().filter(|(_, value)| sets_option(value)).map(|(field, _)| format!(" {field}"));
+    let law_params = params(call.law()).expect("a fuzzed law has params");
+    let option_fields: BTreeSet<&str> =
+        law_params.options.iter().filter_map(option_field).collect();
+    let options = call
+        .fields()
+        .filter(|(field, value)| option_fields.contains(field) && sets_option(value))
+        .map(|(field, _)| format!(" {field}"));
     std::iter::once(call.law().to_string()).chain(options).collect()
+}
+
+const fn option_field(param: &Param) -> Option<&'static str> {
+    match *param {
+        Param::Column(field)
+        | Param::Columns(field)
+        | Param::Flag(field)
+        | Param::KeyMap(field) => Some(field),
+        Param::Table { .. }
+        | Param::TableColumn { .. }
+        | Param::Arrow(..)
+        | Param::OptionalArrow(..) => None,
+    }
 }
 
 fn sets_option(value: &Value) -> bool {
     match value {
         Value::Flag(set) => *set,
         Value::Pairs(pairs) => !pairs.is_empty(),
-        Value::Table(_) | Value::Schema(_) | Value::Column(_) | Value::Columns(_) => false,
+        Value::Column(_) => true,
+        Value::Columns(columns) => !columns.is_empty(),
+        Value::Table(_) | Value::Schema(_) => false,
     }
 }
 
@@ -367,11 +387,14 @@ fn fuzz_draws_every_kind() {
         "law preserves_sum by",
         "law preserves_count by",
         "law preserves_count by filtered",
+        "law no_overlap",
+        "law no_overlap by",
         "axiom unique",
         "axiom not_null",
         "axiom preserves_sum",
         "axiom preserves_count",
         "axiom foreign_key",
+        "axiom no_overlap",
     ];
     for kind in expected {
         assert!(drawn.contains(kind), "the fuzzer never draws {kind}: {drawn:#?}");

@@ -128,6 +128,19 @@ impl<'a> Args<'a> {
         Ok(columns.clone())
     }
 
+    pub(crate) fn optional_columns(
+        &mut self,
+        field: &'static str,
+    ) -> Result<Vec<ColumnName>, LawError> {
+        let Some(value) = self.optional(field) else {
+            return Ok(Vec::new());
+        };
+        let Value::Columns(columns) = value else {
+            return Err(self.wrong_kind(field, "a column list"));
+        };
+        Ok(columns.clone())
+    }
+
     pub(crate) fn flag(&mut self, field: &'static str) -> Result<bool, LawError> {
         let Some(value) = self.optional(field) else {
             return Ok(false);
@@ -238,6 +251,27 @@ mod tests {
         assert_eq!(
             Args::new(&flag).optional_column("output_column"),
             Err(LawError::WrongKind { law, field: "output_column", expected: "a column" })
+        );
+    }
+
+    #[test]
+    fn optional_columns_reads_columns_or_empty() {
+        let law = LawName::new("law");
+        let absent = Call::new(law.clone());
+        assert_eq!(Args::new(&absent).optional_columns("by"), Ok(Vec::new()));
+
+        let columns = Call::new(law.clone()).with("by", Value::columns(&["a", "b"]));
+        let mut args = Args::new(&columns);
+        assert_eq!(
+            args.optional_columns("by"),
+            Ok(vec![ColumnName::new("a"), ColumnName::new("b")])
+        );
+        assert_eq!(args.first_unread(), None);
+
+        let flag = Call::new(law.clone()).with("by", Value::Flag(true));
+        assert_eq!(
+            Args::new(&flag).optional_columns("by"),
+            Err(LawError::WrongKind { law, field: "by", expected: "a column list" })
         );
     }
 

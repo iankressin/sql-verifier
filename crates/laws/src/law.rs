@@ -49,6 +49,16 @@ pub enum LawError {
         output: ColumnName,
         output_type: SqlType,
     },
+    #[error("`{law}`: `{column}` is {actual}, which has no ordering")]
+    NotOrderable { law: LawName, column: ColumnName, actual: SqlType },
+    #[error("`{law}`: range bound `{start}` is {start_type}, but `{end}` is {end_type}")]
+    BoundTypeMismatch {
+        law: LawName,
+        start: ColumnName,
+        start_type: SqlType,
+        end: ColumnName,
+        end_type: SqlType,
+    },
     #[error(transparent)]
     Ir(#[from] IrError),
     #[error(transparent)]
@@ -127,6 +137,29 @@ mod tests {
         assert_eq!(
             mismatch.to_string(),
             "`preserves_count`: key `block_hash` is TEXT, but `number` is INT"
+        );
+
+        let no_overlap = LawName::new("no_overlap");
+        let not_orderable = LawError::NotOrderable {
+            law: no_overlap.clone(),
+            column: ColumnName::new("token"),
+            actual: SqlType::Text,
+        };
+        assert_eq!(
+            not_orderable.to_string(),
+            "`no_overlap`: `token` is TEXT, which has no ordering"
+        );
+
+        let bounds = LawError::BoundTypeMismatch {
+            law: no_overlap,
+            start: ColumnName::new("open_date"),
+            start_type: SqlType::Date,
+            end: ColumnName::new("close_time"),
+            end_type: SqlType::Timestamp,
+        };
+        assert_eq!(
+            bounds.to_string(),
+            "`no_overlap`: range bound `open_date` is DATE, but `close_time` is TIMESTAMP"
         );
     }
 }

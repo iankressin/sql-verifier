@@ -411,7 +411,7 @@ mod tests {
     use sqlws_ir::{ColumnName, LawName};
     use sqlws_laws::{Call, Param, Params, SubjectFields, Value, names, params};
 
-    use super::{GrammarError, parse_args};
+    use super::{GrammarError, Token, parse_args};
 
     const SPREAD: Params = Params {
         positional: &[Param::Column("a"), Param::Columns("rest")],
@@ -421,6 +421,12 @@ mod tests {
 
     const KEYED: Params =
         Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
+
+    const INTERVAL: Params = Params {
+        positional: &[Param::Column("start"), Param::Column("end")],
+        options: &[Param::Columns("by")],
+        subject: SubjectFields::TABLE,
+    };
 
     const TABLED: Params = Params {
         positional: &[Param::Table { table: "t", schema: "s" }],
@@ -468,6 +474,27 @@ mod tests {
 
         let absent = parse_args(&law(), &KEYED, "()").unwrap();
         assert_eq!(absent, Call::new(law()));
+    }
+
+    #[test]
+    fn columns_option_reads_one_or_many() {
+        let bounds =
+            Call::new(law()).with("start", Value::column("a")).with("end", Value::column("b"));
+
+        let absent = parse_args(&law(), &INTERVAL, "(a, b)").unwrap();
+        assert_eq!(absent, bounds);
+
+        let one = parse_args(&law(), &INTERVAL, "(a, b, by = token)").unwrap();
+        assert_eq!(one, bounds.clone().with("by", Value::columns(&["token"])));
+
+        let many = parse_args(&law(), &INTERVAL, "(a, b, by = (\"Token\", interval))").unwrap();
+        assert_eq!(many, bounds.with("by", Value::columns(&["Token", "interval"])));
+
+        let err = parse_args(&law(), &INTERVAL, "(a, b, by = ())").unwrap_err();
+        assert_eq!(err, GrammarError::ExpectedIdentifier);
+
+        let err = parse_args(&law(), &INTERVAL, "(a, b, by = (x -> y))").unwrap_err();
+        assert_eq!(err, GrammarError::Expected(Token::Close));
     }
 
     #[test]

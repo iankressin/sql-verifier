@@ -113,6 +113,27 @@ pub(crate) fn same_keys(
     Ok(all(parts))
 }
 
+pub(crate) fn bind_columns(
+    subject: &Relation<'_>,
+    columns: Vec<ColumnName>,
+) -> Result<Vec<ColumnName>, IrError> {
+    reject_duplicates(columns.iter())?;
+    for column in &columns {
+        subject.column_type(column)?;
+    }
+    Ok(columns)
+}
+
+// SQL GROUP BY puts every NULL key in one group, so two NULL keys are the same key here.
+pub(crate) fn same_columns(
+    left: &Relation<'_>,
+    right: &Relation<'_>,
+    columns: &[ColumnName],
+) -> Result<TwoValued, IrError> {
+    let pairs: Vec<_> = columns.iter().map(|column| (column.clone(), column.clone())).collect();
+    same_keys(left, right, &pairs)
+}
+
 // SQL promotes INT to NUMERIC when comparing them, so the INT key 2 and the NUMERIC key 2.0 fall in
 // one group.
 pub(crate) fn key_cell(cell: &CellValue) -> KeyCell {
@@ -165,7 +186,7 @@ pub(crate) fn candidate_keys(
     (1..=chosen.len()).map(|length| chosen.iter().take(length).cloned().collect()).collect()
 }
 
-fn unique_columns(relation: &Relation<'_>) -> Vec<(ColumnName, SqlType)> {
+pub(crate) fn unique_columns(relation: &Relation<'_>) -> Vec<(ColumnName, SqlType)> {
     let columns = &relation.columns().columns;
     let mut uses: BTreeMap<&ColumnName, usize> = BTreeMap::new();
     for column in columns {
@@ -185,7 +206,7 @@ mod tests {
         RelationName, RelationalExpression, Row, SqlType, TableInstance, TableName,
     };
 
-    use super::{By, KeyCell, candidate_keys, key_cell, row_keys};
+    use super::{By, KeyCell, bind_columns, candidate_keys, key_cell, row_keys, same_columns};
     use crate::law::LawError;
     use crate::relation::Relation;
     use crate::shared::logic::always;
@@ -397,5 +418,45 @@ mod tests {
             [pairs(&[("amount", "amount")]), pairs(&[("amount", "amount"), ("id", "parent_id")])]
         );
         assert!(candidate_keys(&scan(&catalog, "flags"), &parent).is_empty());
+    }
+
+    #[test]
+    fn bind_columns_and_same_columns_validate_single_table_keys() {
+        let catalog = public_catalog(&[(
+            "t",
+            &[("a", SqlType::Int), ("b", SqlType::Text), ("blob", SqlType::Opaque)],
+        )]);
+        let t = scan(&catalog, "t");
+        let columns = |names: &[&str]| names.iter().map(|column| name(column)).collect::<Vec<_>>();
+
+        assert_eq!(bind_columns(&t, Vec::new()), Ok(Vec::new()));
+        assert_eq!(
+            bind_columns(&t, columns(&["b", "blob", "a"])),
+            Ok(columns(&["b", "blob", "a"]))
+        );
+        assert_eq!(
+            bind_columns(&t, columns(&["a", "b", "a"])),
+            Err(IrError::DuplicateColumnName(name("a")))
+        );
+        assert_eq!(
+            bind_columns(&t, columns(&["a", "zz"])),
+            Err(IrError::UnknownColumn(ColumnRef::qualified(
+                TableName::public("t").qualifier(),
+                name("zz")
+            )))
+        );
+
+        let side = |alias: &str| t.clone().rename(&RelationName::new(alias)).unwrap();
+        let (left, right) = (side("l"), side("r"));
+        assert_eq!(same_columns(&left, &right, &[]).unwrap().into_expression().to_string(), "TRUE");
+        let on = same_columns(&left, &right, &columns(&["a", "b"])).unwrap();
+        assert_eq!(
+            on.clone().into_expression().to_string(),
+            "((((l.a IS NOT NULL) AND (r.a IS NOT NULL)) AND (l.a = r.a)) \
+             OR ((l.a IS NULL) AND (r.a IS NULL))) \
+             AND ((((l.b IS NOT NULL) AND (r.b IS NOT NULL)) AND (l.b = r.b)) \
+             OR ((l.b IS NULL) AND (r.b IS NULL)))"
+        );
+        assert!(left.join(JoinKind::Inner, right, on).is_ok());
     }
 }

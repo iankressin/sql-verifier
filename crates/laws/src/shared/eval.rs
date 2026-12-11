@@ -132,6 +132,11 @@ fn equals(left: &CellValue, right: &CellValue) -> Result<Option<bool>, WorldErro
     Ok(Some(left == right))
 }
 
+// SQL `<` evaluates to UNKNOWN (NULL) when either bound is NULL, so a NULL bound is never `<`.
+pub(crate) fn strictly_less(left: &CellValue, right: &CellValue) -> Result<bool, WorldError> {
+    Ok(order(left, right)? == Some(Ordering::Less))
+}
+
 // SQL <, <=, > and >= are NULL when an operand is NULL.
 fn order(left: &CellValue, right: &CellValue) -> Result<Option<Ordering>, WorldError> {
     if left.is_null() || right.is_null() {
@@ -294,7 +299,7 @@ mod tests {
         ScalarExpression, TableName, Timestamp, UnaryOp,
     };
 
-    use super::passes;
+    use super::{passes, strictly_less};
     use crate::shared::world::WorldError;
 
     fn column(name: &str) -> ScalarExpression {
@@ -551,6 +556,43 @@ mod tests {
         assert_eq!(
             passes_on(&condition, &[("b", CellValue::Int(2)), ("a", CellValue::Int(1))]),
             Ok(true)
+        );
+    }
+
+    #[test]
+    fn strictly_less_handles_nulls_and_all_orderable_types() {
+        let cell = |text: &str| CellValue::Numeric(numeric(text));
+        let day =
+            |day: u8| CellValue::Date(Date::from_civil(CivilDate::new(2026, 11, day)).unwrap());
+        let (at, later) = (Timestamp::from_micros(0).unwrap(), Timestamp::from_micros(1).unwrap());
+        let (null, two) = (CellValue::Null, CellValue::Int(2));
+        let cases = [
+            (null.clone(), two.clone(), false),
+            (two.clone(), null.clone(), false),
+            (null.clone(), null.clone(), false),
+            (two.clone(), two.clone(), false),
+            (CellValue::Int(3), two.clone(), false),
+            (CellValue::Int(1), two.clone(), true),
+            (two.clone(), cell("2.5"), true),
+            (two.clone(), cell("2.0"), false),
+            (cell("1.5"), two, true),
+            (CellValue::Int(10), cell("NaN"), true),
+            (cell("NaN"), cell("NaN"), false),
+            (cell("-Infinity"), cell("Infinity"), true),
+            (day(1), day(5), true),
+            (day(5), day(5), false),
+            (CellValue::Timestamp(at), CellValue::Timestamp(later), true),
+            (CellValue::Timestamp(later), CellValue::Timestamp(at), false),
+            (CellValue::TimestampTz(Timestamp::NEG_INFINITY), CellValue::TimestampTz(at), true),
+            (null, CellValue::Text("a".to_owned()), false),
+        ];
+        for (left, right, expected) in cases {
+            assert_eq!(strictly_less(&left, &right), Ok(expected), "{left:?} < {right:?}");
+        }
+        let (a, b) = (CellValue::Text("a".to_owned()), CellValue::Text("b".to_owned()));
+        assert_eq!(
+            strictly_less(&a, &b),
+            Err(WorldError::NotComparable { left: a.clone(), right: b.clone() })
         );
     }
 }
