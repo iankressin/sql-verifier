@@ -215,7 +215,7 @@ mod tests {
     use sqlws_ir::{ColumnName, LawName};
     use sqlws_laws::{Call, Form, Param, Params, SubjectFields, Value, forms, names, params};
 
-    use super::{axiom_call, axiom_fields, read_call};
+    use super::{axiom_call, axiom_fields, one_of, read_call};
 
     const KEYED: Params =
         Params { positional: &[], options: &[Param::KeyMap("by")], subject: SubjectFields::TABLE };
@@ -235,6 +235,14 @@ mod tests {
 
     fn pairs(names: &[(&str, &str)]) -> Value {
         Value::Pairs(names.iter().map(|&(a, b)| (ColumnName::new(a), ColumnName::new(b))).collect())
+    }
+
+    #[test]
+    fn one_of_words_the_list_by_its_length() {
+        assert_eq!(one_of(&[] as &[&str], "fields"), "there are no fields");
+        assert_eq!(one_of(&["a"], "fields"), "expected `a`");
+        assert_eq!(one_of(&["a", "b"], "fields"), "expected `a` or `b`");
+        assert_eq!(one_of(&["a", "b", "c"], "fields"), "expected one of `a`, `b`, `c`");
     }
 
     #[test]
