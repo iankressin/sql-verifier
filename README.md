@@ -246,6 +246,7 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 | `-- @law not_null(column)` | Output column `column` is never `NULL`. |
 | `-- @law preserves_sum([input_schema.]input_table.input_column -> output_column[, by = (a -> b)])` | `COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one. |
 | `-- @law preserves_count([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` equals that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the count holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
+| `-- @law no_overlap(start, end[, by = (a, b)])` | No two output rows share overlapping half-open `[start, end)` ranges. With `by = (k1, k2)` (or `by = key`), ranges are checked within each key group, and `NULL` keys form one group (`IS NOT DISTINCT FROM`). An empty range `[x, x)`, an inverted range (`start > end`), and a range with a `NULL` bound overlap nothing. `start` and `end` must have compatible orderable types (`int`/`numeric`, `date`, `timestamp`, or `timestamptz`). |
 <!-- laws:end -->
 
 `-- @bound N` overrides `max_bound` from `schema.toml` for this file (`N >= 1`).
@@ -261,6 +262,7 @@ Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (
 | `foreign_key` | `child_table`, `child_column`, `parent_table`, `parent_column` | `child_schema`, `parent_schema` (both default `"public"`). Non-null child values must match a non-null parent value of the same type. `NULL` child values satisfy the key; parent uniqueness is not implied. |
 | `preserves_sum` | `input_table`, `input_column`, `output_table`, `output_column` | `input_schema`, `output_schema` (both default `"public"`), `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["customer_id", "cust"]]`). `COALESCE(SUM(output_column), 0)` over `output_table` equals `COALESCE(SUM(input_column), 0)` over `input_table`, whole-table or per `by` key group. |
 | `preserves_count` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["block_hash", "hash"]]`). `output_table` has as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` equals that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
+| `no_overlap` | `table`, `start`, `end` | `schema` (default `"public"`), `by` (array of column names, e.g. `by = ["token", "interval"]`). No two rows in the same `by` key group (`NULL` keys form one group) have overlapping half-open `[start, end)` ranges. Empty `[x, x)`, inverted (`start > end`), and `NULL`-bounded ranges overlap nothing. |
 
 ### Supported SQL Subset
 
@@ -504,7 +506,8 @@ whose rows are violations. `not_null(col)` filters to `col IS NULL`; `unique(col
 `cols` and keeps groups with `COUNT(*) > 1`; `foreign_key` keeps child keys with no parent row;
 `preserves_sum` and `preserves_count` keep the one row whose two totals differ; with `by`, they use
 two grouped `LEFT JOIN` probes instead, one for keys on the input side and one for keys only on the
-output side. The solver encodes an axiom's probes
+output side. `no_overlap` uses one grouped probe for duplicate non-empty ranges and one self-join
+probe for distinct overlapping ranges. The solver encodes an axiom's probes
 over the base table slots and asserts that none of their rows is present. It encodes a law's
 probes over the query and asserts that some row is present. A model is a counterexample, and the
 first present probe row is its witness.

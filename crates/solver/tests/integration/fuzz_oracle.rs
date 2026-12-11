@@ -387,11 +387,14 @@ fn fuzz_draws_every_kind() {
         "law preserves_sum by",
         "law preserves_count by",
         "law preserves_count by filtered",
+        "law no_overlap",
+        "law no_overlap by",
         "axiom unique",
         "axiom not_null",
         "axiom preserves_sum",
         "axiom preserves_count",
         "axiom foreign_key",
+        "axiom no_overlap",
     ];
     for kind in expected {
         assert!(drawn.contains(kind), "the fuzzer never draws {kind}: {drawn:#?}");
