@@ -11,8 +11,8 @@ use sqlws_solver::{SolverError, verify};
 
 use crate::law_checks::pin::pin_dataset;
 use crate::support::dsl::{
-    agg_item, bin, bound, catalog, int_lit, not_null_col, null_col, numeric_cell, numeric_col,
-    proj_item, row, scan, table_rows, table_schema, ucol, unary, uref,
+    agg_item, bin, bound, catalog, inputs, int_lit, not_null_col, null_col, numeric_cell,
+    numeric_col, proj_item, row, scan, table_rows, table_schema, ucol, unary, uref,
 };
 use crate::support::host::CatalogHost;
 
@@ -327,5 +327,55 @@ fn no_overlap_follows_postgres_numeric_nan_and_infinity_order() {
     ];
     for (rows, expected) in cases {
         assert_no_overlap_agrees(SqlType::TimestampTz, rows, expected);
+    }
+}
+
+fn tokens_and_totals() -> Catalog {
+    catalog(vec![
+        table_schema("tokens", vec![not_null_col("id", SqlType::Int)]),
+        table_schema("totals", vec![numeric_col("amount", true)]),
+    ])
+}
+
+fn amount_bound_claim(catalog: &Catalog, law: &str) -> Claim {
+    let subject = Relation::from_table(catalog, &TableName::public("totals"))
+        .expect("totals is in the catalog");
+    let host = CatalogHost { catalog };
+    let site = Site { subject: &subject, host: &host, form: Form::Law };
+    let call = Call::new(LawName::new(law))
+        .with("input_table", Value::table("tokens"))
+        .with("output_column", Value::column("amount"));
+    let claims = bind(&call, &site).unwrap_or_else(|err| panic!("{law} must bind: {err:?}"));
+    let [claim] = <[Claim; 1]>::try_from(claims).expect("one claim");
+    claim
+}
+
+fn one_token_and_amount(law: &str, amount: &str) -> Outcome {
+    let catalog = tokens_and_totals();
+    let dataset = inputs([
+        ("tokens", table_rows(&["id"], vec![row([CellValue::Int(1)])])),
+        ("totals", table_rows(&["amount"], vec![row([numeric_cell(amount)])])),
+    ]);
+    let axioms = pin_dataset(&catalog, &dataset);
+    let claim = amount_bound_claim(&catalog, law);
+    outcome(&scan("totals", None), &catalog, &axioms, &claim, 1)
+}
+
+#[test]
+fn at_most_once_and_at_least_once_follow_postgres_numeric_special_values() {
+    let cases = [
+        ("at_most_once", "-Infinity", true),
+        ("at_least_once", "-Infinity", false),
+        ("at_least_once", "Infinity", true),
+        ("at_most_once", "Infinity", false),
+        ("at_most_once", "NaN", false),
+    ];
+    for (law, amount, holds) in cases {
+        let outcome = one_token_and_amount(law, amount);
+        assert_eq!(
+            matches!(outcome, Outcome::Proven { .. }),
+            holds,
+            "{law} over one token and SUM(amount) = {amount}: {outcome:#?}"
+        );
     }
 }
