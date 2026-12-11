@@ -17,7 +17,7 @@ Add `--workspace --profile ci` to any other `cargo nextest run`, and pick tests 
 ## Limits
 
 - The human-owned files are those in section 1 of `AGENTS.md` and every path in `CODEOWNERS`. Edit one only as the plan's guarded-files section says.
-- Never touch `.github/`, `.claude/`, `.cursor/` or `factory/`.
+- Never touch `.github/` or `.claude/`.
 - Never run `cargo insta accept` or `cargo insta review`, or set `INSTA_UPDATE` to anything but `no`. Never edit a `.snap` file by hand or commit a `.snap.new` file.
 - Never delete a file under `proptest-regressions/` or remove a seed from one.
 - Never raise a timeout or change a nextest profile. A Z3 test that times out when run alone is an encoding bug.
