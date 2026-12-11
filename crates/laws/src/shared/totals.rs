@@ -9,7 +9,9 @@ use sqlws_ir::{
 use crate::host::{HostError, TableRef};
 use crate::law::LawError;
 use crate::relation::Relation;
-use crate::shared::logic::{TwoValued, all, always, any, int, is_not_null, is_null, is_true, neq};
+use crate::shared::logic::{
+    TwoValued, all, always, any, gt, int, is_not_null, is_null, is_true, lt, neq,
+};
 use crate::shared::options::by::{By, KeyCell, row_keys};
 use crate::shared::options::filtered::Filtered;
 use crate::shared::world::{Total, World, WorldError, count, sum, summands};
@@ -38,6 +40,19 @@ impl Measure {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum Compare {
     Equal,
+    OutputAtMost,
+    OutputAtLeast,
+}
+
+impl Compare {
+    fn holds(self, input: Total, output: Total) -> Result<bool, WorldError> {
+        let ordering = output.compare(input)?;
+        Ok(match self {
+            Self::Equal => ordering == Ordering::Equal,
+            Self::OutputAtMost => ordering != Ordering::Greater,
+            Self::OutputAtLeast => ordering != Ordering::Less,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -106,7 +121,7 @@ impl Totals {
         }
         let input = measured(&input_rows, &self.input.measure)?;
         let output = measured(world.subject(), &self.output_measure)?;
-        Ok(input.compare(output)? == Ordering::Equal)
+        self.compare.holds(input, output)
     }
 
     fn keyed_probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError> {
@@ -180,7 +195,7 @@ impl Totals {
         for key in keys {
             let input_total = input.get(key).copied().unwrap_or(Total::ZERO);
             let output_total = output.get(key).copied().unwrap_or(Total::ZERO);
-            if input_total.compare(output_total)? != Ordering::Equal {
+            if !self.compare.holds(input_total, output_total)? {
                 return Ok(false);
             }
         }
@@ -315,13 +330,22 @@ fn measure_text(measure: &Measure, table: Option<&TableName>) -> String {
 
 // SQL SUM over zero non-NULL rows returns NULL, and the law reads a NULL total as 0.
 fn breaks(compare: Compare, i: ScalarExpression, o: ScalarExpression) -> TwoValued {
-    match compare {
-        Compare::Equal => any([
-            all([is_null(i.clone()), is_true(neq(o.clone(), int(0)))]),
-            all([is_null(o.clone()), is_true(neq(i.clone(), int(0)))]),
-            all([is_not_null(i.clone()), is_not_null(o.clone()), is_true(neq(i, o))]),
-        ]),
-    }
+    let (null_input, null_output, both_present) = match compare {
+        Compare::Equal => {
+            (neq(o.clone(), int(0)), neq(i.clone(), int(0)), neq(i.clone(), o.clone()))
+        }
+        Compare::OutputAtMost => {
+            (gt(o.clone(), int(0)), lt(i.clone(), int(0)), gt(o.clone(), i.clone()))
+        }
+        Compare::OutputAtLeast => {
+            (lt(o.clone(), int(0)), gt(i.clone(), int(0)), lt(o.clone(), i.clone()))
+        }
+    };
+    any([
+        all([is_null(i.clone()), is_true(null_input)]),
+        all([is_null(o.clone()), is_true(null_output)]),
+        all([is_not_null(i), is_not_null(o), is_true(both_present)]),
+    ])
 }
 
 // SQL SUM over zero non-NULL rows returns NULL, so a NULL output total stands for 0 when the input
@@ -329,6 +353,8 @@ fn breaks(compare: Compare, i: ScalarExpression, o: ScalarExpression) -> TwoValu
 fn breaks_zero(compare: Compare, o: ScalarExpression) -> TwoValued {
     match compare {
         Compare::Equal => is_true(neq(o, int(0))),
+        Compare::OutputAtMost => is_true(gt(o, int(0))),
+        Compare::OutputAtLeast => is_true(lt(o, int(0))),
     }
 }
 
@@ -346,7 +372,7 @@ mod tests {
     use crate::host::{Host, TableRef};
     use crate::params::Form;
     use crate::relation::Relation;
-    use crate::shared::logic::{all, int, is_null, is_true, neq};
+    use crate::shared::logic::{all, gt, int, is_null, is_true, lt, neq};
     use crate::shared::options::by::By;
     use crate::shared::options::filtered::Filtered;
     use crate::shared::world::World;
@@ -822,5 +848,142 @@ mod tests {
         assert!(!keyed_holds(&totals, input_rows(), &output(&["s0", "s1"])));
         assert!(!keyed_holds(&totals, input_rows(), &output(&["s0", "s0"])));
         assert!(keyed_holds(&totals, instance(&["block_hash", "a"], &[]), &output(&[])));
+    }
+
+    fn ungrouped(site: &Site<'_>, output: Measure, compare: Compare) -> Totals {
+        let input = InputSide { table: t(), filter: Filtered::default(), measure: Measure::Rows };
+        Totals::bind(site, input, output, By::default(), compare).unwrap()
+    }
+
+    fn sums_a() -> Message {
+        Message(measure_pieces("SUM(a) = ", ", COUNT(*) FROM public.t = ").to_vec())
+    }
+
+    #[test]
+    fn output_at_most_ungrouped_and_summed() {
+        let catalog = catalog();
+        let host = PublicHost { catalog: &catalog };
+        let subject = Relation::from_table(&catalog, &TableName::public("u")).unwrap();
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let rows = ungrouped(&site, Measure::Rows, Compare::OutputAtMost);
+        let summed = ungrouped(&site, Measure::Sum(name("a")), Compare::OutputAtMost);
+
+        assert_eq!(only_probe(&rows, &site, &catalog).says, counts(", COUNT(*) FROM public.t = "));
+        assert_eq!(only_probe(&summed, &site, &catalog).says, sums_a());
+        assert!(holds(&rows, &[], &[]));
+        assert!(holds(&rows, &[Some(1), Some(1)], &[Some(7)]));
+        assert!(holds(&rows, &[Some(1), Some(1)], &[]));
+        assert!(holds(&rows, &[Some(1), Some(1)], &[None, Some(7)]));
+        assert!(!holds(&rows, &[Some(1)], &[Some(7), Some(7)]));
+        assert!(!holds(&rows, &[], &[None]));
+        assert!(holds(&summed, &[], &[None]));
+        assert!(holds(&summed, &[Some(1)], &[Some(-3)]));
+        assert!(holds(&summed, &[], &[Some(-2)]));
+        assert!(!holds(&summed, &[Some(1)], &[Some(2)]));
+    }
+
+    #[test]
+    fn output_at_least_ungrouped_and_summed() {
+        let catalog = catalog();
+        let host = PublicHost { catalog: &catalog };
+        let subject = Relation::from_table(&catalog, &TableName::public("u")).unwrap();
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let rows = ungrouped(&site, Measure::Rows, Compare::OutputAtLeast);
+        let summed = ungrouped(&site, Measure::Sum(name("a")), Compare::OutputAtLeast);
+
+        assert_eq!(only_probe(&rows, &site, &catalog).says, counts(", COUNT(*) FROM public.t = "));
+        assert_eq!(only_probe(&summed, &site, &catalog).says, sums_a());
+        assert!(holds(&rows, &[], &[]));
+        assert!(holds(&rows, &[Some(1)], &[Some(7), Some(7)]));
+        assert!(holds(&rows, &[], &[None]));
+        assert!(!holds(&rows, &[Some(1), Some(1)], &[Some(7)]));
+        assert!(!holds(&rows, &[Some(1)], &[]));
+        assert!(holds(&summed, &[], &[None]));
+        assert!(!holds(&summed, &[Some(1)], &[None]));
+        assert!(!holds(&summed, &[], &[Some(-1)]));
+        assert!(holds(&summed, &[Some(1)], &[Some(3), None]));
+    }
+
+    fn hash_totals(site: &Site<'_>, compare: Compare) -> Totals {
+        let input_rows = site.host.relation(&t()).unwrap();
+        let pairs = vec![(name("block_hash"), name("hash"))];
+        let by = By::bind(&LawName::new("at_most_once"), &input_rows, site.subject, pairs).unwrap();
+        let input = InputSide { table: t(), filter: Filtered::default(), measure: Measure::Rows };
+        Totals::bind(site, input, Measure::Sum(name("tx_count")), by, compare).unwrap()
+    }
+
+    fn extra_key_predicate(
+        totals: &Totals,
+        site: &Site<'_>,
+        catalog: &Catalog,
+    ) -> ScalarExpression {
+        let probes = two_probes(totals, site, catalog);
+        let (predicate, _, _) = joined(&probes[1]);
+        predicate.clone()
+    }
+
+    #[test]
+    fn keyed_output_at_most_allows_dropped_keys_and_rejects_excess_or_positive_extra_key() {
+        let catalog = keyed_catalog();
+        let host = PublicHost { catalog: &catalog };
+        let subject = scan_subject(&catalog, "blocks");
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let totals = hash_totals(&site, Compare::OutputAtMost);
+        let positive_extra_key = all([
+            is_null(qualified("input", "hit")),
+            is_true(gt(qualified("output", "total"), int(0))),
+        ]);
+        let (s0, s1, null) = (text("s0"), text("s1"), CellValue::Null);
+        let extra = |total: CellValue| blocks(&[[s1.clone(), total]]);
+
+        assert_eq!(
+            extra_key_predicate(&totals, &site, &catalog),
+            positive_extra_key.into_expression()
+        );
+        assert!(keyed_holds(&totals, hashes(&[s0.clone(), s0.clone()]), &blocks(&[])));
+        assert!(keyed_holds(
+            &totals,
+            hashes(&[s0.clone(), s0.clone()]),
+            &blocks(&[[s0, CellValue::Int(1)]])
+        ));
+        assert!(keyed_holds(&totals, hashes(&[]), &extra(CellValue::Int(0))));
+        assert!(keyed_holds(&totals, hashes(&[]), &extra(null.clone())));
+        assert!(keyed_holds(&totals, hashes(&[]), &extra(CellValue::Int(-2))));
+        assert!(!keyed_holds(&totals, hashes(&[]), &extra(CellValue::Int(1))));
+        assert!(keyed_holds(&totals, hashes(std::slice::from_ref(&null)), &blocks(&[])));
+        assert!(!keyed_holds(&totals, hashes(&[]), &blocks(&[[null, CellValue::Int(1)]])));
+    }
+
+    #[test]
+    fn keyed_output_at_least_allows_extra_keys_and_catches_dropped_or_negative_extra_key() {
+        let catalog = keyed_catalog();
+        let host = PublicHost { catalog: &catalog };
+        let subject = scan_subject(&catalog, "blocks");
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let totals = hash_totals(&site, Compare::OutputAtLeast);
+        let negative_extra_key = all([
+            is_null(qualified("input", "hit")),
+            is_true(lt(qualified("output", "total"), int(0))),
+        ]);
+        let (s0, s1, null) = (text("s0"), text("s1"), CellValue::Null);
+
+        assert_eq!(
+            extra_key_predicate(&totals, &site, &catalog),
+            negative_extra_key.into_expression()
+        );
+        assert!(keyed_holds(
+            &totals,
+            hashes(std::slice::from_ref(&s0)),
+            &blocks(&[[s0.clone(), CellValue::Int(3)], [s1.clone(), CellValue::Int(1)]])
+        ));
+        assert!(!keyed_holds(&totals, hashes(std::slice::from_ref(&s0)), &blocks(&[])));
+        assert!(!keyed_holds(
+            &totals,
+            hashes(std::slice::from_ref(&s0)),
+            &blocks(&[[s0, null.clone()]])
+        ));
+        assert!(!keyed_holds(&totals, hashes(&[]), &blocks(&[[s1, CellValue::Int(-1)]])));
+        assert!(keyed_holds(&totals, hashes(&[]), &blocks(&[[null.clone(), CellValue::Int(1)]])));
+        assert!(!keyed_holds(&totals, hashes(&[null]), &blocks(&[])));
     }
 }

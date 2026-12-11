@@ -1076,7 +1076,7 @@ const AXIOM_MESSAGES: &[(&str, &str)] = &[
     ("kind = 1\ntable = \"users\"", "invalid type for `kind`: expected a string"),
     (
         "kind = \"uniq\"\ntable = \"users\"",
-        "unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`",
+        "unknown variant `uniq`, expected one of `unique`, `not_null`, `preserves_sum`, `preserves_count`, `foreign_key`, `at_most_once`, `at_least_once`",
     ),
     (
         "kind = \"preserves_sum\"\ntable = \"users\"",
@@ -1289,4 +1289,70 @@ fn filtered_axiom_is_refused() {
         }
     );
     assert_eq!(span, None);
+}
+
+fn bounded_axioms_toml(law: &str) -> String {
+    format!(
+        "{KEYED_TABLES_TOML}\n\
+         [[axioms]]\n\
+         kind = \"{law}\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         \n\
+         [[axioms]]\n\
+         kind = \"{law}\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         output_column = \"tx_count\"\n\
+         \n\
+         [[axioms]]\n\
+         kind = \"{law}\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         output_column = \"total\"\n\
+         by = [[\"block_hash\", \"hash\"]]\n"
+    )
+}
+
+fn filtered_bounded_axiom_toml(law: &str) -> String {
+    format!(
+        "{KEYED_TABLES_TOML}\n\
+         [[axioms]]\n\
+         kind = \"{law}\"\n\
+         input_table = \"transactions\"\n\
+         output_table = \"blocks\"\n\
+         filtered = true\n"
+    )
+}
+
+#[test]
+fn at_most_once_and_at_least_once_axioms_bind_and_refuse_filtered() {
+    for law in ["at_most_once", "at_least_once"] {
+        let spec = parse_schema_toml(&bounded_axioms_toml(law)).expect("bound axioms should bind");
+        let blocks = Some(TableName::public("blocks"));
+        let expected = [
+            format!("{law}(public.transactions)"),
+            format!("{law}(public.transactions -> public.blocks.tx_count)"),
+            format!("{law}(public.transactions -> public.blocks.total, by = (block_hash -> hash))"),
+        ];
+        let expected: Vec<(&str, Option<TableName>)> =
+            expected.iter().map(|text| (text.as_str(), blocks.clone())).collect();
+        assert_eq!(axiom_labels(&spec), expected);
+        assert!(spec.axioms().iter().all(|claim| claim.label.law == LawName::new(law)));
+
+        let err = parse_schema_toml(&filtered_bounded_axiom_toml(law))
+            .expect_err("filtered cannot be used in an axiom");
+        assert_eq!(
+            err.to_string(),
+            format!("`{law}`: `filtered = true` cannot be used in an axiom")
+        );
+        let FrontendError::Law { source, span } = err else {
+            panic!("expected Law, got {err:?}");
+        };
+        assert_eq!(
+            source,
+            LawError::FilteredRefused { law: LawName::new(law), reason: FilterRefusal::InAxiom }
+        );
+        assert_eq!(span, None);
+    }
 }

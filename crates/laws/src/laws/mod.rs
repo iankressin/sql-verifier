@@ -1,3 +1,5 @@
+mod at_least_once;
+mod at_most_once;
 mod foreign_key;
 mod not_null;
 mod preserves_count;
@@ -58,6 +60,8 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<preserves_sum::PreservesSum>(Forms::Both),
     LawDef::of::<preserves_count::PreservesCount>(Forms::Both),
     LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
+    LawDef::of::<at_most_once::AtMostOnce>(Forms::Both),
+    LawDef::of::<at_least_once::AtLeastOnce>(Forms::Both),
 ];
 
 pub(crate) fn bound<T>(
@@ -849,12 +853,22 @@ mod tests {
 
     #[test]
     fn names_list_the_laws_in_registry_order() {
-        let expected = ["unique", "not_null", "preserves_sum", "preserves_count", "foreign_key"]
-            .map(LawName::new);
+        let expected = [
+            "unique",
+            "not_null",
+            "preserves_sum",
+            "preserves_count",
+            "foreign_key",
+            "at_most_once",
+            "at_least_once",
+        ]
+        .map(LawName::new);
         assert_eq!(names(), expected);
         assert_eq!(forms(&LawName::new("preserves_sum")), Ok(Forms::Both));
         assert_eq!(forms(&LawName::new("preserves_count")), Ok(Forms::Both));
         assert_eq!(forms(&LawName::new("foreign_key")), Ok(Forms::Axiom));
+        assert_eq!(forms(&LawName::new("at_most_once")), Ok(Forms::Both));
+        assert_eq!(forms(&LawName::new("at_least_once")), Ok(Forms::Both));
     }
 
     fn counting() -> Call {
@@ -1114,6 +1128,83 @@ mod tests {
         }
         let refused = bind_at(&keyed_chain(), &blocks(), Form::Axiom, &filtered);
         assert!(matches!(refused, Err(LawError::FilteredRefused { .. })), "{refused:?}");
+    }
+
+    fn bounded(law: &str) -> Call {
+        Call::new(LawName::new(law)).with("input_table", Value::table("transactions"))
+    }
+
+    fn assert_bounded_labels(law: &str) {
+        let plain = bounded(law);
+        let summing = plain.clone().with("output_column", Value::column("tx_count"));
+        let keyed = summing.clone().with("by", Value::pairs(&[("block_hash", "hash")]));
+        let filtered = plain
+            .clone()
+            .with("by", Value::pairs(&[("token", "token")]))
+            .with("filtered", Value::Flag(true));
+        let law_cases = [
+            (&plain, format!("{law}(public.transactions)")),
+            (&summing, format!("{law}(public.transactions -> tx_count)")),
+            (&keyed, format!("{law}(public.transactions -> tx_count, by = (block_hash -> hash))")),
+            (&filtered, format!("{law}(public.transactions, by = token, filtered = true)")),
+        ];
+        for (call, expected) in law_cases {
+            let label = claim_at(&keyed_chain(), &blocks(), Form::Law, call).label;
+            assert_eq!((label.text, label.on), (expected, None));
+        }
+        let axiom_cases = [
+            (&plain, format!("{law}(public.transactions)")),
+            (
+                &keyed,
+                format!(
+                    "{law}(public.transactions -> public.blocks.tx_count, by = (block_hash -> hash))"
+                ),
+            ),
+        ];
+        for (call, expected) in axiom_cases {
+            let label = claim_at(&keyed_chain(), &blocks(), Form::Axiom, call).label;
+            assert_eq!(label.law, LawName::new(law));
+            assert_eq!((label.text, label.on), (expected, Some(blocks())));
+        }
+    }
+
+    fn assert_bounded_errors(law: &str) {
+        let name = LawName::new(law);
+        let text_output = bounded(law).with("output_column", Value::column("token"));
+        for form in [Form::Law, Form::Axiom] {
+            assert_eq!(
+                bind_at(&keyed_chain(), &blocks(), form, &text_output),
+                Err(LawError::NotSummable {
+                    law: name.clone(),
+                    column: ColumnName::new("token"),
+                    actual: SqlType::Text,
+                })
+            );
+        }
+        let filtered = bounded(law).with("filtered", Value::Flag(true));
+        assert_eq!(
+            bind_at(&keyed_chain(), &blocks(), Form::Axiom, &filtered),
+            Err(LawError::FilteredRefused { law: name.clone(), reason: FilterRefusal::InAxiom })
+        );
+        let mismatched = bounded(law).with("by", Value::pairs(&[("block_hash", "number")]));
+        assert_eq!(
+            bind_at(&keyed_chain(), &blocks(), Form::Law, &mismatched),
+            Err(LawError::KeyTypeMismatch {
+                law: name,
+                input: ColumnName::new("block_hash"),
+                input_type: SqlType::Text,
+                output: ColumnName::new("number"),
+                output_type: SqlType::Int,
+            })
+        );
+    }
+
+    #[test]
+    fn at_most_once_and_at_least_once_labels_and_errors() {
+        for law in ["at_most_once", "at_least_once"] {
+            assert_bounded_labels(law);
+            assert_bounded_errors(law);
+        }
     }
 
     #[test]
