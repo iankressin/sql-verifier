@@ -12,4 +12,6 @@ The factory starts from a scheduled task in the owner's Claude account. Its sett
 | Model | Opus 5.5 |
 | Connectors | None |
 
+The task starts one run when a pull request opens. To restart a run that stopped, open [claude.ai/code](https://claude.ai/code), choose the pull request's branch, and send: Use the factory skill to implement pull request #N.
+
 A run uses the factory files on the pull request's own branch, so start each plan branch from an up-to-date `main`.

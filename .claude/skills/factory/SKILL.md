@@ -26,7 +26,7 @@ Read `AGENTS.md` and `.claude/skills/factory/rules.md` first. Both bind you and 
 1. Read CI's results for the commit you start from, with `gh api repos/{owner}/{repo}/commits/<sha>/check-runs`. Only `format`, `policy`, `clippy-and-docs` and the `test` jobs count.
    - All passed: go on.
    - Some still running: review the plan while you wait.
-   - Any failed: stop.
+   - Any failed: if the branch already has a `Task K` commit, an earlier run left it broken. Fix that first, three attempts at most. Otherwise stop.
    - None there: run the full checks yourself, and stop if they fail.
 2. If a task changes more than Markdown, build once in the background: `just lint && cargo nextest run --workspace --no-run`. Wait for it before you launch the first wave. Subagents copy its `target/`, so none of them builds from empty.
 
@@ -45,7 +45,7 @@ Read `AGENTS.md` and `.claude/skills/factory/rules.md` first. Both bind you and 
 3. When the wave ends, read each commit's diff yourself. It must touch only its task's files and keep every rule.
 4. Cherry-pick the commits onto the pull request's branch in task order. On a conflict, keep both tasks' changes.
 5. Run `just fmt`, then the checks `rules.md` gives for a combined wave. Fix the cause of a failure, three attempts at most.
-6. Push. Then start the next wave.
+6. Commit anything you formatted or fixed as `Fix wave N: <summary>`. Push, then start the next wave.
 
 ## Review the code
 
@@ -68,6 +68,7 @@ Leave the description as it is. Never merge.
 Stop when:
 
 - the checks still fail after three attempts
+- the third review does not pass
 - a change needs a human-owned file the guarded-files section does not name
 - a snapshot changes
 - the plan says to wait for the owner
