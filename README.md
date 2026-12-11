@@ -249,6 +249,7 @@ Directives must use `--` line comments and appear before the SQL statement (`/* 
 | `-- @law no_overlap(start, end[, by = (a, b)])` | No two output rows share overlapping half-open `[start, end)` ranges. With `by = (k1, k2)` (or `by = key`), ranges are checked within each key group, and `NULL` keys form one group (`IS NOT DISTINCT FROM`). An empty range `[x, x)`, an inverted range (`start > end`), and a range with a `NULL` bound overlap nothing. `start` and `end` must have compatible orderable types (`int`/`numeric`, `date`, `timestamp`, or `timestamptz`). |
 | `-- @law at_most_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at most as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
 | `-- @law at_least_once([input_schema.]input_table[ -> output_column][, by = (a -> b)][, filtered = true])` | The output has at least as many rows as `input_table`. With `-> output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count instead; the column must be `int` or `numeric`. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the bound holds per key group; `NULL` keys form one group and a missing group reads as `0`. With `filtered = true`, only the `input_table` rows that pass the query's top-level `WHERE` conditions on `input_table` alone count; a condition that reads another table excuses nothing, and the query must read `input_table` once. `input_table` resolves like `preserves_sum`'s. |
+| `-- @law finite(column)` | `numeric` output column `column` is never `NULL`, `NaN`, `Infinity` or `-Infinity`. |
 <!-- laws:end -->
 
 `-- @bound N` overrides `max_bound` from `schema.toml` for this file (`N >= 1`).
@@ -267,6 +268,7 @@ Unknown keys are rejected (`deny_unknown_fields`). Top-level keys are `tables` (
 | `no_overlap` | `table`, `start`, `end` | `schema` (default `"public"`), `by` (array of column names, e.g. `by = ["token", "interval"]`). No two rows in the same `by` key group (`NULL` keys form one group) have overlapping half-open `[start, end)` ranges. Empty `[x, x)`, inverted (`start > end`), and `NULL`-bounded ranges overlap nothing. |
 | `at_most_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at most as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at most that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
 | `at_least_once` | `input_table`, `output_table` | `input_schema`, `output_schema` (both default `"public"`), `output_column`, `by` (array of `[input_col, output_col]` pairs, e.g. `by = [["symbol", "token"]]`). `output_table` has at least as many rows as `input_table`; with `output_column`, `COALESCE(SUM(output_column), 0)` is at least that row count, whole-table or per `by` key group. `filtered = true` is rejected. |
+| `finite` | `table`, `column` | `schema` (default `"public"`). The `numeric` column never holds `NULL`, `NaN`, `Infinity` or `-Infinity`. |
 
 ### Supported SQL Subset
 
@@ -371,7 +373,7 @@ FROM stock
 WHERE quantity + 1 > quantity
 ```
 
-With `quantity` declared `int`, the law passes. Declared `numeric(5,0)`, it fails with one row whose `quantity` is `NaN`: `NaN + 1` is `NaN`, and `NaN > NaN` is false.
+With `quantity` declared `int`, the law passes. Declared `numeric(5,0)`, it fails with one row whose `quantity` is `NaN`: `NaN + 1` is `NaN`, and `NaN > NaN` is false. If your data never holds one, add a `finite` axiom on `quantity`, and the law passes.
 
 **Value domain.** A value is an exact decimal or one of `NaN`, `Infinity` and `-Infinity`:
 
@@ -506,7 +508,8 @@ Aggregate functions over a member mask `m_i`:
 * `SUM(c)` on `numeric`: `kind` is `NaN` if a summed row is `NaN` or the summed rows hold both infinities, otherwise the infinity a summed row holds, otherwise finite; `finite = ite(kind = finite, Σ ite(m_i ∧ ¬c_i.is_null, c_i.finite, 0), 0)`; `is_null` is the same as for `int`.
 
 **Axioms and laws as probes.** Each law and each axiom is a list of probes: relational plans
-whose rows are violations. `not_null(col)` filters to `col IS NULL`; `unique(cols)` groups by
+whose rows are violations. `not_null(col)` filters to `col IS NULL`; `finite(col)` filters to
+the rows where `col` is `NULL`, `NaN`, `Infinity` or `-Infinity`; `unique(cols)` groups by
 `cols` and keeps groups with `COUNT(*) > 1`; `foreign_key` keeps child keys with no parent row;
 `preserves_sum`, `preserves_count`, `at_most_once` and `at_least_once` compare the two totals over
 one joined row and keep it when the comparison breaks; with `by`, they use
@@ -529,7 +532,7 @@ Temporal values are exact within PostgreSQL's range, with three boundaries: lite
 
 Numeric values are exact: `numeric(p,s)` cells range over exactly the values PostgreSQL stores, and unconstrained `numeric` cells over every decimal PostgreSQL stores plus `NaN` and both infinities. Display scale is not modelled, and the unsupported constructs listed under [Exact Numerics](#exact-numerics-numeric) exit `2`.
 
-To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against DuckDB (a prebuilt, test-only dependency never linked into `sqlws`), mapping `date`, `timestamp`, and `timestamptz` columns to DuckDB's own types, `numeric(p,s)` to `DECIMAL(38, max(s, 0))` (when `s <= 38` and `min(p, 18) - s <= 38`; wider typmods are not replayed), unconstrained `numeric` to `DECIMAL(38, 6)`, and `opaque` to `VARCHAR` holding the labels `v0`, `v1`, …. DuckDB's latest finite timestamp is `294247-01-10 04:00:54.775806`, before PostgreSQL's `294276-12-31 23:59:59.999999`, and its `DECIMAL` has no `NaN` or infinities and at most 38 digits, so oracle runs verify with `sqlws_solver::verify_in_domain` under an `InputDomain` that stays within DuckDB's timestamp range and keeps numeric cells finite and within 18 digits, which leaves room for `SUM`, `+` and `-` during replay. `sqlws` itself always proves over PostgreSQL's full range; `NaN` and infinity semantics are covered by solver tests whose expectations were recorded from PostgreSQL 16. Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
+To verify that the Z3 encoding matches real SQL execution, `crates/solver/tests/integration/fuzz_oracle.rs` runs a bidirectional `proptest` fuzzer against DuckDB (a prebuilt, test-only dependency never linked into `sqlws`), mapping `date`, `timestamp`, and `timestamptz` columns to DuckDB's own types, `numeric(p,s)` to `DECIMAL(38, max(s, 0))` (when `s <= 38` and `min(p, 18) - s <= 38`; wider typmods are not replayed), unconstrained `numeric` to `DECIMAL(38, 6)`, and `opaque` to `VARCHAR` holding the labels `v0`, `v1`, …. DuckDB's latest finite timestamp is `294247-01-10 04:00:54.775806`, before PostgreSQL's `294276-12-31 23:59:59.999999`, and its `DECIMAL` has no `NaN` or infinities and at most 38 digits, so oracle runs verify with `sqlws_solver::verify_in_domain` under an `InputDomain` that stays within DuckDB's timestamp range and keeps numeric cells finite and within 18 digits, which leaves room for `SUM`, `+` and `-` during replay. `sqlws` itself always proves over PostgreSQL's full range; `NaN` and infinity semantics are covered by solver tests whose expectations were recorded from PostgreSQL 16. DuckDB cannot judge `finite` for the same reason, so the fuzzer leaves it out, and a test compares the solver with `finite`'s own check over rows instead. Every Z3 counterexample is replayed in DuckDB to confirm the violation reproduces, and every proven law is cross-checked against 25 sampled valid datasets within the bound. For auditing generated constraints directly in Rust tests, `sqlws_solver::dump_smt2` emits deterministic SMT-LIB2 assertions.
 
 ---
 

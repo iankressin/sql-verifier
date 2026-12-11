@@ -135,6 +135,10 @@ pub(crate) fn not_null_axiom(table: &str, column: &str) -> Call {
     on_public_table(&not_null_law(column), table)
 }
 
+pub(crate) fn finite_axiom(table: &str, column: &str) -> Call {
+    on_public_table(&finite_law(column), table)
+}
+
 pub(crate) fn fk_axiom(
     child_table: &str,
     child_column: &str,
@@ -161,6 +165,10 @@ pub(crate) fn unique_law(columns: &[&str], nulls_distinct: bool) -> Call {
 
 pub(crate) fn not_null_law(column: &str) -> Call {
     Call::new(LawName::new("not_null")).with("column", Value::column(column))
+}
+
+pub(crate) fn finite_law(column: &str) -> Call {
+    Call::new(LawName::new("finite")).with("column", Value::column(column))
 }
 
 pub(crate) fn preserves_sum_law(

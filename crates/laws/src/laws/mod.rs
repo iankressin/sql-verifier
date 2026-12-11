@@ -1,5 +1,6 @@
 mod at_least_once;
 mod at_most_once;
+mod finite;
 mod foreign_key;
 mod no_overlap;
 mod not_null;
@@ -13,7 +14,7 @@ use crate::call::{Args, Call, Value};
 use crate::example::Example;
 use crate::host::TableRef;
 use crate::label::label;
-use crate::law::{Law, LawDoc, LawError};
+use crate::law::{DuckDb, Law, LawDoc, LawError};
 use crate::params::{Form, Forms, Params};
 use crate::shared::world::World;
 use crate::site::Site;
@@ -23,6 +24,7 @@ pub(crate) struct LawDef {
     pub(crate) doc: LawDoc,
     pub(crate) params: Params,
     pub(crate) forms: Forms,
+    pub(crate) duckdb: DuckDb,
     pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Vec<Probe>, LawError>,
     pub(crate) holds: fn(&mut Args<'_>, &Site<'_>, &World<'_>) -> Result<bool, LawError>,
     pub(crate) candidates: fn(&Site<'_>) -> Vec<Call>,
@@ -35,6 +37,7 @@ impl LawDef {
             doc: L::DOC,
             params: L::PARAMS,
             forms,
+            duckdb: L::DUCKDB,
             probes: probes_of::<L>,
             holds: holds_of::<L>,
             candidates: L::candidates,
@@ -64,6 +67,7 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<no_overlap::NoOverlap>(Forms::Both),
     LawDef::of::<at_most_once::AtMostOnce>(Forms::Both),
     LawDef::of::<at_least_once::AtLeastOnce>(Forms::Both),
+    LawDef::of::<finite::Finite>(Forms::Both),
 ];
 
 pub(crate) fn bound<T>(
@@ -107,6 +111,12 @@ pub fn params(law: &LawName) -> Result<Params, LawError> {
 /// Returns [`LawError::UnknownLaw`] when no law has that name.
 pub fn forms(law: &LawName) -> Result<Forms, LawError> {
     Ok(entry(law)?.forms)
+}
+
+/// # Errors
+/// Returns [`LawError::UnknownLaw`] when no law has that name.
+pub fn duckdb(law: &LawName) -> Result<DuckDb, LawError> {
+    Ok(entry(law)?.duckdb)
 }
 
 /// # Errors
@@ -185,13 +195,13 @@ mod tests {
     };
 
     use super::{
-        LawDef, as_axiom, axiom_subject, bind, bound, candidates, examples, forms, holds, names,
-        params,
+        LawDef, as_axiom, axiom_subject, bind, bound, candidates, duckdb, examples, forms, holds,
+        names, params,
     };
     use crate::call::{Args, Call, Value};
     use crate::example::Example;
     use crate::host::{Host, HostError, TableRef};
-    use crate::law::{FilterRefusal, Law, LawDoc, LawError};
+    use crate::law::{DuckDb, FilterRefusal, Law, LawDoc, LawError};
     use crate::params::{Form, Forms, Param, Params, SubjectFields};
     use crate::relation::Relation;
     use crate::shared::logic::always;
@@ -377,6 +387,16 @@ mod tests {
         fn examples() -> Vec<Example> {
             Vec::new()
         }
+    }
+
+    #[test]
+    fn duckdb_judges_a_law_that_does_not_say_otherwise() {
+        assert_eq!(LawDef::of::<ReadsNothing>(Forms::Both).duckdb, DuckDb::Judges);
+        assert_eq!(duckdb(&LawName::new("unique")), Ok(DuckDb::Judges));
+        assert_eq!(
+            duckdb(&LawName::new("nope")),
+            Err(LawError::UnknownLaw { law: LawName::new("nope") })
+        );
     }
 
     #[test]
@@ -864,6 +884,7 @@ mod tests {
             "no_overlap",
             "at_most_once",
             "at_least_once",
+            "finite",
         ]
         .map(LawName::new);
         assert_eq!(names(), expected);
@@ -1467,5 +1488,75 @@ mod tests {
             let error = bind_call(&call);
             assert!(matches!(error, Err(LawError::Ir(IrError::UnknownColumn(_)))), "{error:?}");
         }
+    }
+
+    fn finite(column: &str) -> Call {
+        Call::new(LawName::new("finite")).with("column", Value::column(column))
+    }
+
+    fn readings() -> Catalog {
+        public_catalog(&[(
+            "readings",
+            &[
+                ("x", SqlType::Numeric),
+                ("units", SqlType::Int),
+                ("ok", SqlType::Bool),
+                ("note", SqlType::Text),
+                ("day", SqlType::Date),
+                ("at", SqlType::Timestamp),
+                ("at_tz", SqlType::TimestampTz),
+                ("raw", SqlType::Opaque),
+                ("y", SqlType::Numeric),
+            ],
+        )])
+    }
+
+    #[test]
+    fn finite_prints_its_column_and_the_value_that_breaks_it() {
+        let table = TableName::public("readings");
+        let says =
+            Message(vec![Piece::Text(String::from("x is ")), Piece::Value(ColumnName::new("x"))]);
+        for (form, text) in [(Form::Law, "finite(x)"), (Form::Axiom, "finite(public.readings.x)")] {
+            let claim = claim_at(&readings(), &table, form, &finite("x"));
+            assert_eq!(claim.label.text, text);
+            assert_eq!(claim.probes.len(), 1);
+            assert_eq!(claim.probes[0].says, says);
+        }
+    }
+
+    #[test]
+    fn finite_takes_only_a_numeric_column() {
+        let table = TableName::public("readings");
+        let others = [
+            ("units", SqlType::Int),
+            ("ok", SqlType::Bool),
+            ("note", SqlType::Text),
+            ("day", SqlType::Date),
+            ("at", SqlType::Timestamp),
+            ("at_tz", SqlType::TimestampTz),
+            ("raw", SqlType::Opaque),
+        ];
+        for form in [Form::Law, Form::Axiom] {
+            for (column, actual) in others {
+                assert_eq!(
+                    bind_at(&readings(), &table, form, &finite(column)),
+                    Err(LawError::NotNumeric {
+                        law: LawName::new("finite"),
+                        column: ColumnName::new(column),
+                        actual,
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn finite_offers_each_numeric_column() {
+        let catalog = readings();
+        let subject = Relation::from_table(&catalog, &TableName::public("readings")).unwrap();
+        let host = PublicHost { catalog: &catalog };
+        let site = Site { subject: &subject, host: &host, form: Form::Law };
+        let offered = candidates(&LawName::new("finite"), &site).unwrap();
+        assert_eq!(offered, [finite("x"), finite("y")]);
     }
 }

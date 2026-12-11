@@ -5,7 +5,7 @@ use sqlws_laws::{
     Call, Example, Form, Relation, Site, World, as_axiom, bind, examples, forms, holds, names,
 };
 
-use super::duck::probe_row_counts;
+use super::duck::{duckdb_judges, probe_row_counts};
 use super::examples::query_example;
 use crate::fuzz::sample::sample_valid_datasets;
 use crate::fuzz::sql_render::render_sql;
@@ -163,7 +163,8 @@ fn seeded_sites(law: &LawName) -> Vec<SeededSite> {
 
 fn check_shard(shard: usize) {
     let mut session = DuckDbSession::open().expect("DuckDB session must initialize");
-    let sites: Vec<SeededSite> = names().iter().flat_map(seeded_sites).collect();
+    let sites: Vec<SeededSite> =
+        names().iter().filter(|law| duckdb_judges(law)).flat_map(seeded_sites).collect();
     for seeded in sites.iter().skip(shard).step_by(SHARDS) {
         check_site(&mut session, &seeded.site, seeded.form, seeded.seed);
     }
@@ -188,7 +189,7 @@ fn holds_verdicts(seeded: &SeededSite) -> Verdicts {
 
 #[test]
 fn every_law_both_holds_and_fails_among_its_table_site_samples() {
-    for law in names() {
+    for law in names().into_iter().filter(duckdb_judges) {
         let mut verdicts = Verdicts::default();
         for seeded in seeded_sites(&law).iter().filter(|seeded| seeded.site.query.is_none()) {
             verdicts.merge(holds_verdicts(seeded));

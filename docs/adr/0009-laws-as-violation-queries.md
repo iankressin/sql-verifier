@@ -228,7 +228,7 @@ We will also require:
 | `same_as` | Matches columns by position and type. It has no axiom form; `kind = "same_as"` fails with an error that says so. |
 | `copies` | Two matching source rows that disagree make the law fail. |
 | `determines` | NULL keys form one group, and NULL differs from any value. |
-| `finite` | NULL passes. |
+| `finite` | NULL fails. |
 
 ### Out of scope
 

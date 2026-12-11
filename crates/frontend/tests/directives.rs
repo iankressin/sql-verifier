@@ -685,11 +685,11 @@ fn prepare_query_rejects_unknown_schema_and_ignores_aliases_and_ctes_in_preserve
 const DIRECTIVE_ERRORS: &[(&str, &str)] = &[
     (
         "uniq(a)",
-        "unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, or `at_least_once`",
+        "unknown law `uniq`; expected `unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`",
     ),
     (
         "(a)",
-        "expected law kind (`unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, or `at_least_once`)",
+        "expected law kind (`unique`, `not_null`, `preserves_sum`, `preserves_count`, `no_overlap`, `at_most_once`, `at_least_once`, or `finite`)",
     ),
     ("no_overlap()", "`no_overlap` needs `start`"),
     ("no_overlap(open_time)", "`no_overlap` needs `end`"),
@@ -749,6 +749,7 @@ fn directive_laws_are_the_law_forms() {
         "no_overlap",
         "at_most_once",
         "at_least_once",
+        "finite",
     ]
     .into_iter()
     .map(LawName::new)
@@ -915,6 +916,27 @@ fn transactions_schema() -> SchemaSpec {
                   { name = \"status\", type = \"int\", nullable = true },\n\
                 ]\n";
     parse_schema_toml(toml).expect("valid transactions schema")
+}
+
+#[test]
+fn finite_on_an_int_column_is_refused_at_the_directive() {
+    let sql = "-- @law finite(status)\nSELECT hash, status FROM transactions\n";
+    let err = prepare_query(sql, &transactions_schema(), None)
+        .expect_err("finite needs a numeric column");
+    assert_eq!(err.to_string(), "`finite`: `status` is INT, but the law needs NUMERIC");
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert_eq!(
+        source,
+        LawError::NotNumeric {
+            law: LawName::new("finite"),
+            column: ColumnName::new("status"),
+            actual: SqlType::Int,
+        }
+    );
+    let span = span.expect("expected directive span");
+    assert_eq!(span_slice(sql, span.offset, span.len), Some("@law finite(status)"));
 }
 
 #[test]

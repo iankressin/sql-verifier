@@ -16,9 +16,10 @@ mod testing;
 pub use call::{Call, Value};
 pub use example::{Example, ExampleTable};
 pub use host::{Host, HostError, TableRef};
-pub use law::{FilterRefusal, LawDoc, LawError};
+pub use law::{DuckDb, FilterRefusal, LawDoc, LawError};
 pub use laws::{
-    as_axiom, axiom_subject, bind, candidates, examples, forms, holds, names, params, readme_table,
+    as_axiom, axiom_subject, bind, candidates, duckdb, examples, forms, holds, names, params,
+    readme_table,
 };
 pub use params::{Form, Forms, Param, Params, SubjectFields};
 pub use relation::Relation;

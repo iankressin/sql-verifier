@@ -22,8 +22,8 @@ use crate::oracle::{
 };
 use crate::support::case::verified;
 use crate::support::dsl::{
-    bin, catalog, inputs, int_lit, not_null_col, null_col, proj_item, qcol, row, scan, spec,
-    table_rows, table_schema, timestamptz_lit, unique_axiom, unique_law,
+    bin, catalog, inputs, int_lit, not_null_col, null_col, numeric_col, proj_item, qcol, row, scan,
+    spec, table_rows, table_schema, timestamptz_lit, unique_axiom, unique_law,
 };
 
 const PROVEN_SAMPLE_COUNT: usize = 25;
@@ -470,4 +470,14 @@ fn candidates_drop_refused_flag_copies() {
         assert!(once.contains(&filtered), "no filtered {law} copy over one scan: {once:#?}");
     }
     assert_eq!(filtered_counts(&twice), Vec::<&Call>::new(), "t is scanned twice");
+}
+
+#[test]
+fn candidates_leave_out_laws_duckdb_cannot_judge() {
+    let catalog = catalog(vec![table_schema("t", vec![numeric_col("x", true)])]);
+    let mut offered = law_candidates(&catalog, &scan("t", None));
+    offered.extend(axiom_candidates(&catalog));
+    let unjudged: Vec<&Call> =
+        offered.iter().filter(|call| call.law().as_str() == "finite").collect();
+    assert_eq!(unjudged, Vec::<&Call>::new());
 }

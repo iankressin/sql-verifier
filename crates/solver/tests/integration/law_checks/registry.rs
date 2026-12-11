@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use sqlws_ir::{LawName, SqlType, TableName};
 use sqlws_laws::{Relation, Site, bind, candidates, forms, names, readme_table};
 
+use super::duck::duckdb_judges;
 use super::examples::{call_in, forms_of};
 use crate::support::dsl::{catalog, null_col, table_schema};
 use crate::support::host::CatalogHost;
@@ -34,6 +35,7 @@ fn every_law_offers_candidates_that_bind() {
                 null_col("id", SqlType::Int),
                 null_col("parent_id", SqlType::Int),
                 null_col("amount", SqlType::Int),
+                null_col("rate", SqlType::Numeric),
             ],
         ),
     ]);
@@ -60,6 +62,12 @@ fn assert_candidates_bind(law: &LawName, site: &Site<'_>, subject: &TableName) {
             panic!("`{law}` offers {call:?} in {form} form, which does not bind: {err:?}");
         }
     }
+}
+
+#[test]
+fn duckdb_judges_every_law_but_finite() {
+    let unjudged: Vec<LawName> = names().into_iter().filter(|law| !duckdb_judges(law)).collect();
+    assert_eq!(unjudged, [LawName::new("finite")]);
 }
 
 #[test]

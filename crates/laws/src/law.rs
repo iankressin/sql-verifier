@@ -13,9 +13,16 @@ pub struct LawDoc {
     pub meaning: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub enum DuckDb {
+    Judges,
+    CannotJudge,
+}
+
 pub(crate) trait Law: Sized {
     const DOC: LawDoc;
     const PARAMS: Params;
+    const DUCKDB: DuckDb = DuckDb::Judges;
     fn bind(args: &mut Args<'_>, site: &Site<'_>) -> Result<Self, LawError>;
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError>;
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError>;
@@ -39,6 +46,8 @@ pub enum LawError {
     UnreadField { law: LawName, field: String },
     #[error("`{law}`: `{column}` is {actual}, but a total needs INT or NUMERIC")]
     NotSummable { law: LawName, column: ColumnName, actual: SqlType },
+    #[error("`{law}`: `{column}` is {actual}, but the law needs NUMERIC")]
+    NotNumeric { law: LawName, column: ColumnName, actual: SqlType },
     #[error("`{law}`: `filtered = true` {reason}")]
     FilteredRefused { law: LawName, reason: FilterRefusal },
     #[error("`{law}`: key `{input}` is {input_type}, but `{output}` is {output_type}")]
@@ -161,5 +170,15 @@ mod tests {
             bounds.to_string(),
             "`no_overlap`: range bound `open_date` is DATE, but `close_time` is TIMESTAMP"
         );
+    }
+
+    #[test]
+    fn not_numeric_names_the_column_and_its_type() {
+        let not_numeric = LawError::NotNumeric {
+            law: LawName::new("finite"),
+            column: ColumnName::new("qty"),
+            actual: SqlType::Int,
+        };
+        assert_eq!(not_numeric.to_string(), "`finite`: `qty` is INT, but the law needs NUMERIC");
     }
 }

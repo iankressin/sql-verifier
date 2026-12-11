@@ -6,6 +6,8 @@ mod aggregations;
 mod claims;
 #[path = "integration/core_solver.rs"]
 mod core_solver;
+#[path = "integration/finite.rs"]
+mod finite;
 #[path = "integration/fuzz/mod.rs"]
 mod fuzz;
 #[path = "integration/fuzz_oracle.rs"]
