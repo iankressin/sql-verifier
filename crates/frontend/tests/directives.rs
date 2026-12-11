@@ -758,6 +758,55 @@ fn preserves_count_directives_parse() {
     assert_eq!(calls(directives), vec![rows, filtered_total]);
 }
 
+#[test]
+fn by_directives_parse() {
+    let sql = "\
+        -- @law preserves_count(transactions -> tx_count, by = (block_hash -> hash))\n\
+        -- @law preserves_count(transactions, by = token, filtered = true)\n\
+        -- @law preserves_sum(orders.amount -> total, by = (a -> x, b))\n\
+        SELECT 1\n";
+
+    let directives = parse_sql_directives(sql).expect("by forms should parse");
+    let counting = Call::new(LawName::new("preserves_count"))
+        .with("input_table", Value::table("transactions"));
+    let per_block = counting
+        .clone()
+        .with("output_column", Value::column("tx_count"))
+        .with("by", Value::pairs(&[("block_hash", "hash")]));
+    let per_token = counting
+        .with("by", Value::pairs(&[("token", "token")]))
+        .with("filtered", Value::Flag(true));
+    let per_key_sum = preserves_sum((None, "orders", "amount"), "total")
+        .with("by", Value::pairs(&[("a", "x"), ("b", "b")]));
+    assert_eq!(calls(directives), vec![per_block, per_token, per_key_sum]);
+}
+
+#[test]
+fn by_key_type_mismatch_is_reported_at_the_directive() {
+    let sql = "-- @law preserves_count(transactions, by = (block_hash -> status))\n\
+               SELECT block_hash, status FROM transactions\n";
+    let schema = parse_schema_toml(
+        "[[tables]]\n\
+         name = \"transactions\"\n\
+         columns = [\n\
+           { name = \"block_hash\", type = \"text\" },\n\
+           { name = \"status\", type = \"int\" },\n\
+         ]\n",
+    )
+    .expect("valid keyed transactions schema");
+    let err = prepare_query(sql, &schema, None).expect_err("text and int keys cannot be compared");
+    assert_eq!(err.to_string(), "`preserves_count`: key `block_hash` is TEXT, but `status` is INT");
+    let FrontendError::Law { source, span } = err else {
+        panic!("expected Law, got {err:?}");
+    };
+    assert!(matches!(source, LawError::KeyTypeMismatch { .. }), "{source:?}");
+    let span = span.expect("expected directive span");
+    assert_eq!(
+        span_slice(sql, span.offset, span.len),
+        Some("@law preserves_count(transactions, by = (block_hash -> status))")
+    );
+}
+
 fn transactions_schema() -> SchemaSpec {
     let toml = "[[tables]]\n\
                 name = \"transactions\"\n\

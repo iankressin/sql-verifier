@@ -7,7 +7,8 @@ use crate::example::{Example, ExampleTable};
 use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
-use crate::shared::options::by::By;
+use crate::relation::Relation;
+use crate::shared::options::by::{By, candidate_keys};
 use crate::shared::options::filtered::Filtered;
 use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
 use crate::shared::world::{World, WorldError};
@@ -21,7 +22,7 @@ pub(crate) struct PreservesSum {
 impl Law for PreservesSum {
     const DOC: LawDoc = LawDoc {
         name: "preserves_sum",
-        meaning: "`COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one.",
+        meaning: "`COALESCE(SUM(input_table.input_column), 0) = COALESCE(SUM(output_column), 0)` where the input side sums the raw base table. With `by = (in_key -> out_key)` (or `by = key`, or several pairs), the equality holds per key group; `NULL` keys form one group and a missing group reads as `0`. Unqualified `input_table.input_column` resolves through `[session].search_path`; `input_schema.input_table.input_column` binds directly (double-quoted identifiers supported; 4-part catalog-qualified names exit `2`). Each summed column must be `int` or `numeric`, in any combination; an `int` total is compared as `numeric` against a `numeric` one.",
     };
     const PARAMS: Params = Params {
         positional: &[Param::Arrow(
@@ -32,7 +33,7 @@ impl Law for PreservesSum {
             },
             &Param::Column("output_column"),
         )],
-        options: &[],
+        options: &[Param::KeyMap("by")],
         subject: SubjectFields::OUTPUT,
     };
 
@@ -40,6 +41,7 @@ impl Law for PreservesSum {
         let input = args.table("input_table", "input_schema")?;
         let input_column = args.column("input_column")?;
         let output_column = args.column("output_column")?;
+        let by = args.key_map("by")?;
         let rows = site.host.relation(&input)?;
         let input_measure =
             Measure::sum(&rows, input_column, not_summable(TypeContext::PreservesSumInputColumn))?;
@@ -48,8 +50,9 @@ impl Law for PreservesSum {
             output_column,
             not_summable(TypeContext::PreservesSumOutputColumn),
         )?;
+        let by = By::bind(&law(), &rows, site.subject, by)?;
         let input = InputSide { table: input, filter: Filtered::default(), measure: input_measure };
-        let totals = Totals::bind(site, input, output_measure, By::default(), Compare::Equal)?;
+        let totals = Totals::bind(site, input, output_measure, by, Compare::Equal)?;
         Ok(Self { totals })
     }
 
@@ -63,15 +66,11 @@ impl Law for PreservesSum {
 
     fn candidates(site: &Site<'_>) -> Vec<Call> {
         let inputs = input_columns(site);
-        site.subject
-            .columns()
-            .columns
-            .iter()
-            .filter(|output| summable(output.ty))
-            .flat_map(|output| {
-                inputs.iter().map(|(table, input)| candidate(table, input, &output.name))
-            })
-            .collect()
+        let ungrouped =
+            site.subject.columns().columns.iter().filter(|output| summable(output.ty)).flat_map(
+                |output| inputs.iter().map(|(table, input)| candidate(table, input, &output.name)),
+            );
+        ungrouped.chain(keyed_candidates(site)).collect()
     }
 
     fn examples() -> Vec<Example> {
@@ -85,6 +84,9 @@ impl Law for PreservesSum {
             example("lost_row", &[Some(2), Some(2)], whole(&[Some(2)]), false),
         ];
         examples.extend(int_against_numeric());
+        examples.extend(by_customer_examples());
+        examples.extend(by_two_keys_examples());
+        examples.extend(by_numeric_key_examples().into_iter().flatten());
         examples
     }
 }
@@ -117,8 +119,38 @@ fn candidate(table: &TableName, input: &ColumnName, output: &ColumnName) -> Call
         .with("output_column", Value::Column(output.clone()))
 }
 
+fn keyed_candidates(site: &Site<'_>) -> Vec<Call> {
+    let Some(output) = first_summable(site.subject) else {
+        return Vec::new();
+    };
+    site.tables()
+        .into_iter()
+        .flat_map(|table| {
+            let Ok(rows) = site.host.relation(&TableRef::of(&table)) else {
+                return Vec::new();
+            };
+            let Some(input) = first_summable(&rows) else {
+                return Vec::new();
+            };
+            candidate_keys(&rows, site.subject)
+                .into_iter()
+                .map(|keys| candidate(&table, &input, &output).with("by", Value::Pairs(keys)))
+                .collect()
+        })
+        .collect()
+}
+
+fn first_summable(rows: &Relation<'_>) -> Option<ColumnName> {
+    let first = rows.columns().columns.iter().find(|column| summable(column.ty))?;
+    Some(first.name.clone())
+}
+
 fn call() -> Call {
-    Call::new(LawName::new(PreservesSum::DOC.name))
+    Call::new(law())
+}
+
+fn law() -> LawName {
+    LawName::new(PreservesSum::DOC.name)
 }
 
 fn int_against_numeric() -> Option<Example> {
@@ -156,4 +188,153 @@ fn example(
         query: None,
         holds,
     }
+}
+
+struct KeyedSite {
+    orders: &'static [(&'static str, SqlType)],
+    out: &'static [(&'static str, SqlType)],
+    by: &'static [(&'static str, &'static str)],
+}
+
+const BY_CUSTOMER: KeyedSite = KeyedSite {
+    orders: &[("customer_id", SqlType::Text), ("amount", SqlType::Int)],
+    out: &[("cust", SqlType::Text), ("total", SqlType::Numeric)],
+    by: &[("customer_id", "cust")],
+};
+
+const BY_TWO_KEYS: KeyedSite = KeyedSite {
+    orders: &[("a", SqlType::Int), ("b", SqlType::Text), ("amount", SqlType::Int)],
+    out: &[("x", SqlType::Int), ("y", SqlType::Text), ("total", SqlType::Int)],
+    by: &[("a", "x"), ("b", "y")],
+};
+
+const BY_NUMERIC_KEY: KeyedSite = KeyedSite {
+    orders: &[("k", SqlType::Int), ("amount", SqlType::Int)],
+    out: &[("k", SqlType::Numeric), ("total", SqlType::Int)],
+    by: &[("k", "k")],
+};
+
+fn by_customer_examples() -> Vec<Example> {
+    let site = &BY_CUSTOMER;
+    let (a, b, null) = (text("a"), text("b"), CellValue::Null);
+    vec![
+        keyed_example("by_both_empty", site, vec![], vec![], true),
+        keyed_example(
+            "by_matching_keys",
+            site,
+            vec![vec![a.clone(), int(2)], vec![a.clone(), int(3)], vec![b.clone(), null.clone()]],
+            vec![vec![a.clone(), numeric(5)], vec![b.clone(), numeric(0)]],
+            true,
+        ),
+        keyed_example(
+            "by_null_key_matches",
+            site,
+            vec![vec![null.clone(), int(4)], vec![null.clone(), int(1)]],
+            vec![vec![null.clone(), numeric(5)]],
+            true,
+        ),
+        keyed_example(
+            "by_null_key_only_in_input",
+            site,
+            vec![vec![null.clone(), int(4)]],
+            vec![],
+            false,
+        ),
+        keyed_example(
+            "by_null_key_only_in_output",
+            site,
+            vec![],
+            vec![vec![null.clone(), numeric(4)]],
+            false,
+        ),
+        keyed_example("by_lost_key", site, vec![vec![a.clone(), int(5)]], vec![], false),
+        keyed_example("by_extra_key", site, vec![], vec![vec![a.clone(), numeric(5)]], false),
+        keyed_example(
+            "by_extra_zero_key",
+            site,
+            vec![],
+            vec![vec![a, numeric(0)], vec![b, null]],
+            true,
+        ),
+    ]
+}
+
+fn by_two_keys_examples() -> Vec<Example> {
+    let site = &BY_TWO_KEYS;
+    let row = |key: Option<i128>, label: &str, amount: i128| {
+        vec![key.map_or(CellValue::Null, int), text(label), int(amount)]
+    };
+    vec![
+        keyed_example(
+            "by_two_keys_match",
+            site,
+            vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)],
+            vec![row(Some(1), "u", 3), row(Some(1), "v", 4), row(None, "u", 2)],
+            true,
+        ),
+        keyed_example(
+            "by_two_keys_mismatch",
+            site,
+            vec![row(Some(1), "u", 3), row(Some(2), "v", 4)],
+            vec![row(Some(1), "v", 3), row(Some(2), "u", 4)],
+            false,
+        ),
+    ]
+}
+
+fn by_numeric_key_examples() -> Option<Vec<Example>> {
+    let site = &BY_NUMERIC_KEY;
+    let two_and_a_half = CellValue::Numeric(Numeric::parse_output("2.5").ok()?);
+    let orders = vec![vec![int(2), int(5)]];
+    Some(vec![
+        keyed_example(
+            "by_int_and_numeric_keys_match",
+            site,
+            orders.clone(),
+            vec![vec![numeric(2), int(5)]],
+            true,
+        ),
+        keyed_example(
+            "by_int_and_numeric_keys_differ",
+            site,
+            orders,
+            vec![vec![two_and_a_half, int(5)]],
+            false,
+        ),
+    ])
+}
+
+fn keyed_example(
+    name: &'static str,
+    site: &KeyedSite,
+    orders: Vec<Vec<CellValue>>,
+    out: Vec<Vec<CellValue>>,
+    holds: bool,
+) -> Example {
+    let orders = ExampleTable::public("orders", site.orders, orders);
+    let out = ExampleTable::public("out", site.out, out);
+    Example {
+        name,
+        subject: out.name.clone(),
+        tables: vec![orders, out],
+        call: call()
+            .with("input_table", Value::table("orders"))
+            .with("input_column", Value::column("amount"))
+            .with("output_column", Value::column("total"))
+            .with("by", Value::pairs(site.by)),
+        query: None,
+        holds,
+    }
+}
+
+fn text(value: &str) -> CellValue {
+    CellValue::Text(value.to_owned())
+}
+
+const fn int(value: i128) -> CellValue {
+    CellValue::Int(value)
+}
+
+fn numeric(units: i64) -> CellValue {
+    CellValue::Numeric(Numeric::from_i64(units))
 }
