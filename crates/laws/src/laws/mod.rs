@@ -1,6 +1,7 @@
 mod at_least_once;
 mod at_most_once;
 mod foreign_key;
+mod no_overlap;
 mod not_null;
 mod preserves_count;
 mod preserves_sum;
@@ -60,6 +61,7 @@ pub(crate) const REGISTRY: &[LawDef] = &[
     LawDef::of::<preserves_sum::PreservesSum>(Forms::Both),
     LawDef::of::<preserves_count::PreservesCount>(Forms::Both),
     LawDef::of::<foreign_key::ForeignKey>(Forms::Axiom),
+    LawDef::of::<no_overlap::NoOverlap>(Forms::Both),
     LawDef::of::<at_most_once::AtMostOnce>(Forms::Both),
     LawDef::of::<at_least_once::AtLeastOnce>(Forms::Both),
 ];
@@ -179,7 +181,7 @@ mod tests {
     use sqlws_ir::{
         Catalog, CellValue, Claim, ClaimLabel, ColumnName, IrError, JoinKind, LawName, Message,
         Numeric, Piece, Probe, RelationName, Row, SchemaName, SqlType, TableInstance, TableName,
-        TypeContext, validate_plan,
+        TypeContext, validate_claim, validate_plan,
     };
 
     use super::{
@@ -859,11 +861,13 @@ mod tests {
             "preserves_sum",
             "preserves_count",
             "foreign_key",
+            "no_overlap",
             "at_most_once",
             "at_least_once",
         ]
         .map(LawName::new);
         assert_eq!(names(), expected);
+        assert_eq!(forms(&LawName::new("no_overlap")), Ok(Forms::Both));
         assert_eq!(forms(&LawName::new("preserves_sum")), Ok(Forms::Both));
         assert_eq!(forms(&LawName::new("preserves_count")), Ok(Forms::Both));
         assert_eq!(forms(&LawName::new("foreign_key")), Ok(Forms::Axiom));
@@ -1270,5 +1274,198 @@ mod tests {
         ]);
         assert_eq!(claim.probes.len(), 2);
         assert!(claim.probes.iter().all(|probe| probe.says == says), "{:?}", claim.probes);
+    }
+
+    fn candles() -> Catalog {
+        public_catalog(&[(
+            "candles",
+            &[
+                ("token", SqlType::Text),
+                ("interval", SqlType::Int),
+                ("open_time", SqlType::Int),
+                ("close_time", SqlType::Numeric),
+                ("open_date", SqlType::Date),
+                ("close_at", SqlType::Timestamp),
+                ("live", SqlType::Bool),
+                ("blob", SqlType::Opaque),
+            ],
+        )])
+    }
+
+    fn no_overlap(start: &str, end: &str, by: Option<&[&str]>) -> Call {
+        let call = Call::new(LawName::new("no_overlap"))
+            .with("start", Value::column(start))
+            .with("end", Value::column(end));
+        match by {
+            Some(by) => call.with("by", Value::columns(by)),
+            None => call,
+        }
+    }
+
+    fn candles_claim(catalog: &Catalog, form: Form, call: &Call) -> Claim {
+        let subject = TableName::public("candles");
+        let claim = claim_at(catalog, &subject, form, call);
+        assert_eq!(validate_claim(catalog, &claim), Ok(()), "{call:?}");
+        claim
+    }
+
+    fn overlap_message(keys: &[(&str, &str)], range: &str, bounds: [&str; 4]) -> Message {
+        let mut pieces = Vec::new();
+        for (position, (key, slot)) in keys.iter().enumerate() {
+            let lead = if position == 0 { "key " } else { ", " };
+            pieces.push(text(&format!("{lead}{key} = ")));
+            pieces.push(Piece::Value(ColumnName::new(*slot)));
+        }
+        let lead = if keys.is_empty() { "" } else { ": " };
+        let [a_start, a_end, b_start, b_end] =
+            bounds.map(|slot| Piece::Value(ColumnName::new(slot)));
+        pieces.extend([
+            text(&format!("{lead}[{range}): [")),
+            a_start,
+            text(", "),
+            a_end,
+            text(") overlaps ["),
+            b_start,
+            text(", "),
+            b_end,
+            text(")"),
+        ]);
+        Message(pieces)
+    }
+
+    #[test]
+    fn no_overlap_labels_sentences_candidates_and_errors() {
+        assert_no_overlap_labels();
+        assert_no_overlap_sentences();
+        assert_no_overlap_candidates();
+        assert_no_overlap_errors();
+    }
+
+    fn assert_no_overlap_labels() {
+        let catalog = candles();
+        let unkeyed = no_overlap("open_time", "close_time", None);
+        let one_key = no_overlap("open_time", "close_time", Some(&["token"]));
+        let two_keys = no_overlap("open_time", "close_time", Some(&["token", "interval"]));
+        let no_keys = no_overlap("open_time", "close_time", Some(&[]));
+        let law_cases = [
+            (&unkeyed, "no_overlap(open_time, close_time)"),
+            (&one_key, "no_overlap(open_time, close_time, by = token)"),
+            (&two_keys, "no_overlap(open_time, close_time, by = (token, interval))"),
+        ];
+        for (call, expected) in law_cases {
+            let label = candles_claim(&catalog, Form::Law, call).label;
+            assert_eq!((label.text.as_str(), label.on), (expected, None));
+        }
+        let public = Some(TableName::public("candles"));
+        let axiom_cases = [
+            (&unkeyed, "no_overlap(public.candles.open_time, public.candles.close_time)"),
+            (&no_keys, "no_overlap(public.candles.open_time, public.candles.close_time)"),
+            (
+                &one_key,
+                "no_overlap(public.candles.open_time, public.candles.close_time, by = token)",
+            ),
+        ];
+        for (call, expected) in axiom_cases {
+            let label = candles_claim(&catalog, Form::Axiom, call).label;
+            assert_eq!((label.text.as_str(), label.on), (expected, public.clone()));
+        }
+        let analytics = TableName::qualified("analytics", "candles");
+        let analytics_catalog = renamed(candles(), &TableName::public("candles"), &analytics);
+        let label = claim_at(&analytics_catalog, &analytics, Form::Axiom, &two_keys).label;
+        assert_eq!(
+            label.text,
+            "no_overlap(analytics.candles.open_time, analytics.candles.close_time, \
+             by = (token, interval))"
+        );
+        assert_eq!(label.on, Some(analytics));
+    }
+
+    fn assert_no_overlap_sentences() {
+        let catalog = candles();
+        let slots = ["a0", "a1", "b0", "b1"];
+        let cases = [
+            (
+                no_overlap("open_time", "close_time", None),
+                overlap_message(&[], "open_time, close_time", slots),
+            ),
+            (
+                no_overlap("open_time", "close_time", Some(&["token", "interval"])),
+                overlap_message(
+                    &[("token", "a2"), ("interval", "a3")],
+                    "open_time, close_time",
+                    slots,
+                ),
+            ),
+            (
+                no_overlap("open_time", "open_time", None),
+                overlap_message(&[], "open_time, open_time", ["a0", "a0", "b0", "b0"]),
+            ),
+            (
+                no_overlap("open_time", "close_time", Some(&["open_time"])),
+                overlap_message(&[("open_time", "a0")], "open_time, close_time", slots),
+            ),
+        ];
+        for (call, says) in cases {
+            let claim = candles_claim(&catalog, Form::Law, &call);
+            assert_eq!(claim.probes.len(), 2, "{call:?}");
+            assert!(claim.probes.iter().all(|probe| probe.says == says), "{:?}", claim.probes);
+        }
+    }
+
+    fn assert_no_overlap_candidates() {
+        let catalog = candles();
+        let relation = Relation::from_table(&catalog, &TableName::public("candles")).unwrap();
+        let host = PublicHost { catalog: &catalog };
+        let site = Site { subject: &relation, host: &host, form: Form::Law };
+        let offered = candidates(&LawName::new("no_overlap"), &site).unwrap();
+        assert_eq!(
+            offered[..3],
+            [
+                no_overlap("interval", "open_time", None),
+                no_overlap("interval", "open_time", Some(&["token"])),
+                no_overlap("interval", "open_time", Some(&["token", "close_time"])),
+            ]
+        );
+        assert_eq!(offered.len(), 9);
+        for call in &offered {
+            assert!(bind(call, &site).is_ok(), "{call:?}");
+        }
+    }
+
+    fn assert_no_overlap_errors() {
+        let catalog = candles();
+        let subject = TableName::public("candles");
+        let bind_call = |call: &Call| bind_at(&catalog, &subject, Form::Law, call);
+        let law = || LawName::new("no_overlap");
+        for (column, actual) in
+            [("token", SqlType::Text), ("live", SqlType::Bool), ("blob", SqlType::Opaque)]
+        {
+            let expected =
+                Err(LawError::NotOrderable { law: law(), column: ColumnName::new(column), actual });
+            assert_eq!(bind_call(&no_overlap(column, "open_time", None)), expected);
+            assert_eq!(bind_call(&no_overlap("open_time", column, None)), expected);
+        }
+        assert_eq!(
+            bind_call(&no_overlap("open_date", "close_at", None)),
+            Err(LawError::BoundTypeMismatch {
+                law: law(),
+                start: ColumnName::new("open_date"),
+                start_type: SqlType::Date,
+                end: ColumnName::new("close_at"),
+                end_type: SqlType::Timestamp,
+            })
+        );
+        assert_eq!(
+            bind_call(&no_overlap("open_time", "close_time", Some(&["token", "token"]))),
+            Err(LawError::Ir(IrError::DuplicateColumnName(ColumnName::new("token"))))
+        );
+        assert!(bind_call(&no_overlap("open_time", "close_time", Some(&["blob", "live"]))).is_ok());
+        for call in [
+            no_overlap("open_time", "nope", None),
+            no_overlap("open_time", "close_time", Some(&["nope"])),
+        ] {
+            let error = bind_call(&call);
+            assert!(matches!(error, Err(LawError::Ir(IrError::UnknownColumn(_)))), "{error:?}");
+        }
     }
 }
