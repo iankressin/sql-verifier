@@ -12,6 +12,7 @@ use sqlws_laws::{
 };
 
 use super::dedup_ordered;
+use crate::law_checks::duck::duckdb_judges;
 use crate::support::host::CatalogHost;
 
 const MAX_FUZZ_NUMERIC_PRECISION: i16 = 12;
@@ -157,7 +158,8 @@ fn on_table(call: &Call, table: &TableName) -> Call {
 
 fn site_candidates(catalog: &Catalog, site: &Site<'_>, place: impl Fn(&Call) -> Call) -> Vec<Call> {
     let mut calls = Vec::new();
-    for law in names().into_iter().filter(|law| law_forms(law).has(site.form)) {
+    let judged = names().into_iter().filter(duckdb_judges);
+    for law in judged.filter(|law| law_forms(law).has(site.form)) {
         let offered = candidates(&law, site)
             .unwrap_or_else(|err| panic!("`{law}` offers candidates: {err:?}"));
         let flagged: Vec<Call> = offered

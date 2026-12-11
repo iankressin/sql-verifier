@@ -10,7 +10,7 @@ use crate::call::{Args, Call, Value};
 use crate::example::Example;
 use crate::host::TableRef;
 use crate::label::label;
-use crate::law::{Law, LawDoc, LawError};
+use crate::law::{DuckDb, Law, LawDoc, LawError};
 use crate::params::{Form, Forms, Params};
 use crate::shared::world::World;
 use crate::site::Site;
@@ -20,6 +20,7 @@ pub(crate) struct LawDef {
     pub(crate) doc: LawDoc,
     pub(crate) params: Params,
     pub(crate) forms: Forms,
+    pub(crate) duckdb: DuckDb,
     pub(crate) probes: fn(&mut Args<'_>, &Site<'_>) -> Result<Vec<Probe>, LawError>,
     pub(crate) holds: fn(&mut Args<'_>, &Site<'_>, &World<'_>) -> Result<bool, LawError>,
     pub(crate) candidates: fn(&Site<'_>) -> Vec<Call>,
@@ -32,6 +33,7 @@ impl LawDef {
             doc: L::DOC,
             params: L::PARAMS,
             forms,
+            duckdb: L::DUCKDB,
             probes: probes_of::<L>,
             holds: holds_of::<L>,
             candidates: L::candidates,
@@ -101,6 +103,12 @@ pub fn params(law: &LawName) -> Result<Params, LawError> {
 /// Returns [`LawError::UnknownLaw`] when no law has that name.
 pub fn forms(law: &LawName) -> Result<Forms, LawError> {
     Ok(entry(law)?.forms)
+}
+
+/// # Errors
+/// Returns [`LawError::UnknownLaw`] when no law has that name.
+pub fn duckdb(law: &LawName) -> Result<DuckDb, LawError> {
+    Ok(entry(law)?.duckdb)
 }
 
 /// # Errors
@@ -179,13 +187,13 @@ mod tests {
     };
 
     use super::{
-        LawDef, as_axiom, axiom_subject, bind, bound, candidates, examples, forms, holds, names,
-        params,
+        LawDef, as_axiom, axiom_subject, bind, bound, candidates, duckdb, examples, forms, holds,
+        names, params,
     };
     use crate::call::{Args, Call, Value};
     use crate::example::Example;
     use crate::host::{Host, HostError, TableRef};
-    use crate::law::{FilterRefusal, Law, LawDoc, LawError};
+    use crate::law::{DuckDb, FilterRefusal, Law, LawDoc, LawError};
     use crate::params::{Form, Forms, Param, Params, SubjectFields};
     use crate::relation::Relation;
     use crate::shared::logic::always;
@@ -371,6 +379,16 @@ mod tests {
         fn examples() -> Vec<Example> {
             Vec::new()
         }
+    }
+
+    #[test]
+    fn duckdb_judges_a_law_that_does_not_say_otherwise() {
+        assert_eq!(LawDef::of::<ReadsNothing>(Forms::Both).duckdb, DuckDb::Judges);
+        assert_eq!(duckdb(&LawName::new("unique")), Ok(DuckDb::Judges));
+        assert_eq!(
+            duckdb(&LawName::new("nope")),
+            Err(LawError::UnknownLaw { law: LawName::new("nope") })
+        );
     }
 
     #[test]

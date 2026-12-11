@@ -12,7 +12,7 @@ use sqlws_laws::{
 };
 use sqlws_solver::verify;
 
-use super::duck::probe_row_counts;
+use super::duck::{duckdb_judges, probe_row_counts};
 use super::pin::{largest_table, pin_dataset};
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::{DuckDbSession, OracleError, OutputTypeHints, assert_bag_eq};
@@ -51,14 +51,29 @@ fn every_example_agrees_in_holds_duckdb_and_solver() {
 fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Example) {
     let catalog = example.catalog();
     let dataset = example.dataset();
-    if let Err(err) = subject_is_the_query_output(session, &catalog, &dataset, example) {
+    let claim = claim_in_every_form(&catalog, &dataset, entry_forms, example);
+    if duckdb_judges(example.call.law()) {
+        check_duckdb(session, &catalog, &claim, example);
+    } else {
+        assert!(
+            example.query.is_none(),
+            "{}: DuckDB cannot judge `{}`, so nothing would check the query's rows",
+            example.name,
+            example.call.law(),
+        );
+    }
+    check_solver(&catalog, &dataset, &claim, example);
+}
+
+fn check_duckdb(session: &mut DuckDbSession, catalog: &Catalog, claim: &Claim, example: &Example) {
+    let dataset = example.dataset();
+    if let Err(err) = subject_is_the_query_output(session, catalog, &dataset, example) {
         panic!(
             "{}: the subject must hold the rows DuckDB returns for the query: {err}",
             example.name
         );
     }
-    let claim = claim_in_every_form(&catalog, &dataset, entry_forms, example);
-    let counts = probe_row_counts(session, &catalog, &claim, slice::from_ref(&dataset));
+    let counts = probe_row_counts(session, catalog, claim, slice::from_ref(&dataset));
     let [counts] = counts.as_slice() else {
         panic!("{}: one dataset gives one list of counts, got {counts:?}", example.name);
     };
@@ -69,7 +84,6 @@ fn check_example(session: &mut DuckDbSession, entry_forms: Forms, example: &Exam
         example.name,
         claim.label.text,
     );
-    check_solver(&catalog, &dataset, &claim, example);
 }
 
 fn subject_is_the_query_output(

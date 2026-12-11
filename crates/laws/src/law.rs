@@ -13,9 +13,16 @@ pub struct LawDoc {
     pub meaning: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub enum DuckDb {
+    Judges,
+    CannotJudge,
+}
+
 pub(crate) trait Law: Sized {
     const DOC: LawDoc;
     const PARAMS: Params;
+    const DUCKDB: DuckDb = DuckDb::Judges;
     fn bind(args: &mut Args<'_>, site: &Site<'_>) -> Result<Self, LawError>;
     fn probes(&self, site: &Site<'_>) -> Result<Vec<Probe>, LawError>;
     fn holds(&self, world: &World<'_>) -> Result<bool, WorldError>;

@@ -1,9 +1,19 @@
 use std::collections::BTreeMap;
 
-use sqlws_ir::{Catalog, CellValue, Claim, TableInstance, TableName};
+use sqlws_ir::{Catalog, CellValue, Claim, LawName, TableInstance, TableName};
+use sqlws_laws::{DuckDb, duckdb};
 
 use crate::fuzz::sql_render::render_sql;
 use crate::oracle::DuckDbSession;
+
+pub(crate) fn duckdb_judges(law: &LawName) -> bool {
+    let judge = duckdb(law)
+        .unwrap_or_else(|err| panic!("`{law}` must say whether DuckDB judges it: {err:?}"));
+    match judge {
+        DuckDb::Judges => true,
+        DuckDb::CannotJudge => false,
+    }
+}
 
 pub(crate) fn counting_sql(claim: &Claim) -> String {
     let counts = claim
