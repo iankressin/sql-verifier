@@ -1,6 +1,7 @@
 # ADR 0003: DuckDB as the differential SQL oracle
 
-* Status: Accepted (supersedes the SQL oracle section of ADR 0002; Z3 section remains active)
+* Status: Accepted (supersedes the SQL oracle section of ADR 0002; Z3 section remains active;
+  the `bundled` pin is amended by ADR 0010)
 * Date: 2026-12-01
 
 ## Context
