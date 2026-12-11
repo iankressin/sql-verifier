@@ -60,6 +60,19 @@ impl Param {
         }
     }
 
+    fn option_syntax(&self) -> String {
+        match self {
+            Self::Column(name) => format!("{name} = col"),
+            Self::Columns(name) => format!("{name} = (a, b)"),
+            Self::Table { .. }
+            | Self::TableColumn { .. }
+            | Self::Flag(_)
+            | Self::KeyMap(_)
+            | Self::Arrow(..)
+            | Self::OptionalArrow(..) => self.syntax(),
+        }
+    }
+
     pub(crate) fn fields(&self) -> Vec<&'static str> {
         let mut fields = Vec::new();
         self.push_fields(&mut fields);
@@ -107,7 +120,7 @@ impl Params {
         let mut text = format!("{law}({}", positional.join(", "));
         for option in self.options {
             text.push_str("[, ");
-            text.push_str(&option.syntax());
+            text.push_str(&option.option_syntax());
             text.push(']');
         }
         text.push(')');
@@ -187,6 +200,12 @@ mod tests {
         subject: SubjectFields::TABLE,
     };
 
+    const RANGES: Params = Params {
+        positional: &[Param::Column("start"), Param::Column("end")],
+        options: &[Param::Columns("by")],
+        subject: SubjectFields::TABLE,
+    };
+
     #[test]
     fn syntax_prints_each_kind() {
         assert_eq!(UNIQUE.syntax("unique"), "unique(columns[, nulls_distinct = true])");
@@ -211,6 +230,8 @@ mod tests {
             OPTIONAL_ARROW.fields(Form::Axiom),
             ["input_table", "input_schema", "output_column", "filtered", "table", "schema"]
         );
+        assert_eq!(RANGES.syntax("no_overlap"), "no_overlap(start, end[, by = (a, b)])");
+        assert_eq!(RANGES.fields(Form::Axiom), ["start", "end", "by", "table", "schema"]);
     }
 
     #[test]

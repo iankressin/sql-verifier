@@ -146,6 +146,8 @@ pub(crate) fn law_error(error: LawError, span: Option<TextSpan>) -> FrontendErro
         | LawError::NotSummable { .. }
         | LawError::FilteredRefused { .. }
         | LawError::KeyTypeMismatch { .. }
+        | LawError::NotOrderable { .. }
+        | LawError::BoundTypeMismatch { .. }
         | LawError::World(_)) => FrontendError::Law { source, span },
     }
 }
@@ -270,6 +272,33 @@ mod tests {
         assert_eq!(
             law_error(mismatch.clone(), span),
             FrontendError::Law { source: mismatch, span }
+        );
+    }
+
+    #[test]
+    fn law_error_wraps_range_bound_errors() {
+        let span = Some(TextSpan { offset: 3, len: 9 });
+        let no_overlap = LawName::new("no_overlap");
+        let not_orderable = LawError::NotOrderable {
+            law: no_overlap.clone(),
+            column: ColumnName::new("token"),
+            actual: SqlType::Text,
+        };
+        assert_eq!(
+            law_error(not_orderable.clone(), span),
+            FrontendError::Law { source: not_orderable, span }
+        );
+
+        let bounds = LawError::BoundTypeMismatch {
+            law: no_overlap,
+            start: ColumnName::new("open_date"),
+            start_type: SqlType::Date,
+            end: ColumnName::new("close_time"),
+            end_type: SqlType::Timestamp,
+        };
+        assert_eq!(
+            law_error(bounds.clone(), None),
+            FrontendError::Law { source: bounds, span: None }
         );
     }
 }
