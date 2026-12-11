@@ -165,6 +165,21 @@ fn a_finite_axiom_on_the_input_proves_the_output() {
 }
 
 #[test]
+fn a_positive_filter_keeps_nan() {
+    let law = finite_law("x");
+    let never_null = catalog(vec![table_schema("t", vec![numeric_col("x", false)])]);
+    let checked = spec(never_null, Vec::new(), vec![law], 2);
+    let positive = bin(BinaryOp::Gt, ucol("x"), numeric_lit("0"));
+    let below_infinity = bin(BinaryOp::Neq, ucol("x"), numeric_lit("Infinity"));
+    let plan = RelationalExpression::Filter {
+        input: Box::new(scan("t", None)),
+        predicate: bin(BinaryOp::And, positive, below_infinity),
+    };
+    let nan = Witness { probe: 0, row: row([numeric_cell("NaN")]) };
+    assert_eq!(witness_of(&plan, &checked), Some(nan), "NaN sorts above every number");
+}
+
+#[test]
 fn a_typmod_column_breaks_finite_only_with_nan() {
     let law = finite_law("x");
     let typmod = catalog(vec![table_schema("t", vec![numeric_typmod_col("x", false, 10, 2)])]);
