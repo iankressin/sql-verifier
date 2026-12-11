@@ -1,0 +1,48 @@
+[[tables]]
+name = "listed_tokens"
+columns = [
+  { name = "symbol", type = "text", nullable = false },
+  { name = "active", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "candles"
+columns = [
+  { name = "symbol", type = "text", nullable = false },
+  { name = "open_time", type = "int", nullable = false },
+  { name = "close", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "covered_candles"
+columns = [
+  { name = "symbol", type = "text", nullable = false },
+  { name = "open_time", type = "int", nullable = false },
+  { name = "close", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "token_floors"
+columns = [
+  { name = "symbol", type = "text", nullable = false },
+  { name = "row_floor", type = "int", nullable = true },
+]
+
+[[axioms]]
+kind = "unique"
+table = "listed_tokens"
+columns = ["symbol"]
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "covered_candles"
+child_column = "symbol"
+parent_table = "listed_tokens"
+parent_column = "symbol"
+
+[[axioms]]
+kind = "at_least_once"
+input_table = "candles"
+output_table = "token_floors"
+output_column = "row_floor"
+by = [["symbol", "symbol"]]
