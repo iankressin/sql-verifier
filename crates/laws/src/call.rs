@@ -35,6 +35,16 @@ impl Value {
     pub fn columns(names: &[&str]) -> Self {
         Self::Columns(names.iter().copied().map(ColumnName::new).collect())
     }
+
+    #[must_use]
+    pub fn pairs(pairs: &[(&str, &str)]) -> Self {
+        Self::Pairs(
+            pairs
+                .iter()
+                .map(|&(input, output)| (ColumnName::new(input), ColumnName::new(output)))
+                .collect(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -128,6 +138,19 @@ impl<'a> Args<'a> {
         Ok(*set)
     }
 
+    pub(crate) fn key_map(
+        &mut self,
+        field: &'static str,
+    ) -> Result<Vec<(ColumnName, ColumnName)>, LawError> {
+        let Some(value) = self.optional(field) else {
+            return Ok(Vec::new());
+        };
+        let Value::Pairs(pairs) = value else {
+            return Err(self.wrong_kind(field, "a key map"));
+        };
+        Ok(pairs.clone())
+    }
+
     pub(crate) fn table(
         &mut self,
         table: &'static str,
@@ -185,6 +208,10 @@ mod tests {
         assert_eq!(Value::schema("billing"), Value::Schema(SchemaName::new("billing")));
         assert_eq!(Value::column("a"), Value::Column(ColumnName::new("a")));
         assert_eq!(Value::columns(&[]), Value::Columns(Vec::new()));
+        assert_eq!(
+            Value::pairs(&[("a", "x")]),
+            Value::Pairs(vec![(ColumnName::new("a"), ColumnName::new("x"))])
+        );
     }
 
     #[test]
@@ -211,6 +238,24 @@ mod tests {
         assert_eq!(
             Args::new(&flag).optional_column("output_column"),
             Err(LawError::WrongKind { law, field: "output_column", expected: "a column" })
+        );
+    }
+
+    #[test]
+    fn key_map_reads_pairs_or_empty() {
+        let law = LawName::new("law");
+        let absent = Call::new(law.clone());
+        assert_eq!(Args::new(&absent).key_map("by"), Ok(Vec::new()));
+
+        let pairs = Call::new(law.clone()).with("by", Value::pairs(&[("a", "x")]));
+        let mut args = Args::new(&pairs);
+        assert_eq!(args.key_map("by"), Ok(vec![(ColumnName::new("a"), ColumnName::new("x"))]));
+        assert_eq!(args.first_unread(), None);
+
+        let flag = Call::new(law.clone()).with("by", Value::Flag(true));
+        assert_eq!(
+            Args::new(&flag).key_map("by"),
+            Err(LawError::WrongKind { law, field: "by", expected: "a key map" })
         );
     }
 }

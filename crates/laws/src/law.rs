@@ -41,6 +41,14 @@ pub enum LawError {
     NotSummable { law: LawName, column: ColumnName, actual: SqlType },
     #[error("`{law}`: `filtered = true` {reason}")]
     FilteredRefused { law: LawName, reason: FilterRefusal },
+    #[error("`{law}`: key `{input}` is {input_type}, but `{output}` is {output_type}")]
+    KeyTypeMismatch {
+        law: LawName,
+        input: ColumnName,
+        input_type: SqlType,
+        output: ColumnName,
+        output_type: SqlType,
+    },
     #[error(transparent)]
     Ir(#[from] IrError),
     #[error(transparent)]
@@ -102,11 +110,23 @@ mod tests {
 
         let reason =
             FilterRefusal::ReadsTableTwice { table: TableName::public("transactions"), scans: 2 };
-        let self_join = LawError::FilteredRefused { law, reason };
+        let self_join = LawError::FilteredRefused { law: law.clone(), reason };
         assert_eq!(
             self_join.to_string(),
             "`preserves_count`: `filtered = true` needs a query that reads \
              `public.transactions` once, and this query reads it 2 times"
+        );
+
+        let mismatch = LawError::KeyTypeMismatch {
+            law,
+            input: ColumnName::new("block_hash"),
+            input_type: SqlType::Text,
+            output: ColumnName::new("number"),
+            output_type: SqlType::Int,
+        };
+        assert_eq!(
+            mismatch.to_string(),
+            "`preserves_count`: key `block_hash` is TEXT, but `number` is INT"
         );
     }
 }
