@@ -30,3 +30,44 @@ kind = "preserves_count"
 input_table = "transactions"
 output_table = "block_stats"
 output_column = "tx_count"
+
+[[tables]]
+name = "confirmed_transactions"
+columns = [
+  { name = "hash", type = "text", nullable = false },
+  { name = "block_hash", type = "text", nullable = true },
+  { name = "status", type = "int", nullable = true },
+]
+
+[[tables]]
+name = "events"
+columns = [
+  { name = "hash", type = "text", nullable = false },
+  { name = "block_hash", type = "text", nullable = true },
+]
+
+[[tables]]
+name = "event_counts"
+columns = [
+  { name = "hash", type = "text", nullable = false },
+  { name = "tx_count", type = "int", nullable = true },
+]
+
+[[axioms]]
+kind = "not_null"
+table = "confirmed_transactions"
+column = "block_hash"
+
+[[axioms]]
+kind = "foreign_key"
+child_table = "confirmed_transactions"
+child_column = "block_hash"
+parent_table = "blocks"
+parent_column = "hash"
+
+[[axioms]]
+kind = "preserves_count"
+input_table = "events"
+output_table = "event_counts"
+output_column = "tx_count"
+by = [["block_hash", "hash"]]
