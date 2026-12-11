@@ -7,6 +7,7 @@ use crate::example::{Example, ExampleTable, column, select_where};
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
 use crate::shared::logic::{eq, int};
+use crate::shared::options::by::By;
 use crate::shared::options::filtered::Filtered;
 use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
 use crate::shared::world::{World, WorldError};
@@ -39,7 +40,7 @@ impl Law for PreservesCount {
         let output = output_measure(site, output_column)?;
         let filter = Filtered::bind(&law(), site, &rows, filtered)?;
         let input = InputSide { table, filter, measure: Measure::Rows };
-        let totals = Totals::bind(site, input, output, Compare::Equal)?;
+        let totals = Totals::bind(site, input, output, By::default(), Compare::Equal)?;
         Ok(Self { totals })
     }
 

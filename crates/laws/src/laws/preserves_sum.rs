@@ -7,6 +7,7 @@ use crate::example::{Example, ExampleTable};
 use crate::host::TableRef;
 use crate::law::{Law, LawDoc, LawError};
 use crate::params::{Param, Params, SubjectFields};
+use crate::shared::options::by::By;
 use crate::shared::options::filtered::Filtered;
 use crate::shared::totals::{Compare, InputSide, Measure, Totals, summable};
 use crate::shared::world::{World, WorldError};
@@ -48,7 +49,7 @@ impl Law for PreservesSum {
             not_summable(TypeContext::PreservesSumOutputColumn),
         )?;
         let input = InputSide { table: input, filter: Filtered::default(), measure: input_measure };
-        let totals = Totals::bind(site, input, output_measure, Compare::Equal)?;
+        let totals = Totals::bind(site, input, output_measure, By::default(), Compare::Equal)?;
         Ok(Self { totals })
     }
 
